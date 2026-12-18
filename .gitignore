@@ -33,3 +33,7 @@ cookies.txt
 *.log
 .DS_Store
 Thumbs.db
+
+# Bundled yt-dlp / ffmpeg binaries (fetched in CI / local packaging)
+crates/llm-tauri/resources/yt-dlp/yt-dlp*
+crates/llm-tauri/resources/yt-dlp/ffmpeg*

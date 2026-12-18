@@ -91,7 +91,7 @@ impl DownloadManager {
         rt.spawn_blocking(move || {
             let template = out_dir.join("%(artist)s - %(title)s.%(ext)s");
             let url = format!("https://music.youtube.com/watch?v={}", video_id);
-            let mut cmd = Command::new("yt-dlp");
+            let mut cmd = Command::new(crate::resolve_bundled_tool("yt-dlp"));
             cmd.args([
                 "-x",
                 "--audio-format",
@@ -103,6 +103,10 @@ impl DownloadManager {
                 "--restrict-filenames",
                 "--newline",
             ]);
+            let ffmpeg = crate::resolve_bundled_tool("ffmpeg");
+            if ffmpeg.is_file() {
+                cmd.args(["--ffmpeg-location", &ffmpeg.to_string_lossy()]);
+            }
             if let Some(ref cp) = cookie_path {
                 if cp.exists() {
                     cmd.args(["--cookies", &cp.to_string_lossy()]);

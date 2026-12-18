@@ -47,6 +47,40 @@ struct YtDlpOutput {
     requested_formats: Option<Vec<YtDlpFormat>>,
 }
 
+/// Resolves a bundled helper binary (`yt-dlp`, `ffmpeg`) next to the executable
+/// across Windows, macOS, and Linux Tauri bundle layouts, falling back to `PATH`.
+pub fn resolve_bundled_tool(name: &str) -> PathBuf {
+    let bin_name = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let candidates = [
+                exe_dir.join("resources").join("yt-dlp").join(&bin_name),
+                exe_dir.join("yt-dlp").join(&bin_name),
+                exe_dir.join("../Resources/resources/yt-dlp").join(&bin_name),
+                exe_dir.join("../Resources/yt-dlp").join(&bin_name),
+                exe_dir
+                    .join("../lib/Lunar Light Music/resources/yt-dlp")
+                    .join(&bin_name),
+                exe_dir
+                    .join("../lib/lunar-light-music-tauri/resources/yt-dlp")
+                    .join(&bin_name),
+            ];
+            for candidate in candidates {
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+
+    PathBuf::from(name)
+}
+
 /// Default `AudioSourceResolver` using on-demand `yt-dlp` JSON extraction.
 #[derive(Debug, Default, Clone)]
 pub struct YtDlpResolver {
@@ -69,7 +103,7 @@ impl AudioSourceResolver for YtDlpResolver {
         let watch_url = format!("https://music.youtube.com/watch?v={}", video_id);
 
         let run_ytdlp = |with_cookies: bool| {
-            let mut cmd = Command::new("yt-dlp");
+            let mut cmd = Command::new(resolve_bundled_tool("yt-dlp"));
             cmd.args(["-f", format_sel, "--no-playlist", "-j"]);
             if with_cookies {
                 if let Some(ref cp) = self.cookie_path {
@@ -705,5 +739,15 @@ impl YtmClient {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_bundled_tool_falls_back_to_path_when_not_bundled() {
+        assert_eq!(resolve_bundled_tool("yt-dlp"), PathBuf::from("yt-dlp"));
     }
 }

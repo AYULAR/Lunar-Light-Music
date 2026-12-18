@@ -43,10 +43,18 @@
 
 ---
 
+## ダウンロード / Download
+
+Windows（NSIS インストーラー / ポータブル zip）・macOS（`.dmg` / `.zip`）・Linux（`AppImage`）のビルド済みバイナリは [GitHub Releases](https://github.com/AYULAR/Lunar-Light-Music/releases) から入手できます（配布パッケージには `yt-dlp` と `ffmpeg` が同梱されています）。
+
+> Windows 版は未署名のため、SmartScreen が表示された場合は **「詳細情報」→「実行」** を選択してください。
+
+---
+
 ## 必須ツール / Requirements
 
 ### 実行時 / Runtime
-- [`yt-dlp`](https://github.com/yt-dlp/yt-dlp)（音声ストリーム URL 解決およびブラウザ Cookie 抽出に使用）
+- 配布版（GitHub Releases）には `yt-dlp` / `ffmpeg` が同梱されているため追加インストール不要です。ソースからビルドして直接起動する場合は [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) を `PATH` に用意してください。
 
 ### ソースからビルドする場合 / Building from Source
 - Rust ツールチェーン（`rustup` / `cargo` stable）
@@ -82,6 +90,15 @@ cargo build --release -p llm-tauri
 
 # 起動
 ./target/release/lunar-light-music-tauri
+```
+
+### Linux デスクトップランチャー登録 / Desktop Entry (Linux)
+
+ランチャー（Rofi / Wofi / アプリ一覧等）から起動するには、[`packaging/lunar-light-music.desktop`](packaging/lunar-light-music.desktop) の `Exec` / `Icon` パスを環境に合わせて調整し、`~/.local/share/applications/` へ配置してください。
+
+```sh
+cp packaging/lunar-light-music.desktop ~/.local/share/applications/
+update-desktop-database ~/.local/share/applications
 ```
 
 ---
