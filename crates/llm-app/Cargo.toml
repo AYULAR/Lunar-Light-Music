@@ -13,6 +13,7 @@ llm-core = { path = "../llm-core" }
 llm-audio = { path = "../llm-audio" }
 llm-ytm = { path = "../llm-ytm" }
 llm-storage = { path = "../llm-storage" }
+llm-api = { path = "../llm-api" }
 tokio.workspace = true
 eframe.workspace = true
 egui.workspace = true

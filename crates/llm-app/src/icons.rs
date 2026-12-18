@@ -315,6 +315,76 @@ pub fn paint_close_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.line_segment([Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)], Stroke::new(w, color));
 }
 
+/// Library / collection icon (rounded stack of albums/books).
+pub fn paint_library_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let s = rect.width().min(rect.height());
+    let w = (s * 0.085).max(1.3);
+    let c = rect.center();
+    let box_r = Rect::from_center_size(
+        Pos2::new(c.x + s * 0.06, c.y + s * 0.06),
+        Vec2::splat(s * 0.56),
+    );
+    painter.rect_stroke(box_r, CornerRadius::same(3), Stroke::new(w, color), StrokeKind::Middle);
+    // Top-left L-shelf
+    let x0 = c.x - s * 0.34;
+    let y0 = c.y - s * 0.34;
+    let x1 = c.x + s * 0.16;
+    let y1 = c.y + s * 0.16;
+    painter.line_segment([Pos2::new(x0, y1), Pos2::new(x0, y0)], Stroke::new(w, color));
+    painter.line_segment([Pos2::new(x0, y0), Pos2::new(x1, y0)], Stroke::new(w, color));
+    // Note dot inside box
+    painter.circle_filled(box_r.center(), (s * 0.09).max(1.8), color);
+}
+
+/// Heart icon (outline or filled).
+pub fn paint_heart_icon(painter: &egui::Painter, rect: Rect, color: Color32, filled: bool) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height()) * 0.42;
+    let w = (rect.width().min(rect.height()) * 0.09).max(1.4);
+    let pts = vec![
+        Pos2::new(c.x, c.y + s * 0.78),
+        Pos2::new(c.x - s * 0.86, c.y + s * 0.05),
+        Pos2::new(c.x - s * 0.86, c.y - s * 0.45),
+        Pos2::new(c.x - s * 0.45, c.y - s * 0.74),
+        Pos2::new(c.x, c.y - s * 0.38),
+        Pos2::new(c.x + s * 0.45, c.y - s * 0.74),
+        Pos2::new(c.x + s * 0.86, c.y - s * 0.45),
+        Pos2::new(c.x + s * 0.86, c.y + s * 0.05),
+    ];
+    if filled {
+        painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+    } else {
+        painter.add(egui::Shape::closed_line(pts, Stroke::new(w, color)));
+    }
+}
+
+/// Download icon (downward arrow into a tray).
+pub fn paint_download_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height());
+    let w = (s * 0.09).max(1.4);
+    let top_y = c.y - s * 0.32;
+    let tip_y = c.y + s * 0.14;
+    let wing = s * 0.20;
+    painter.line_segment([Pos2::new(c.x, top_y), Pos2::new(c.x, tip_y)], Stroke::new(w, color));
+    painter.line_segment(
+        [Pos2::new(c.x - wing, tip_y - wing), Pos2::new(c.x, tip_y)],
+        Stroke::new(w, color),
+    );
+    painter.line_segment(
+        [Pos2::new(c.x + wing, tip_y - wing), Pos2::new(c.x, tip_y)],
+        Stroke::new(w, color),
+    );
+    // Tray
+    let y_tray = c.y + s * 0.32;
+    let x_l = c.x - s * 0.32;
+    let x_r = c.x + s * 0.32;
+    let tick = s * 0.12;
+    painter.line_segment([Pos2::new(x_l, y_tray - tick), Pos2::new(x_l, y_tray)], Stroke::new(w, color));
+    painter.line_segment([Pos2::new(x_l, y_tray), Pos2::new(x_r, y_tray)], Stroke::new(w, color));
+    painter.line_segment([Pos2::new(x_r, y_tray), Pos2::new(x_r, y_tray - tick)], Stroke::new(w, color));
+}
+
 /// Paints a lunar phase disc matching `.lunar-phase` in LunarMusic.
 pub fn paint_moon_phase_disc(
     painter: &egui::Painter,

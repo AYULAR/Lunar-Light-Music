@@ -4,6 +4,7 @@ mod icons;
 mod theme;
 mod ui;
 mod views_explore;
+mod views_library;
 mod views_lyrics;
 mod views_stats;
 mod visualizer;
@@ -43,7 +44,8 @@ fn main() -> eframe::Result<()> {
     );
 
     let ytm = YtmClient::new().expect("Failed to initialize RustyPipe client");
-    let resolver = Arc::new(YtDlpResolver);
+    let cookie_path = llm_ytm::cookies::default_cookie_path();
+    let resolver = Arc::new(YtDlpResolver::with_cookies(Some(cookie_path)));
     let engine = match audio_cache {
         Some(ref cache) => AudioEngine::with_cache(rt_handle.clone(), resolver, Arc::clone(cache)),
         None => AudioEngine::new(rt_handle.clone(), resolver),

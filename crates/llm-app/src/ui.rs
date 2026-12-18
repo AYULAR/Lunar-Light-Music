@@ -1,30 +1,41 @@
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use egui::{
     Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Pos2, Rect, RichText, ScrollArea,
     Sense, Stroke, StrokeKind, TextEdit, TextureHandle, Vec2,
 };
+use llm_api::{
+    ApiCommand, ApiSearchFn, ApiServerController, ApiSnapshot, DiscordRpcClient, LastfmController,
+};
 use llm_audio::{compute_effective_crossfade_sec, should_trigger_crossfade, AudioEngine};
 use llm_core::{
-    format_duration, AlbumDetail, AppSettings, ArtistDetail, ListeningStats, PlaybackSnapshot,
-    PlaybackStatus, PlaylistDetail, QueueState, RepeatMode, SearchFilter, StatsRange, ThemeMode,
-    Track, VizColorMode, VizStyle,
+    format_duration, is_valid_video_id, AlbumDetail, AppSettings, ArtistDetail, DownloadState,
+    ListeningStats, PlaybackSnapshot, PlaybackStatus, PlaylistDetail, QueueState, RepeatMode,
+    SearchFilter, StatsRange, ThemeMode, Track, VizColorMode, VizStyle,
 };
 use llm_storage::{DiskLruCache, ImageDiskCache, SettingsStore, SqliteStore};
+use llm_ytm::cookies::{
+    default_cookie_path, import_cookies_from_browser, import_cookies_from_file,
+    AuthenticatedYtmClient, CookieJar, YtmHistorySyncer,
+};
+use llm_ytm::download::{default_download_dir, DownloadManager};
+use llm_ytm::sponsorblock::{SponsorBlockClient, ALL_CATEGORIES};
 use llm_ytm::YtmClient;
 use tokio::runtime::Handle;
+use tokio::sync::mpsc;
 
 use crate::artwork::ArtworkManager;
 use crate::icons::{
     glass_pill_button, icon_button, paint_ab_loop_icon, paint_art_placeholder_icon,
-    paint_back_icon, paint_close_icon, paint_collapse_icon, paint_eq_bars, paint_expand_icon,
-    paint_forward_icon, paint_home_icon, paint_lunar_brand_icon, paint_lyrics_icon,
-    paint_moon_phase_disc, paint_music_note_icon, paint_next_icon, paint_pitch_icon,
-    paint_prev_icon, paint_queue_icon,
-    paint_repeat_icon, paint_search_icon, paint_settings_icon, paint_shuffle_icon,
-    paint_sleep_icon, paint_slim_slider, paint_stats_icon, paint_theater_icon, paint_volume_icon,
+    paint_back_icon, paint_close_icon, paint_collapse_icon, paint_download_icon, paint_eq_bars,
+    paint_expand_icon, paint_forward_icon, paint_heart_icon, paint_home_icon, paint_library_icon,
+    paint_lunar_brand_icon, paint_lyrics_icon, paint_moon_phase_disc, paint_music_note_icon,
+    paint_next_icon, paint_pitch_icon, paint_prev_icon, paint_queue_icon, paint_repeat_icon,
+    paint_search_icon, paint_settings_icon, paint_shuffle_icon, paint_sleep_icon,
+    paint_slim_slider, paint_stats_icon, paint_theater_icon, paint_volume_icon,
     play_circle_button,
 };
 use crate::theme::{
@@ -36,6 +47,7 @@ use crate::views_explore::{
     render_playlist_detail_view, render_search_view, DetailState, ExploreAction, HomeFeedState,
     SearchResultsState,
 };
+use crate::views_library::{render_library_view, LibraryAction, LibraryState, LibraryTab};
 use crate::views_lyrics::{
     render_lyrics_panel_body, LyricsPanelAction, LyricsPanelContext, LyricsState,
 };
@@ -48,6 +60,7 @@ const SPEED_STEPS: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 0.5];
 enum ActiveView {
     Home,
     Search,
+    Library,
     Stats,
     Settings,
     ArtistDetail(String),
@@ -148,10 +161,33 @@ pub struct LunarApp {
     verify_phase3_reported: bool,
     verify_phase4_view: Option<String>,
     verify_phase4_triggered: bool,
+    verify_api_port: Option<u16>,
+    verify_api_token: Option<String>,
     seek_drag_secs: Option<f64>,
     fonts_configured: bool,
     last_visuals_sig: Option<(ThemeMode, bool, Color32)>,
     brand_icon_tex: Option<TextureHandle>,
+    api_controller: ApiServerController,
+    api_snapshot: Arc<RwLock<ApiSnapshot>>,
+    api_cmd_tx: mpsc::UnboundedSender<ApiCommand>,
+    api_cmd_rx: mpsc::UnboundedReceiver<ApiCommand>,
+    api_port_input: String,
+    discord_rpc: DiscordRpcClient,
+    lastfm: LastfmController,
+    lastfm_start_res: Arc<Mutex<Option<Result<String, String>>>>,
+    lastfm_complete_res: Arc<Mutex<Option<Result<(String, String), String>>>>,
+    sponsorblock: SponsorBlockClient,
+    download_mgr: DownloadManager,
+    last_dl_notified: Option<String>,
+    cookie_jar: Option<CookieJar>,
+    auth_ytm: Option<AuthenticatedYtmClient>,
+    ytm_history: YtmHistorySyncer,
+    cookie_import_res: Arc<Mutex<Option<Result<CookieJar, String>>>>,
+    library_tab: LibraryTab,
+    library_state: Arc<Mutex<LibraryState>>,
+    library_loaded: bool,
+    liked_ids: HashSet<String>,
+    toast: Option<(String, Instant)>,
 }
 
 impl LunarApp {
@@ -177,12 +213,37 @@ impl LunarApp {
             .ok()
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
+        let verify_api_port = std::env::var("LLM_VERIFY_API_PORT")
+            .ok()
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            .filter(|&p| p >= 1024);
+        let verify_api_token = std::env::var("LLM_VERIFY_API_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let artwork = ArtworkManager::new(rt.clone(), image_cache);
         let initial_view = if verify_query.is_some() {
             ActiveView::Search
         } else {
-            ActiveView::Home
+            match verify_phase4_view.as_deref() {
+                Some("library") => ActiveView::Library,
+                Some("settings") => ActiveView::Settings,
+                Some("stats") => ActiveView::Stats,
+                _ => ActiveView::Home,
+            }
         };
+        let (api_cmd_tx, api_cmd_rx) = mpsc::unbounded_channel();
+        let discord_rpc = DiscordRpcClient::new(&rt);
+        let cookie_jar = CookieJar::load_from_file(&default_cookie_path())
+            .ok()
+            .filter(|j| j.is_authenticated());
+        let auth_ytm = cookie_jar.clone().map(AuthenticatedYtmClient::new);
+        let initial_lib_state = if auth_ytm.is_some() {
+            LibraryState::Loading
+        } else {
+            LibraryState::Unauthenticated
+        };
+        let api_port_input = settings.api_port.to_string();
         Self {
             rt,
             ytm,
@@ -240,10 +301,33 @@ impl LunarApp {
             verify_phase3_reported: false,
             verify_phase4_view,
             verify_phase4_triggered: false,
+            verify_api_port,
+            verify_api_token,
             seek_drag_secs: None,
             fonts_configured: false,
             last_visuals_sig: None,
             brand_icon_tex: None,
+            api_controller: ApiServerController::new(),
+            api_snapshot: Arc::new(RwLock::new(ApiSnapshot::default())),
+            api_cmd_tx,
+            api_cmd_rx,
+            api_port_input,
+            discord_rpc,
+            lastfm: LastfmController::new(),
+            lastfm_start_res: Arc::new(Mutex::new(None)),
+            lastfm_complete_res: Arc::new(Mutex::new(None)),
+            sponsorblock: SponsorBlockClient::new(),
+            download_mgr: DownloadManager::new(),
+            last_dl_notified: None,
+            cookie_jar,
+            auth_ytm,
+            ytm_history: YtmHistorySyncer::new(),
+            cookie_import_res: Arc::new(Mutex::new(None)),
+            library_tab: LibraryTab::Liked,
+            library_state: Arc::new(Mutex::new(initial_lib_state)),
+            library_loaded: false,
+            liked_ids: HashSet::new(),
+            toast: None,
         }
     }
 
@@ -975,12 +1059,27 @@ impl eframe::App for LunarApp {
                             self.stats_data.as_ref().map(|s| s.total_plays).unwrap_or(0)
                         );
                     }
+                    "library" => {
+                        self.verify_phase4_triggered = true;
+                        self.navigate_to(ActiveView::Library);
+                        eprintln!("[verify] phase5_library auth={}", self.auth_ytm.is_some());
+                    }
+                    "settings" => {
+                        self.verify_phase4_triggered = true;
+                        self.navigate_to(ActiveView::Settings);
+                        eprintln!("[verify] phase5_settings");
+                    }
                     _ => {
                         self.verify_phase4_triggered = true;
                     }
                 }
             }
         }
+
+        // Phase 5: sync HTTP API, drain commands, tick Discord/Last.fm/SponsorBlock/YTM History
+        self.process_api_commands(ctx);
+        let snap = self.engine.snapshot();
+        self.sync_api_and_integrations(ctx, &snap);
 
         // Build theme palette and apply egui visuals when mode/lightweight/accent changes
         let accent = self.artwork.current_accent();
@@ -1118,6 +1217,31 @@ impl eframe::App for LunarApp {
         if self.show_sleep_modal {
             self.render_sleep_modal(ctx, &palette);
         }
+
+        // Floating toast notification (auto-dismiss after 3s)
+        if let Some((msg, at)) = self.toast.clone() {
+            if at.elapsed() < Duration::from_secs(3) {
+                egui::Area::new(egui::Id::new("llm_toast"))
+                    .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-20.0, -88.0))
+                    .show(ctx, |ui| {
+                        Frame::new()
+                            .fill(palette.modal_bg)
+                            .stroke(Stroke::new(1.0_f32, palette.accent_with_alpha(150)))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::symmetric(14, 9))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(msg)
+                                        .size(12.5)
+                                        .color(palette.text_primary),
+                                );
+                            });
+                    });
+                ctx.request_repaint_after(Duration::from_millis(250));
+            } else {
+                self.toast = None;
+            }
+        }
     }
 }
 
@@ -1183,6 +1307,22 @@ impl LunarApp {
                 .clicked()
                 {
                     self.navigate_to(ActiveView::Search);
+                }
+                ui.add_space(4.0);
+
+                if nav_item_button(
+                    ui,
+                    "Library",
+                    self.view_mode == PlayerViewMode::Browse && self.active_view == ActiveView::Library,
+                    p,
+                    paint_library_icon,
+                )
+                .clicked()
+                {
+                    self.navigate_to(ActiveView::Library);
+                    if !self.library_loaded && self.auth_ytm.is_some() {
+                        self.trigger_library_load(ctx);
+                    }
                 }
                 ui.add_space(4.0);
 
@@ -1754,6 +1894,7 @@ impl LunarApp {
         let current_track_id = snap.current_track.as_ref().map(|t| t.id.clone());
         let mut explore_action = ExploreAction::None;
         let mut stats_action = StatsAction::None;
+        let mut library_action = LibraryAction::None;
 
         egui::CentralPanel::default()
             .frame(
@@ -1789,6 +1930,18 @@ impl LunarApp {
                         &st,
                         current_track_id.as_deref(),
                         snap_playing,
+                    );
+                }
+                ActiveView::Library => {
+                    let st = self.library_state.lock().unwrap();
+                    library_action = render_library_view(
+                        ui,
+                        ctx,
+                        p,
+                        &mut self.artwork,
+                        &st,
+                        &mut self.library_tab,
+                        current_track_id.as_deref(),
                     );
                 }
                 ActiveView::Stats => {
@@ -1866,6 +2019,34 @@ impl LunarApp {
                     self.search_filter = SearchFilter::Artists;
                     self.trigger_search(ctx);
                 }
+            }
+        }
+
+        match library_action {
+            LibraryAction::None => {}
+            LibraryAction::OpenSettings => {
+                self.navigate_to(ActiveView::Settings);
+            }
+            LibraryAction::Reload => {
+                self.trigger_library_load(ctx);
+            }
+            LibraryAction::PlayTrack(tr) => {
+                self.play_track_now(tr);
+            }
+            LibraryAction::PlayNext(tr) => {
+                self.queue.play_next(tr.clone());
+                self.show_toast(format!("次に再生に追加: {}", tr.title));
+            }
+            LibraryAction::Enqueue(tr) => {
+                self.queue.enqueue_end(tr.clone());
+                self.show_toast(format!("キューに追加: {}", tr.title));
+            }
+            LibraryAction::DownloadTrack(tr) => {
+                self.start_download_for_track(&tr);
+            }
+            LibraryAction::OpenPlaylist(id) => {
+                self.navigate_to(ActiveView::PlaylistDetail(id.clone()));
+                self.load_playlist_detail(id, ctx);
             }
         }
     }
@@ -2183,6 +2364,428 @@ impl LunarApp {
                         });
                     });
             }
+
+            ui.add_space(14.0);
+
+            // Phase 5: Local HTTP API (Pear-compatible)
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0_f32, p.line_hair))
+                .corner_radius(CornerRadius::same(metrics::SETTINGS_CARD_RADIUS))
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().min(600.0));
+                    paint_section_title(ui, "ローカル HTTP API（Pear 互換 / 127.0.0.1）", 15.0, p);
+                    ui.add_space(6.0);
+                    let mut api_on = self.settings.api_enabled;
+                    if ui
+                        .checkbox(&mut api_on, "API サーバーを有効にする（lunarctl 連携）")
+                        .changed()
+                    {
+                        self.settings.api_enabled = api_on;
+                        self.save_settings();
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("ポート").size(12.5).color(p.text_sub));
+                        let te = ui.add(
+                            TextEdit::singleline(&mut self.api_port_input)
+                                .desired_width(84.0),
+                        );
+                        if te.lost_focus() {
+                            if let Ok(port) = self.api_port_input.trim().parse::<u16>() {
+                                let clamped = port.clamp(1024, 65535);
+                                self.settings.api_port = clamped;
+                                self.api_port_input = clamped.to_string();
+                                self.save_settings();
+                            } else {
+                                self.api_port_input = self.settings.api_port.to_string();
+                            }
+                        }
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("Bearer トークン").size(12.5).color(p.text_sub));
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.settings.api_token)
+                                    .password(true)
+                                    .desired_width(180.0)
+                                    .hint_text("任意（空で認証なし）"),
+                            )
+                            .lost_focus()
+                        {
+                            self.save_settings();
+                        }
+                    });
+                    ui.add_space(4.0);
+                    let bound = self.api_controller.bound_port();
+                    let status_msg = if let Some(err) = self.api_controller.last_error() {
+                        format!("エラー: {}", err)
+                    } else if bound > 0 {
+                        format!("稼働中: http://127.0.0.1:{}/api/v1", bound)
+                    } else {
+                        "停止中".to_string()
+                    };
+                    ui.label(RichText::new(status_msg).size(11.5).color(p.text_sub));
+                });
+
+            ui.add_space(14.0);
+
+            // Phase 5: Discord Rich Presence
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0_f32, p.line_hair))
+                .corner_radius(CornerRadius::same(metrics::SETTINGS_CARD_RADIUS))
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().min(600.0));
+                    paint_section_title(ui, "Discord Rich Presence", 15.0, p);
+                    ui.add_space(6.0);
+                    if ui
+                        .checkbox(
+                            &mut self.settings.discord_presence,
+                            "Discord のステータスに再生中の曲を表示",
+                        )
+                        .changed()
+                    {
+                        self.save_settings();
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Client ID").size(12.5).color(p.text_sub));
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.settings.discord_client_id)
+                                    .desired_width(190.0)
+                                    .hint_text("Discord App ID (数字)"),
+                            )
+                            .lost_focus()
+                        {
+                            self.save_settings();
+                        }
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(format!("状態: {}", self.discord_rpc.status_text()))
+                                .size(11.5)
+                                .color(p.text_sub),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("表示名").size(12.5).color(p.text_sub));
+                        for (mode, label) in [
+                            ("app", "アプリ名"),
+                            ("artist", "アーティスト"),
+                            ("track", "曲名"),
+                        ] {
+                            if settings_chip(
+                                ui,
+                                label,
+                                self.settings.discord_status_display == mode,
+                                p,
+                            )
+                            .clicked()
+                            {
+                                self.settings.discord_status_display = mode.to_string();
+                                self.save_settings();
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .checkbox(&mut self.settings.discord_hide_when_paused, "停止中は非表示")
+                            .changed()
+                        {
+                            self.save_settings();
+                        }
+                        if ui
+                            .checkbox(&mut self.settings.discord_show_buttons, "リンクボタンを表示")
+                            .changed()
+                        {
+                            self.save_settings();
+                        }
+                    });
+                });
+
+            ui.add_space(14.0);
+
+            // Phase 5: SponsorBlock (opt-in)
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0_f32, p.line_hair))
+                .corner_radius(CornerRadius::same(metrics::SETTINGS_CARD_RADIUS))
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().min(600.0));
+                    paint_section_title(ui, "SponsorBlock（opt-in）", 15.0, p);
+                    ui.add_space(6.0);
+                    if ui
+                        .checkbox(
+                            &mut self.settings.sponsor_block_enabled,
+                            "非音楽・スポンサー区間を自動スキップ",
+                        )
+                        .changed()
+                    {
+                        self.save_settings();
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for cat in ALL_CATEGORIES {
+                            let label = match cat {
+                                "music_offtopic" => "非音楽部分",
+                                "sponsor" => "スポンサー",
+                                "intro" => "イントロ",
+                                "outro" => "アウトロ",
+                                "selfpromo" => "自己宣伝",
+                                "interaction" => "チャンネル登録等",
+                                _ => cat,
+                            };
+                            let active = self
+                                .settings
+                                .sponsor_block_categories
+                                .iter()
+                                .any(|c| c == cat);
+                            if settings_chip(ui, label, active, p).clicked() {
+                                if active {
+                                    self.settings
+                                        .sponsor_block_categories
+                                        .retain(|c| c != cat);
+                                } else {
+                                    self.settings
+                                        .sponsor_block_categories
+                                        .push(cat.to_string());
+                                }
+                                self.save_settings();
+                            }
+                        }
+                    });
+                });
+
+            ui.add_space(14.0);
+
+            // Phase 5: Last.fm Scrobbler (opt-in)
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0_f32, p.line_hair))
+                .corner_radius(CornerRadius::same(metrics::SETTINGS_CARD_RADIUS))
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().min(600.0));
+                    paint_section_title(ui, "Last.fm Scrobbler（opt-in）", 15.0, p);
+                    ui.add_space(6.0);
+                    if ui
+                        .checkbox(
+                            &mut self.settings.lastfm_enabled,
+                            "再生履歴を Last.fm へ送信（Scrobble）",
+                        )
+                        .changed()
+                    {
+                        self.save_settings();
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("API Key").size(12.5).color(p.text_sub));
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.settings.lastfm_api_key)
+                                    .desired_width(170.0),
+                            )
+                            .lost_focus()
+                        {
+                            self.save_settings();
+                        }
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Secret").size(12.5).color(p.text_sub));
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.settings.lastfm_api_secret)
+                                    .password(true)
+                                    .desired_width(170.0),
+                            )
+                            .lost_focus()
+                        {
+                            self.save_settings();
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let lfm_status = self.lastfm.status();
+                    ui.horizontal_wrapped(|ui| {
+                        if self.settings.lastfm_session_key.is_empty() {
+                            if settings_chip(ui, "認証を開始", false, p).clicked() {
+                                self.lastfm.start_auth(
+                                    &self.rt,
+                                    self.settings.lastfm_api_key.clone(),
+                                    self.settings.lastfm_api_secret.clone(),
+                                    Arc::clone(&self.lastfm_start_res),
+                                );
+                            }
+                            if settings_chip(ui, "認証を完了", lfm_status.pending_auth, p).clicked() {
+                                self.lastfm.complete_auth(
+                                    &self.rt,
+                                    self.settings.lastfm_api_key.clone(),
+                                    self.settings.lastfm_api_secret.clone(),
+                                    Arc::clone(&self.lastfm_complete_res),
+                                );
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new(format!(
+                                    "連携済み: {}",
+                                    if self.settings.lastfm_username.is_empty() {
+                                        "Last.fm"
+                                    } else {
+                                        &self.settings.lastfm_username
+                                    }
+                                ))
+                                .size(12.5)
+                                .color(p.accent),
+                            );
+                            if settings_chip(ui, "連携解除", false, p).clicked() {
+                                self.lastfm.disconnect();
+                                self.settings.lastfm_session_key.clear();
+                                self.settings.lastfm_username.clear();
+                                self.save_settings();
+                            }
+                        }
+                    });
+                    if let Some(ref sc) = lfm_status.last_scrobbled {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("最新 Scrobble: {}", sc))
+                                .size(11.5)
+                                .color(p.text_sub),
+                        );
+                    }
+                    if let Some(ref err) = lfm_status.last_error {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(err).size(11.5).color(p.error_text));
+                    }
+                });
+
+            ui.add_space(14.0);
+
+            // Phase 5: Download Directory
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0_f32, p.line_hair))
+                .corner_radius(CornerRadius::same(metrics::SETTINGS_CARD_RADIUS))
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().min(600.0));
+                    paint_section_title(ui, "楽曲ダウンロード（yt-dlp / MP3）", 15.0, p);
+                    ui.add_space(6.0);
+                    let default_hint = default_download_dir().to_string_lossy().to_string();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("保存先").size(12.5).color(p.text_sub));
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.settings.download_dir)
+                                    .desired_width(420.0)
+                                    .hint_text(&default_hint),
+                            )
+                            .lost_focus()
+                        {
+                            self.save_settings();
+                        }
+                    });
+                });
+
+            ui.add_space(14.0);
+
+            // Phase 5: Browser Cookie Auth & YTM History Sync
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0_f32, p.line_hair))
+                .corner_radius(CornerRadius::same(metrics::SETTINGS_CARD_RADIUS))
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().min(600.0));
+                    paint_section_title(
+                        ui,
+                        "YouTube Music アカウント（Cookie インポート）",
+                        15.0,
+                        p,
+                    );
+                    ui.add_space(4.0);
+                    let auth_text = if self.auth_ytm.is_some() {
+                        "状態: Cookie 認証済み（ライブラリ同期可能）"
+                    } else {
+                        "状態: 未ログイン（未ログインのまま再生可能）"
+                    };
+                    ui.label(RichText::new(auth_text).size(12.5).color(p.text_sub));
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for browser in ["firefox", "chromium", "chrome", "brave", "edge", "vivaldi"]
+                        {
+                            if settings_chip(
+                                ui,
+                                browser,
+                                self.settings.cookie_browser == browser,
+                                p,
+                            )
+                            .clicked()
+                            {
+                                self.settings.cookie_browser = browser.to_string();
+                                self.save_settings();
+                            }
+                        }
+                        if settings_chip(ui, "ブラウザからインポート", false, p).clicked() {
+                            let browser = if self.settings.cookie_browser.is_empty() {
+                                "firefox".to_string()
+                            } else {
+                                self.settings.cookie_browser.clone()
+                            };
+                            let res_ref = Arc::clone(&self.cookie_import_res);
+                            self.rt.spawn_blocking(move || {
+                                let res = import_cookies_from_browser(&browser, &default_cookie_path());
+                                *res_ref.lock().unwrap() = Some(res);
+                            });
+                            self.show_toast("ブラウザ Cookie をインポート中...".to_string());
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("cookies.txt").size(12.5).color(p.text_sub));
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.settings.cookie_file_path)
+                                    .desired_width(280.0)
+                                    .hint_text("/path/to/cookies.txt"),
+                            )
+                            .lost_focus()
+                        {
+                            self.save_settings();
+                        }
+                        if settings_chip(ui, "ファイルからインポート", false, p).clicked() {
+                            let src = std::path::PathBuf::from(self.settings.cookie_file_path.trim());
+                            let res_ref = Arc::clone(&self.cookie_import_res);
+                            self.rt.spawn_blocking(move || {
+                                let res = import_cookies_from_file(&src, &default_cookie_path());
+                                *res_ref.lock().unwrap() = Some(res);
+                            });
+                        }
+                        if self.auth_ytm.is_some()
+                            && settings_chip(ui, "ログアウト", false, p).clicked()
+                        {
+                            let _ = std::fs::remove_file(default_cookie_path());
+                            self.cookie_jar = None;
+                            self.auth_ytm = None;
+                            self.library_loaded = false;
+                            *self.library_state.lock().unwrap() = LibraryState::Unauthenticated;
+                            self.show_toast("Cookie を削除しました".to_string());
+                        }
+                    });
+                    ui.add_space(6.0);
+                    if ui
+                        .checkbox(
+                            &mut self.settings.ytm_history_sync,
+                            "YouTube Music 再生履歴をアカウントへ同期する（opt-in）",
+                        )
+                        .changed()
+                    {
+                        self.save_settings();
+                    }
+                });
         });
     }
 
@@ -2423,6 +3026,38 @@ impl LunarApp {
                         .clicked()
                         {
                             self.toggle_side_panel(SidePanelTab::Lyrics, snap, ctx);
+                        }
+
+                        if let Some(ref tr) = snap.current_track {
+                            let liked = self.liked_ids.contains(&tr.id);
+                            if icon_button(
+                                ui,
+                                Vec2::splat(36.0),
+                                liked,
+                                if liked { "いいね済み" } else { "いいね" },
+                                p,
+                                |pt, r, c| paint_heart_icon(pt, r, c, liked),
+                            )
+                            .clicked()
+                            {
+                                self.toggle_like_for_track(&tr.id.clone());
+                            }
+                            let dl_active = matches!(
+                                self.download_mgr.state(),
+                                DownloadState::Downloading { .. }
+                            );
+                            if icon_button(
+                                ui,
+                                Vec2::splat(36.0),
+                                dl_active,
+                                "MP3 ダウンロード",
+                                p,
+                                paint_download_icon,
+                            )
+                            .clicked()
+                            {
+                                self.start_download_for_track(tr);
+                            }
                         }
                     });
                 });
@@ -3138,7 +3773,393 @@ impl LunarApp {
                 self.show_sleep_modal = !self.show_sleep_modal;
                 self.show_pitch_modal = false;
             }
+
+            if let Some(ref tr) = snap.current_track {
+                let liked = self.liked_ids.contains(&tr.id);
+                if glass_pill_button(
+                    ui,
+                    h,
+                    liked,
+                    if liked { "いいね済み" } else { "いいね" },
+                    p,
+                    None,
+                    Some(&|pt, r, c| paint_heart_icon(pt, r, c, liked)),
+                )
+                .clicked()
+                {
+                    self.toggle_like_for_track(&tr.id.clone());
+                }
+
+                let dl_state = self.download_mgr.state();
+                let (dl_on, dl_label) = match dl_state {
+                    DownloadState::Downloading { progress_pct, .. } => {
+                        (true, Some(format!("{:.0}%", progress_pct)))
+                    }
+                    _ => (false, None),
+                };
+                if glass_pill_button(
+                    ui,
+                    h,
+                    dl_on,
+                    "MP3 ダウンロード",
+                    p,
+                    dl_label.as_deref(),
+                    Some(&paint_download_icon),
+                )
+                .clicked()
+                {
+                    self.start_download_for_track(tr);
+                }
+            }
         });
+    }
+
+    fn show_toast(&mut self, msg: String) {
+        self.toast = Some((msg, Instant::now()));
+    }
+
+    fn toggle_like_for_track(&mut self, video_id: &str) {
+        let now_liked = if self.liked_ids.contains(video_id) {
+            self.liked_ids.remove(video_id);
+            false
+        } else {
+            self.liked_ids.insert(video_id.to_string());
+            true
+        };
+        if let Some(ref client) = self.auth_ytm {
+            let c = client.clone();
+            let vid = video_id.to_string();
+            self.rt.spawn(async move {
+                let _ = c.rate_track(&vid, now_liked).await;
+            });
+        }
+        self.show_toast(if now_liked {
+            "高評価しました".to_string()
+        } else {
+            "高評価を解除しました".to_string()
+        });
+    }
+
+    fn start_download_for_track(&mut self, track: &Track) {
+        let cookie = {
+            let p = default_cookie_path();
+            if p.exists() {
+                Some(p)
+            } else {
+                None
+            }
+        };
+        match self.download_mgr.start_download(
+            &self.rt,
+            track.id.clone(),
+            track.title.clone(),
+            &self.settings.download_dir,
+            cookie,
+        ) {
+            Ok(()) => self.show_toast(format!("ダウンロード開始: {}", track.title)),
+            Err(err) => self.show_toast(err),
+        }
+    }
+
+    fn trigger_library_load(&mut self, ctx: &egui::Context) {
+        let Some(ref client) = self.auth_ytm else {
+            *self.library_state.lock().unwrap() = LibraryState::Unauthenticated;
+            return;
+        };
+        self.library_loaded = true;
+        *self.library_state.lock().unwrap() = LibraryState::Loading;
+        let c = client.clone();
+        let st_ref = Arc::clone(&self.library_state);
+        let ctx_c = ctx.clone();
+        self.rt.spawn(async move {
+            let res = c.fetch_library().await;
+            *st_ref.lock().unwrap() = match res {
+                Ok(data) => LibraryState::Loaded(data),
+                Err(err) => LibraryState::Error(err),
+            };
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn process_api_commands(&mut self, ctx: &egui::Context) {
+        while let Ok(cmd) = self.api_cmd_rx.try_recv() {
+            match cmd {
+                ApiCommand::Play => self.engine.set_paused(false),
+                ApiCommand::Pause => self.engine.set_paused(true),
+                ApiCommand::TogglePlay => self.engine.play_or_pause(),
+                ApiCommand::Next => self.play_next_track(),
+                ApiCommand::Previous => self.play_prev_track(),
+                ApiCommand::Like => {
+                    if let Some(t) = self.engine.snapshot().current_track {
+                        if !self.liked_ids.contains(&t.id) {
+                            self.toggle_like_for_track(&t.id);
+                        }
+                    }
+                }
+                ApiCommand::Dislike => {
+                    if let Some(t) = self.engine.snapshot().current_track {
+                        if self.liked_ids.contains(&t.id) {
+                            self.toggle_like_for_track(&t.id);
+                        }
+                    }
+                }
+                ApiCommand::SeekTo(sec) => {
+                    self.seek_drag_secs = None;
+                    self.engine.seek(sec);
+                }
+                ApiCommand::GoBack(delta) => {
+                    let cur = self.engine.snapshot().position_secs;
+                    self.engine.seek((cur - delta).max(0.0));
+                }
+                ApiCommand::GoForward(delta) => {
+                    let cur = self.engine.snapshot().position_secs;
+                    self.engine.seek(cur + delta);
+                }
+                ApiCommand::ToggleShuffle => {
+                    self.queue.shuffle = !self.queue.shuffle;
+                    self.sync_prefetch();
+                }
+                ApiCommand::SwitchRepeat(clicks) => {
+                    for _ in 0..clicks {
+                        self.queue.repeat = self.queue.repeat.next();
+                    }
+                    self.sync_prefetch();
+                }
+                ApiCommand::SetVolume(v) => {
+                    let clamped = v.clamp(0.0, 1.0);
+                    self.engine.set_volume(clamped);
+                    self.settings.volume = clamped;
+                    self.save_settings();
+                }
+                ApiCommand::ToggleMute => self.engine.toggle_mute(),
+                ApiCommand::SetFullscreen(fs) => {
+                    self.fullscreen = fs;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fs));
+                }
+                ApiCommand::Focus => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                ApiCommand::PlaySong {
+                    video_id,
+                    title,
+                    artist,
+                    thumbnail,
+                    ..
+                } => {
+                    if is_valid_video_id(&video_id) {
+                        let tr = Track {
+                            id: video_id.clone(),
+                            title: if title.is_empty() { video_id } else { title },
+                            artists: if artist.is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![artist]
+                            },
+                            artist_id: None,
+                            album: None,
+                            album_id: None,
+                            duration_secs: None,
+                            thumbnail_url: if thumbnail.is_empty() {
+                                None
+                            } else {
+                                Some(thumbnail)
+                            },
+                        };
+                        self.play_track_now(tr);
+                    }
+                }
+                ApiCommand::QueueAdd {
+                    track,
+                    insert_after_current,
+                } => {
+                    if insert_after_current {
+                        self.queue.play_next(track);
+                    } else {
+                        self.queue.enqueue_end(track);
+                    }
+                    self.sync_prefetch();
+                }
+                ApiCommand::QueueJump(idx) => {
+                    if let Some(tr) = self.queue.jump_to(idx).cloned() {
+                        self.crossfade_triggered = false;
+                        self.seek_drag_secs = None;
+                        self.engine.play_track(tr);
+                        self.sync_prefetch();
+                    }
+                }
+                ApiCommand::QueueClear => {
+                    self.queue.clear_upcoming();
+                    self.sync_prefetch();
+                }
+                ApiCommand::QueueMove { rel_from, rel_to } => {
+                    if let Some(cur) = self.queue.current_index {
+                        let from = cur + 1 + rel_from;
+                        let to = cur + 1 + rel_to;
+                        self.queue.move_item(from, to);
+                        self.sync_prefetch();
+                    }
+                }
+                ApiCommand::QueueRemove(rel_idx) => {
+                    if let Some(cur) = self.queue.current_index {
+                        let abs = cur + 1 + rel_idx;
+                        let _ = self.queue.remove(abs);
+                        self.sync_prefetch();
+                    }
+                }
+            }
+        }
+    }
+
+    fn sync_api_and_integrations(&mut self, ctx: &egui::Context, snap: &PlaybackSnapshot) {
+        // Update API snapshot
+        {
+            let mut s = self.api_snapshot.write().unwrap();
+            s.current_track = snap.current_track.clone();
+            s.is_paused = !matches!(snap.status, PlaybackStatus::Playing | PlaybackStatus::Loading);
+            s.position_secs = snap.position_secs;
+            s.duration_secs = snap.duration_secs;
+            s.volume = snap.volume;
+            s.muted = snap.muted;
+            s.shuffle = self.queue.shuffle;
+            s.repeat = self.queue.repeat;
+            s.liked = snap
+                .current_track
+                .as_ref()
+                .is_some_and(|t| self.liked_ids.contains(&t.id));
+            s.fullscreen = self.fullscreen;
+            s.queue_items = self.queue.items.clone();
+            s.queue_index = self.queue.current_index;
+        }
+
+        // Sync HTTP API server lifecycle
+        let api_enabled = self.settings.api_enabled || self.verify_api_port.is_some();
+        let api_port = self.verify_api_port.unwrap_or(self.settings.api_port);
+        let api_token = self
+            .verify_api_token
+            .as_deref()
+            .unwrap_or(&self.settings.api_token)
+            .to_string();
+        let ytm_clone = self.ytm.clone();
+        let search_fn: ApiSearchFn = Arc::new(move |q| {
+            let ytm = ytm_clone.clone();
+            Box::pin(async move { ytm.search_tracks(&q).await })
+        });
+        let ctx_wake = ctx.clone();
+        let wake_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx_wake.request_repaint());
+        self.api_controller.sync(
+            &self.rt,
+            api_enabled,
+            api_port,
+            &api_token,
+            Arc::clone(&self.api_snapshot),
+            self.api_cmd_tx.clone(),
+            search_fn,
+            wake_fn,
+        );
+
+        let is_playing = matches!(snap.status, PlaybackStatus::Playing);
+        let is_paused = !is_playing;
+
+        // Discord RPC
+        self.discord_rpc.maybe_update(
+            &self.settings,
+            snap.current_track.as_ref(),
+            is_paused,
+            snap.position_secs,
+            snap.duration_secs,
+        );
+
+        // Last.fm Scrobbler
+        self.lastfm.on_tick(
+            &self.rt,
+            &self.settings,
+            snap.current_track.as_ref(),
+            is_playing,
+            snap.duration_secs,
+        );
+
+        // SponsorBlock (opt-in)
+        if self.settings.sponsor_block_enabled
+            && is_playing
+            && self.ab_loop == AbLoopState::Off
+        {
+            if let Some(ref tr) = snap.current_track {
+                if let Some((seg, target)) = self.sponsorblock.check_skip(
+                    &self.rt,
+                    &tr.id,
+                    snap.position_secs,
+                    snap.duration_secs,
+                    &self.settings.sponsor_block_categories,
+                ) {
+                    self.engine.seek(target);
+                    self.show_toast(format!("SponsorBlock: {} 区間をスキップ", seg.category));
+                }
+            }
+        }
+
+        // YTM History Sync (opt-in)
+        self.ytm_history.on_tick(
+            &self.rt,
+            self.auth_ytm.as_ref(),
+            self.settings.ytm_history_sync,
+            snap.current_track.as_ref().map(|t| t.id.as_str()),
+            is_paused,
+            snap.position_secs,
+            snap.duration_secs,
+        );
+
+        // Poll async auth / cookie / download results
+        let lfm_start = self.lastfm_start_res.lock().unwrap().take();
+        if let Some(res) = lfm_start {
+            match res {
+                Ok(_) => self.show_toast(
+                    "ブラウザで承認後、「認証を完了」を押してください".to_string(),
+                ),
+                Err(e) => self.show_toast(e),
+            }
+        }
+        let lfm_complete = self.lastfm_complete_res.lock().unwrap().take();
+        if let Some(res) = lfm_complete {
+            match res {
+                Ok((sk, user)) => {
+                    self.settings.lastfm_session_key = sk;
+                    self.settings.lastfm_username = user.clone();
+                    self.save_settings();
+                    self.show_toast(format!("Last.fm 連携完了: {}", user));
+                }
+                Err(e) => self.show_toast(e),
+            }
+        }
+        let cookie_res = self.cookie_import_res.lock().unwrap().take();
+        if let Some(res) = cookie_res {
+            match res {
+                Ok(jar) => {
+                    self.cookie_jar = Some(jar.clone());
+                    self.auth_ytm = Some(AuthenticatedYtmClient::new(jar));
+                    self.library_loaded = false;
+                    self.trigger_library_load(ctx);
+                    self.show_toast("YouTube Music Cookie をインポートしました".to_string());
+                }
+                Err(e) => self.show_toast(e),
+            }
+        }
+        match self.download_mgr.state() {
+            DownloadState::Completed { title, path } => {
+                let key = format!("ok:{}", title);
+                if self.last_dl_notified.as_deref() != Some(&key) {
+                    self.last_dl_notified = Some(key);
+                    self.show_toast(format!("保存完了: {} ({})", title, path));
+                }
+            }
+            DownloadState::Error(err) => {
+                let key = format!("err:{}", err);
+                if self.last_dl_notified.as_deref() != Some(&key) {
+                    self.last_dl_notified = Some(key);
+                    self.show_toast(format!("ダウンロード失敗: {}", err));
+                }
+            }
+            _ => {}
+        }
     }
 
     fn render_pitch_modal(&mut self, ctx: &egui::Context, p: &ThemePalette) {
