@@ -145,6 +145,26 @@ pub struct AppSettings {
     pub viz_ceiling: f32,
     pub viz_bar_height: f32,
     pub viz_bar_width: f32,
+    // Phase 5: HTTP API, Discord RPC, SponsorBlock, Last.fm, Download, Cookie Auth
+    pub api_enabled: bool,
+    pub api_port: u16,
+    pub api_token: String,
+    pub discord_presence: bool,
+    pub discord_client_id: String,
+    pub discord_status_display: String,
+    pub discord_hide_when_paused: bool,
+    pub discord_show_buttons: bool,
+    pub sponsor_block_enabled: bool,
+    pub sponsor_block_categories: Vec<String>,
+    pub lastfm_enabled: bool,
+    pub lastfm_api_key: String,
+    pub lastfm_api_secret: String,
+    pub lastfm_session_key: String,
+    pub lastfm_username: String,
+    pub download_dir: String,
+    pub cookie_browser: String,
+    pub cookie_file_path: String,
+    pub ytm_history_sync: bool,
 }
 
 impl Default for AppSettings {
@@ -174,6 +194,30 @@ impl Default for AppSettings {
             viz_ceiling: 1.0,
             viz_bar_height: 0.26,
             viz_bar_width: 0.66,
+            api_enabled: false,
+            api_port: 26538,
+            api_token: String::new(),
+            discord_presence: false,
+            discord_client_id: String::new(),
+            discord_status_display: "app".to_string(),
+            discord_hide_when_paused: false,
+            discord_show_buttons: true,
+            sponsor_block_enabled: false,
+            sponsor_block_categories: vec![
+                "music_offtopic".to_string(),
+                "sponsor".to_string(),
+                "intro".to_string(),
+                "outro".to_string(),
+            ],
+            lastfm_enabled: false,
+            lastfm_api_key: String::new(),
+            lastfm_api_secret: String::new(),
+            lastfm_session_key: String::new(),
+            lastfm_username: String::new(),
+            download_dir: String::new(),
+            cookie_browser: String::new(),
+            cookie_file_path: String::new(),
+            ytm_history_sync: false,
         }
     }
 }
@@ -854,6 +898,48 @@ pub fn format_listening_duration(secs: u64) -> String {
     }
 }
 
+/// Non-music segment returned by SponsorBlock.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SponsorSegment {
+    pub id: String,
+    pub category: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+/// Authenticated user's YouTube Music library data.
+#[derive(Debug, Clone, Default)]
+pub struct LibraryData {
+    pub liked_songs: Vec<Track>,
+    pub playlists: Vec<PlaylistSummary>,
+    pub history: Vec<Track>,
+    pub account_name: Option<String>,
+}
+
+/// State of an active or recent `yt-dlp` track download.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DownloadState {
+    Idle,
+    Downloading {
+        video_id: String,
+        title: String,
+        progress_pct: f32,
+    },
+    Completed {
+        title: String,
+        path: String,
+    },
+    Error(String),
+}
+
+/// Validates an 11-character YouTube video ID (`[A-Za-z0-9_-]{11}`).
+pub fn is_valid_video_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -974,5 +1060,14 @@ mod tests {
         let cur = q.replace_with_tracks(tracks, 1, false).unwrap();
         assert_eq!(cur.id, "2");
         assert_eq!(q.current_index, Some(1));
+    }
+
+    #[test]
+    fn video_id_validation() {
+        assert!(is_valid_video_id("dQw4w9WgXcQ"));
+        assert!(is_valid_video_id("a_B-1234567"));
+        assert!(!is_valid_video_id("short"));
+        assert!(!is_valid_video_id("toolong12345"));
+        assert!(!is_valid_video_id("bad!char123"));
     }
 }
