@@ -651,7 +651,7 @@ export function renderSettingsPage(deps) {
     const browserRow = row(authGroup, '1. ブラウザから自動読込');
     const browserSel = document.createElement('select');
     browserSel.className = 'chip';
-    for (const b of ['firefox', 'chromium', 'chrome', 'brave', 'vivaldi', 'zen']) {
+    for (const b of ['firefox', 'chromium', 'chrome', 'brave', 'vivaldi', 'edge']) {
       const o = document.createElement('option');
       o.value = b;
       o.textContent = b;

@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use llm_core::{
@@ -117,12 +118,12 @@ fn apply_auth_jar(
 }
 
 #[tauri::command]
-pub fn player_toggle(state: State<'_, TauriAppState>) {
+pub fn player_toggle(state: State<'_, Arc<TauriAppState>>) {
     state.engine.play_or_pause();
 }
 
 #[tauri::command]
-pub fn player_next(state: State<'_, TauriAppState>) {
+pub fn player_next(state: State<'_, Arc<TauriAppState>>) {
     let next_t = {
         let mut g = state.inner.lock().unwrap();
         g.queue.advance_next().cloned()
@@ -133,7 +134,7 @@ pub fn player_next(state: State<'_, TauriAppState>) {
 }
 
 #[tauri::command]
-pub fn player_prev(state: State<'_, TauriAppState>) {
+pub fn player_prev(state: State<'_, Arc<TauriAppState>>) {
     let pos = state.engine.snapshot().position_secs;
     if pos > 3.0 {
         state.engine.seek(0.0);
@@ -149,19 +150,19 @@ pub fn player_prev(state: State<'_, TauriAppState>) {
 }
 
 #[tauri::command]
-pub fn player_shuffle(state: State<'_, TauriAppState>) {
+pub fn player_shuffle(state: State<'_, Arc<TauriAppState>>) {
     let mut g = state.inner.lock().unwrap();
     g.queue.shuffle = !g.queue.shuffle;
 }
 
 #[tauri::command]
-pub fn player_repeat(state: State<'_, TauriAppState>) {
+pub fn player_repeat(state: State<'_, Arc<TauriAppState>>) {
     let mut g = state.inner.lock().unwrap();
     g.queue.repeat = g.queue.repeat.next();
 }
 
 #[tauri::command]
-pub fn player_ab_loop(state: State<'_, TauriAppState>, range: Option<Value>) {
+pub fn player_ab_loop(state: State<'_, Arc<TauriAppState>>, range: Option<Value>) {
     let ab = range.and_then(|v| {
         let a = v.get("a")?.as_f64()?;
         let b = v.get("b")?.as_f64()?;
@@ -177,7 +178,7 @@ pub fn player_ab_loop(state: State<'_, TauriAppState>, range: Option<Value>) {
 }
 
 #[tauri::command]
-pub fn player_pitch(state: State<'_, TauriAppState>, semis: i32) {
+pub fn player_pitch(state: State<'_, Arc<TauriAppState>>, semis: i32) {
     {
         let mut g = state.inner.lock().unwrap();
         g.settings.pitch_semitones = semis.clamp(-12, 12);
@@ -186,7 +187,7 @@ pub fn player_pitch(state: State<'_, TauriAppState>, semis: i32) {
 }
 
 #[tauri::command]
-pub fn player_speed(state: State<'_, TauriAppState>, rate: f32) {
+pub fn player_speed(state: State<'_, Arc<TauriAppState>>, rate: f32) {
     {
         let mut g = state.inner.lock().unwrap();
         g.settings.playback_speed = rate.clamp(0.5, 2.0);
@@ -195,19 +196,19 @@ pub fn player_speed(state: State<'_, TauriAppState>, rate: f32) {
 }
 
 #[tauri::command]
-pub fn player_mute(state: State<'_, TauriAppState>) {
+pub fn player_mute(state: State<'_, Arc<TauriAppState>>) {
     state.engine.toggle_mute();
     let mut g = state.inner.lock().unwrap();
     g.muted = !g.muted;
 }
 
 #[tauri::command]
-pub fn player_seek(state: State<'_, TauriAppState>, sec: f64) {
+pub fn player_seek(state: State<'_, Arc<TauriAppState>>, sec: f64) {
     state.engine.seek(sec.max(0.0));
 }
 
 #[tauri::command]
-pub fn player_volume(state: State<'_, TauriAppState>, vol: f32) {
+pub fn player_volume(state: State<'_, Arc<TauriAppState>>, vol: f32) {
     let v = (vol / 100.0).clamp(0.0, 1.0);
     state.engine.set_volume(v);
     {
@@ -219,7 +220,7 @@ pub fn player_volume(state: State<'_, TauriAppState>, vol: f32) {
 }
 
 #[tauri::command]
-pub fn player_like(state: State<'_, TauriAppState>) -> Value {
+pub fn player_like(state: State<'_, Arc<TauriAppState>>) -> Value {
     let (vid, auth_client, now_liked) = {
         let mut g = state.inner.lock().unwrap();
         let vid = state
@@ -252,7 +253,7 @@ pub fn player_like(state: State<'_, TauriAppState>) -> Value {
 
 #[tauri::command]
 pub fn player_play_video(
-    state: State<'_, TauriAppState>,
+    state: State<'_, Arc<TauriAppState>>,
     id: String,
     _playlist_id: Option<String>,
     meta: Option<Value>,
@@ -283,7 +284,7 @@ pub fn player_play_video(
 
 #[tauri::command]
 pub async fn search_all(
-    state: State<'_, TauriAppState>,
+    state: State<'_, Arc<TauriAppState>>,
     q: String,
     filter: Option<String>,
 ) -> Result<Value, String> {
@@ -341,14 +342,14 @@ pub async fn search_all(
 
 #[tauri::command]
 pub async fn search_suggestions(
-    _state: State<'_, TauriAppState>,
+    _state: State<'_, Arc<TauriAppState>>,
     _q: String,
 ) -> Result<Value, String> {
     Ok(json!({ "ok": true, "items": [] }))
 }
 
 #[tauri::command]
-pub async fn get_home(state: State<'_, TauriAppState>) -> Result<Value, String> {
+pub async fn get_home(state: State<'_, Arc<TauriAppState>>) -> Result<Value, String> {
     match state.ytm.fetch_home_feed().await {
         Ok(feed) => {
             let mut sections = Vec::new();
@@ -403,7 +404,7 @@ pub async fn get_home_more() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn open_artist(state: State<'_, TauriAppState>, id: String) -> Result<Value, String> {
+pub async fn open_artist(state: State<'_, Arc<TauriAppState>>, id: String) -> Result<Value, String> {
     match state.ytm.fetch_artist_detail(&id).await {
         Ok(a) => {
             let mut sections = Vec::new();
@@ -441,7 +442,7 @@ pub async fn open_artist(state: State<'_, TauriAppState>, id: String) -> Result<
 }
 
 #[tauri::command]
-pub async fn open_album(state: State<'_, TauriAppState>, id: String) -> Result<Value, String> {
+pub async fn open_album(state: State<'_, Arc<TauriAppState>>, id: String) -> Result<Value, String> {
     match state.ytm.fetch_album_detail(&id).await {
         Ok(a) => {
             let mut sub_parts = vec![a.artists.join(", ")];
@@ -467,7 +468,7 @@ pub async fn open_album(state: State<'_, TauriAppState>, id: String) -> Result<V
 }
 
 #[tauri::command]
-pub async fn open_playlist(state: State<'_, TauriAppState>, id: String) -> Result<Value, String> {
+pub async fn open_playlist(state: State<'_, Arc<TauriAppState>>, id: String) -> Result<Value, String> {
     match state.ytm.fetch_playlist_detail(&id).await {
         Ok(p) => Ok(json!({
             "ok": true,
@@ -488,7 +489,7 @@ pub async fn open_playlist(state: State<'_, TauriAppState>, id: String) -> Resul
 
 #[tauri::command]
 pub async fn get_lyrics(
-    state: State<'_, TauriAppState>,
+    state: State<'_, Arc<TauriAppState>>,
     id: String,
     title: String,
     artist: String,
@@ -524,7 +525,7 @@ pub async fn get_lyrics(
 }
 
 #[tauri::command]
-pub async fn get_library(state: State<'_, TauriAppState>) -> Result<Value, String> {
+pub async fn get_library(state: State<'_, Arc<TauriAppState>>) -> Result<Value, String> {
     let client = {
         let g = state.inner.lock().unwrap();
         g.auth_ytm.clone()
@@ -567,7 +568,7 @@ pub async fn get_library(state: State<'_, TauriAppState>) -> Result<Value, Strin
 }
 
 #[tauri::command]
-pub async fn get_history(state: State<'_, TauriAppState>) -> Result<Value, String> {
+pub async fn get_history(state: State<'_, Arc<TauriAppState>>) -> Result<Value, String> {
     let client = {
         let g = state.inner.lock().unwrap();
         g.auth_ytm.clone()
@@ -604,7 +605,7 @@ pub async fn get_history(state: State<'_, TauriAppState>) -> Result<Value, Strin
 }
 
 #[tauri::command]
-pub fn stats_get(state: State<'_, TauriAppState>, range: Option<String>) -> Value {
+pub fn stats_get(state: State<'_, Arc<TauriAppState>>, range: Option<String>) -> Value {
     let rng = match range.as_deref().unwrap_or("30d") {
         "7d" => StatsRange::Days7,
         "365d" => StatsRange::Days365,
@@ -669,7 +670,7 @@ pub fn stats_get(state: State<'_, TauriAppState>, range: Option<String>) -> Valu
 }
 
 #[tauri::command]
-pub fn stats_clear(state: State<'_, TauriAppState>) -> Value {
+pub fn stats_clear(state: State<'_, Arc<TauriAppState>>) -> Value {
     if let Some(ref db) = state.sqlite_store {
         let _ = db.clear_stats();
     }
@@ -682,7 +683,7 @@ pub fn history_delete_item(_id: String) -> Value {
 }
 
 #[tauri::command]
-pub fn library_save_track(state: State<'_, TauriAppState>, id: String) -> Value {
+pub fn library_save_track(state: State<'_, Arc<TauriAppState>>, id: String) -> Value {
     let client = state.inner.lock().unwrap().auth_ytm.clone();
     let Some(c) = client else {
         return json!({ "ok": false, "error": "ログインが必要です" });
@@ -694,7 +695,7 @@ pub fn library_save_track(state: State<'_, TauriAppState>, id: String) -> Value 
 }
 
 #[tauri::command]
-pub fn playlists_mine(state: State<'_, TauriAppState>) -> Value {
+pub fn playlists_mine(state: State<'_, Arc<TauriAppState>>) -> Value {
     let client = state.inner.lock().unwrap().auth_ytm.clone();
     let Some(c) = client else {
         return json!({ "ok": true, "items": [] });
@@ -715,7 +716,7 @@ pub fn playlist_create(_payload: Value) -> Value {
 
 #[tauri::command]
 pub fn playlist_add_videos(
-    state: State<'_, TauriAppState>,
+    state: State<'_, Arc<TauriAppState>>,
     playlist_id: String,
     video_ids: Vec<String>,
 ) -> Value {
@@ -765,12 +766,12 @@ pub fn playlist_delete(_playlist_id: String) -> Value {
 }
 
 #[tauri::command]
-pub fn get_queue(state: State<'_, TauriAppState>, _id: Option<String>) -> Value {
+pub fn get_queue(state: State<'_, Arc<TauriAppState>>, _id: Option<String>) -> Value {
     queue_get(state)
 }
 
 #[tauri::command]
-pub fn queue_get(state: State<'_, TauriAppState>) -> Value {
+pub fn queue_get(state: State<'_, Arc<TauriAppState>>) -> Value {
     let g = state.inner.lock().unwrap();
     let items: Vec<Value> = g.queue.items.iter().map(track_to_js_item).collect();
     json!({
@@ -781,7 +782,7 @@ pub fn queue_get(state: State<'_, TauriAppState>) -> Value {
 }
 
 #[tauri::command]
-pub fn queue_set(state: State<'_, TauriAppState>, items: Vec<Value>) -> Value {
+pub fn queue_set(state: State<'_, Arc<TauriAppState>>, items: Vec<Value>) -> Value {
     {
         let mut g = state.inner.lock().unwrap();
         g.queue.items = items.iter().map(|v| js_item_to_track(v, "")).collect();
@@ -793,7 +794,7 @@ pub fn queue_set(state: State<'_, TauriAppState>, items: Vec<Value>) -> Value {
 }
 
 #[tauri::command]
-pub fn queue_enqueue(state: State<'_, TauriAppState>, item: Value) -> Value {
+pub fn queue_enqueue(state: State<'_, Arc<TauriAppState>>, item: Value) -> Value {
     {
         let mut g = state.inner.lock().unwrap();
         let t = js_item_to_track(&item, "");
@@ -803,7 +804,7 @@ pub fn queue_enqueue(state: State<'_, TauriAppState>, item: Value) -> Value {
 }
 
 #[tauri::command]
-pub fn queue_play_next(state: State<'_, TauriAppState>, item: Value) -> Value {
+pub fn queue_play_next(state: State<'_, Arc<TauriAppState>>, item: Value) -> Value {
     {
         let mut g = state.inner.lock().unwrap();
         let t = js_item_to_track(&item, "");
@@ -813,7 +814,7 @@ pub fn queue_play_next(state: State<'_, TauriAppState>, item: Value) -> Value {
 }
 
 #[tauri::command]
-pub fn queue_remove_video(state: State<'_, TauriAppState>, video_id: String) -> Value {
+pub fn queue_remove_video(state: State<'_, Arc<TauriAppState>>, video_id: String) -> Value {
     {
         let mut g = state.inner.lock().unwrap();
         if let Some(pos) = g.queue.items.iter().position(|t| t.id == video_id) {
@@ -824,7 +825,7 @@ pub fn queue_remove_video(state: State<'_, TauriAppState>, video_id: String) -> 
 }
 
 #[tauri::command]
-pub fn queue_move_front(state: State<'_, TauriAppState>, video_id: String) -> Value {
+pub fn queue_move_front(state: State<'_, Arc<TauriAppState>>, video_id: String) -> Value {
     {
         let mut g = state.inner.lock().unwrap();
         if let Some(pos) = g.queue.items.iter().position(|t| t.id == video_id) {
@@ -842,7 +843,7 @@ pub fn queue_move_front(state: State<'_, TauriAppState>, video_id: String) -> Va
 }
 
 #[tauri::command]
-pub fn queue_clear(state: State<'_, TauriAppState>) -> Value {
+pub fn queue_clear(state: State<'_, Arc<TauriAppState>>) -> Value {
     {
         let mut g = state.inner.lock().unwrap();
         g.queue.clear_upcoming();
@@ -851,13 +852,13 @@ pub fn queue_clear(state: State<'_, TauriAppState>) -> Value {
 }
 
 #[tauri::command]
-pub fn get_settings(state: State<'_, TauriAppState>) -> Value {
+pub fn get_settings(state: State<'_, Arc<TauriAppState>>) -> Value {
     let g = state.inner.lock().unwrap();
     settings_to_js(&g.settings)
 }
 
 #[tauri::command]
-pub fn set_settings(state: State<'_, TauriAppState>, patch: Value) -> Value {
+pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value {
     {
         let mut g = state.inner.lock().unwrap();
         if let Some(obj) = patch.as_object() {
@@ -950,13 +951,13 @@ pub fn list_audio_outputs() -> Value {
 }
 
 #[tauri::command]
-pub fn pick_download_dir(state: State<'_, TauriAppState>) -> Value {
+pub fn pick_download_dir(state: State<'_, Arc<TauriAppState>>) -> Value {
     let dir = state.inner.lock().unwrap().settings.download_dir.clone();
     json!({ "ok": true, "dir": dir })
 }
 
 #[tauri::command]
-pub fn download_current(state: State<'_, TauriAppState>) -> Value {
+pub fn download_current(state: State<'_, Arc<TauriAppState>>) -> Value {
     let cur = state.engine.snapshot().current_track;
     let Some(t) = cur else {
         return json!({ "ok": false, "error": "再生中の曲がありません" });
@@ -965,7 +966,7 @@ pub fn download_current(state: State<'_, TauriAppState>) -> Value {
 }
 
 #[tauri::command]
-pub fn download_track(state: State<'_, TauriAppState>, id: String) -> Value {
+pub fn download_track(state: State<'_, Arc<TauriAppState>>, id: String) -> Value {
     let (dir, title) = {
         let g = state.inner.lock().unwrap();
         let title = state
@@ -988,12 +989,12 @@ pub fn download_track(state: State<'_, TauriAppState>, id: String) -> Value {
 }
 
 #[tauri::command]
-pub fn viz_active(state: State<'_, TauriAppState>, on: bool) {
+pub fn viz_active(state: State<'_, Arc<TauriAppState>>, on: bool) {
     state.inner.lock().unwrap().viz_active = on;
 }
 
 #[tauri::command]
-pub fn window_mini_mode(app: AppHandle, state: State<'_, TauriAppState>) -> Value {
+pub fn window_mini_mode(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -> Value {
     let next = {
         let mut g = state.inner.lock().unwrap();
         g.mini_mode = !g.mini_mode;
@@ -1004,7 +1005,7 @@ pub fn window_mini_mode(app: AppHandle, state: State<'_, TauriAppState>) -> Valu
 }
 
 #[tauri::command]
-pub fn sleep_timer_set_minutes(state: State<'_, TauriAppState>, minutes: u64) -> Value {
+pub fn sleep_timer_set_minutes(state: State<'_, Arc<TauriAppState>>, minutes: u64) -> Value {
     let mut g = state.inner.lock().unwrap();
     g.sleep_track_end = false;
     g.sleep_deadline = Some(Instant::now() + Duration::from_secs(minutes.max(1) * 60));
@@ -1012,7 +1013,7 @@ pub fn sleep_timer_set_minutes(state: State<'_, TauriAppState>, minutes: u64) ->
 }
 
 #[tauri::command]
-pub fn sleep_timer_set_track_end(state: State<'_, TauriAppState>) -> Value {
+pub fn sleep_timer_set_track_end(state: State<'_, Arc<TauriAppState>>) -> Value {
     let mut g = state.inner.lock().unwrap();
     g.sleep_deadline = None;
     g.sleep_track_end = true;
@@ -1020,7 +1021,7 @@ pub fn sleep_timer_set_track_end(state: State<'_, TauriAppState>) -> Value {
 }
 
 #[tauri::command]
-pub fn sleep_timer_clear(state: State<'_, TauriAppState>) -> Value {
+pub fn sleep_timer_clear(state: State<'_, Arc<TauriAppState>>) -> Value {
     let mut g = state.inner.lock().unwrap();
     g.sleep_deadline = None;
     g.sleep_track_end = false;
@@ -1028,7 +1029,7 @@ pub fn sleep_timer_clear(state: State<'_, TauriAppState>) -> Value {
 }
 
 #[tauri::command]
-pub fn updater_get_state(state: State<'_, TauriAppState>) -> Value {
+pub fn updater_get_state(state: State<'_, Arc<TauriAppState>>) -> Value {
     let u = state.updater.state();
     let status = match u.status {
         llm_api::UpdateStatus::Idle => "idle",
@@ -1049,19 +1050,19 @@ pub fn updater_get_state(state: State<'_, TauriAppState>) -> Value {
 }
 
 #[tauri::command]
-pub fn updater_check(state: State<'_, TauriAppState>) -> Value {
+pub fn updater_check(state: State<'_, Arc<TauriAppState>>) -> Value {
     state.updater.check_now(&state.rt);
     updater_get_state(state)
 }
 
 #[tauri::command]
-pub fn updater_open_release(state: State<'_, TauriAppState>) -> Value {
+pub fn updater_open_release(state: State<'_, Arc<TauriAppState>>) -> Value {
     let snap = state.updater.state();
     json!({ "ok": true, "url": snap.release_url })
 }
 
 #[tauri::command]
-pub fn lastfm_status(state: State<'_, TauriAppState>) -> Value {
+pub fn lastfm_status(state: State<'_, Arc<TauriAppState>>) -> Value {
     let g = state.inner.lock().unwrap();
     json!({
         "connected": !g.settings.lastfm_session_key.is_empty(),
@@ -1081,7 +1082,7 @@ pub fn lastfm_auth_complete() -> Value {
 }
 
 #[tauri::command]
-pub fn lastfm_disconnect(state: State<'_, TauriAppState>) -> Value {
+pub fn lastfm_disconnect(state: State<'_, Arc<TauriAppState>>) -> Value {
     {
         let mut g = state.inner.lock().unwrap();
         g.settings.lastfm_session_key.clear();
@@ -1095,12 +1096,12 @@ pub fn lastfm_disconnect(state: State<'_, TauriAppState>) -> Value {
 // ---------------- 3-Tier Hybrid Auth Commands ----------------
 
 #[tauri::command]
-pub fn auth_get_status(state: State<'_, TauriAppState>) -> AuthStatusResponse {
+pub fn auth_get_status(state: State<'_, Arc<TauriAppState>>) -> AuthStatusResponse {
     state.auth_status()
 }
 
 #[tauri::command]
-pub fn auth_import_browser(state: State<'_, TauriAppState>, browser: String) -> Value {
+pub fn auth_import_browser(state: State<'_, Arc<TauriAppState>>, browser: String) -> Value {
     let tmp = state.auth_store.ytdlp_runtime_cookie_path();
     match import_cookies_from_browser(&browser, &tmp) {
         Ok(jar) => match apply_auth_jar(&state, jar, AuthProvider::BrowserImport, Some(browser)) {
@@ -1112,7 +1113,7 @@ pub fn auth_import_browser(state: State<'_, TauriAppState>, browser: String) -> 
 }
 
 #[tauri::command]
-pub fn auth_import_file(state: State<'_, TauriAppState>, path: String) -> Value {
+pub fn auth_import_file(state: State<'_, Arc<TauriAppState>>, path: String) -> Value {
     let p = PathBuf::from(path.trim());
     match CookieJar::load_from_file(&p) {
         Ok(jar) => match apply_auth_jar(&state, jar, AuthProvider::CookiesFile, None) {
@@ -1124,7 +1125,7 @@ pub fn auth_import_file(state: State<'_, TauriAppState>, path: String) -> Value 
 }
 
 #[tauri::command]
-pub fn auth_import_header(state: State<'_, TauriAppState>, header: String) -> Value {
+pub fn auth_import_header(state: State<'_, Arc<TauriAppState>>, header: String) -> Value {
     let jar = CookieJar::parse_header(&header);
     match apply_auth_jar(&state, jar, AuthProvider::HeaderPaste, None) {
         Ok(status) => json!({ "ok": true, "status": status }),
@@ -1157,7 +1158,7 @@ pub fn auth_open_login_window(app: AppHandle) -> Value {
 }
 
 #[tauri::command]
-pub fn auth_sync_login_window(app: AppHandle, state: State<'_, TauriAppState>) -> Value {
+pub fn auth_sync_login_window(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -> Value {
     let Some(win) = app.get_webview_window("ytm-login") else {
         return json!({ "ok": false, "error": "ログインウィンドウが開いていません" });
     };
@@ -1214,7 +1215,7 @@ pub fn auth_sync_login_window(app: AppHandle, state: State<'_, TauriAppState>) -
 }
 
 #[tauri::command]
-pub fn auth_logout(state: State<'_, TauriAppState>) -> AuthStatusResponse {
+pub fn auth_logout(state: State<'_, Arc<TauriAppState>>) -> AuthStatusResponse {
     let _ = state.auth_store.clear();
     {
         let mut g = state.inner.lock().unwrap();
