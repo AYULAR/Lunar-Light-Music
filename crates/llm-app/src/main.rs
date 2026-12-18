@@ -14,12 +14,14 @@ fn main() -> eframe::Result<()> {
         .build()
         .expect("Failed to create tokio runtime");
 
+    let rt_handle = rt.handle().clone();
     let ytm = YtmClient::new().expect("Failed to initialize RustyPipe client");
     let resolver = Arc::new(YtDlpResolver);
-    let engine = AudioEngine::new(rt.handle().clone(), resolver);
+    let engine = AudioEngine::new(rt_handle.clone(), resolver);
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_app_id("lunar-light-music")
             .with_inner_size(Vec2::new(1100.0, 720.0))
             .with_min_inner_size(Vec2::new(760.0, 520.0)),
         ..Default::default()
@@ -28,6 +30,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Lunar Light Music",
         native_options,
-        Box::new(move |_cc| Ok(Box::new(LunarApp::new(rt.handle().clone(), ytm, engine)))),
+        Box::new(move |_cc| Ok(Box::new(LunarApp::new(rt_handle, ytm, engine)))),
     )
 }

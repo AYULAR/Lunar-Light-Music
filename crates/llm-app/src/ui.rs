@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,18 +33,26 @@ pub struct LunarApp {
     engine: AudioEngine,
     query: String,
     search_state: Arc<Mutex<SearchState>>,
+    search_seq: Arc<AtomicU64>,
+    verify_query: Option<String>,
     seek_drag_secs: Option<f64>,
     fonts_configured: bool,
 }
 
 impl LunarApp {
     pub fn new(rt: Handle, ytm: YtmClient, engine: AudioEngine) -> Self {
+        let verify_query = std::env::var("LLM_VERIFY_QUERY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         Self {
             rt,
             ytm,
             engine,
             query: String::new(),
             search_state: Arc::new(Mutex::new(SearchState::Idle)),
+            search_seq: Arc::new(AtomicU64::new(0)),
+            verify_query,
             seek_drag_secs: None,
             fonts_configured: false,
         }
@@ -72,18 +81,34 @@ impl LunarApp {
         if query.is_empty() {
             return;
         }
+        let seq = self.search_seq.fetch_add(1, Ordering::SeqCst) + 1;
         *self.search_state.lock().unwrap() = SearchState::Loading;
         let ytm = self.ytm.clone();
         let state_arc = Arc::clone(&self.search_state);
+        let seq_arc = Arc::clone(&self.search_seq);
         let ctx_clone = ctx.clone();
+        let verify_mode = std::env::var_os("LLM_VERIFY_QUERY").is_some();
 
         self.rt.spawn(async move {
             let res = ytm.search_tracks(&query).await;
-            let mut st = state_arc.lock().unwrap();
-            *st = match res {
-                Ok(tracks) => SearchState::Results(tracks),
-                Err(e) => SearchState::Error(e),
-            };
+            if verify_mode {
+                match &res {
+                    Ok(tracks) => {
+                        let first = tracks.first().map(|t| t.title.as_str()).unwrap_or("");
+                        eprintln!("[verify] search_ok count={} first={:?}", tracks.len(), first);
+                    }
+                    Err(e) => {
+                        eprintln!("[verify] search_err {}", e);
+                    }
+                }
+            }
+            if seq_arc.load(Ordering::SeqCst) == seq {
+                let mut st = state_arc.lock().unwrap();
+                *st = match res {
+                    Ok(tracks) => SearchState::Results(tracks),
+                    Err(e) => SearchState::Error(e),
+                };
+            }
             ctx_clone.request_repaint();
         });
     }
@@ -95,6 +120,10 @@ impl eframe::App for LunarApp {
             crate::fonts::configure_japanese_fonts(ctx);
             Self::apply_theme(ctx);
             self.fonts_configured = true;
+            if let Some(q) = self.verify_query.take() {
+                self.query = q;
+                self.trigger_search(ctx);
+            }
         }
 
         let snap = self.engine.snapshot();
