@@ -1,19 +1,19 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use llm_core::{
-    AudioSourceResolver, PlaybackSnapshot, PlaybackStatus, ResolvedAudioStream, Track,
+    AudioSourceResolver, DspSettings, PlaybackSnapshot, PlaybackStatus, ResolvedAudioStream, Track,
 };
 use llm_storage::{CachedAudioEntry, CachedAudioMeta, DiskLruCache};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
-use ringbuf::HeapRb;
+use ringbuf::{HeapCons, HeapProd, HeapRb};
 use rubato::{FftFixedInOut, Resampler};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
@@ -27,10 +27,15 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle as TokioJoinHandle;
 
 use crate::chunk_cache::{download_chunks_task, ChunkedMediaSource, ChunkedRangeCache};
+use crate::crossfade::equal_power_gains;
+use crate::dsp::MasterDspChain;
+use crate::pitch_tempo::PitchTempoProcessor;
+use crate::visualizer::{VizAnalyzer, VIZ_BANDS};
 
 const RING_BUFFER_SECONDS: usize = 4;
 const PREBUFFER_MS: usize = 250;
 const NO_SEEK_MS: u64 = u64::MAX;
+const NO_AB_MS: u64 = u64::MAX;
 const PREFETCH_TTL: Duration = Duration::from_secs(15 * 60);
 
 struct PrefetchedStream {
@@ -38,31 +43,89 @@ struct PrefetchedStream {
     fetched_at: Instant,
 }
 
-struct PlaybackMetrics {
-    paused: Arc<AtomicBool>,
-    quit: Arc<AtomicBool>,
-    decode_finished: Arc<AtomicBool>,
-    flush_ring: Arc<AtomicBool>,
-    pending_seek_ms: Arc<AtomicU64>,
-    volume_bits: Arc<AtomicU32>,
-    muted: Arc<AtomicBool>,
-    played_frames: Arc<AtomicU64>,
-    underrun_count: Arc<AtomicU64>,
-    pcm_buffered_samples: Arc<AtomicU64>,
-    output_sample_rate: Arc<AtomicU64>,
-    output_channels: Arc<AtomicU64>,
-    decode_error: Arc<Mutex<Option<String>>>,
+struct DeckMetrics {
+    paused: AtomicBool,
+    quit: AtomicBool,
+    prebuffered: AtomicBool,
+    decode_finished: AtomicBool,
+    flush_ring: AtomicBool,
+    pending_seek_ms: AtomicU64,
+    played_milli_frames: AtomicU64,
+    underrun_count: AtomicU64,
+    pcm_buffered_samples: AtomicU64,
+    speed_bits: AtomicU32,
+    decode_error: Mutex<Option<String>>,
+}
+
+impl DeckMetrics {
+    fn new(speed: f32) -> Self {
+        Self {
+            paused: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+            prebuffered: AtomicBool::new(false),
+            decode_finished: AtomicBool::new(false),
+            flush_ring: AtomicBool::new(false),
+            pending_seek_ms: AtomicU64::new(NO_SEEK_MS),
+            played_milli_frames: AtomicU64::new(0),
+            underrun_count: AtomicU64::new(0),
+            pcm_buffered_samples: AtomicU64::new(0),
+            speed_bits: AtomicU32::new(speed.to_bits()),
+            decode_error: Mutex::new(None),
+        }
+    }
 }
 
 struct ActiveSession {
     session_id: u64,
     track: Track,
     codec_label: String,
+    crossfade_frames: u64,
     cache: Option<Arc<ChunkedRangeCache>>,
-    metrics: Arc<PlaybackMetrics>,
+    metrics: Arc<DeckMetrics>,
     dl_task: Option<TokioJoinHandle<()>>,
     dec_thread: Option<JoinHandle<()>>,
     resolve_task: Option<TokioJoinHandle<()>>,
+}
+
+struct SharedControl {
+    volume_bits: AtomicU32,
+    muted: AtomicBool,
+    dsp_gen: AtomicU64,
+    dsp_settings: Mutex<DspSettings>,
+    ab_a_ms: AtomicU64,
+    ab_b_ms: AtomicU64,
+}
+
+impl SharedControl {
+    fn new(volume: f32) -> Self {
+        Self {
+            volume_bits: AtomicU32::new(volume.to_bits()),
+            muted: AtomicBool::new(false),
+            dsp_gen: AtomicU64::new(1),
+            dsp_settings: Mutex::new(DspSettings::default()),
+            ab_a_ms: AtomicU64::new(NO_AB_MS),
+            ab_b_ms: AtomicU64::new(NO_AB_MS),
+        }
+    }
+}
+
+enum MixerCommand {
+    StartDeck {
+        cons: HeapCons<f32>,
+        metrics: Arc<DeckMetrics>,
+        crossfade_frames: u64,
+    },
+    StopAll,
+}
+
+struct MixerDeckSlot {
+    cons: HeapCons<f32>,
+    metrics: Arc<DeckMetrics>,
+}
+
+struct CrossfadeProgress {
+    total_frames: u64,
+    elapsed_frames: u64,
 }
 
 struct EngineState {
@@ -73,13 +136,23 @@ struct EngineState {
     current_track: Option<Track>,
     codec_label: String,
     session: Option<ActiveSession>,
+    outgoing_session: Option<ActiveSession>,
 }
 
-/// Pure-Rust streaming audio engine (`symphonia` + `opus` + `cpal` + `ringbuf` + `rubato`).
+/// Pure-Rust streaming audio engine (`symphonia` + `opus` + `cpal` + `ringbuf` + `rubato` + DSP).
 pub struct AudioEngine {
     rt: Handle,
     resolver: Arc<dyn AudioSourceResolver>,
     state: Arc<Mutex<EngineState>>,
+    shared: Arc<SharedControl>,
+    out_rate: u32,
+    out_channels: usize,
+    cmd_prod: Arc<Mutex<HeapProd<MixerCommand>>>,
+    recycle_cons: Arc<Mutex<HeapCons<HeapCons<f32>>>>,
+    viz_cons: Arc<Mutex<HeapCons<f32>>>,
+    viz_analyzer: Mutex<VizAnalyzer>,
+    mixer_stop_tx: Option<mpsc::Sender<()>>,
+    mixer_thread: Option<JoinHandle<()>>,
     disk_cache: Option<Arc<DiskLruCache>>,
     prefetch_cache: Arc<Mutex<HashMap<String, PrefetchedStream>>>,
     prefetch_in_flight: Arc<Mutex<HashSet<String>>>,
@@ -103,6 +176,37 @@ impl AudioEngine {
         resolver: Arc<dyn AudioSourceResolver>,
         disk_cache: Option<Arc<DiskLruCache>>,
     ) -> Self {
+        let shared = Arc::new(SharedControl::new(0.85));
+
+        let cmd_rb = HeapRb::<MixerCommand>::new(16);
+        let (cmd_prod, cmd_cons) = cmd_rb.split();
+
+        let recycle_rb = HeapRb::<HeapCons<f32>>::new(16);
+        let (recycle_prod, recycle_cons) = recycle_rb.split();
+
+        let viz_rb = HeapRb::<f32>::new(8192);
+        let (viz_prod, viz_cons) = viz_rb.split();
+
+        let (init_tx, init_rx) = mpsc::channel::<(u32, usize)>();
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let shared_for_mixer = Arc::clone(&shared);
+
+        let mixer_thread = std::thread::Builder::new()
+            .name("llm-mixer-owner".to_string())
+            .spawn(move || {
+                run_mixer_owner(
+                    shared_for_mixer,
+                    cmd_cons,
+                    recycle_prod,
+                    viz_prod,
+                    init_tx,
+                    stop_rx,
+                );
+            })
+            .expect("Failed to spawn mixer thread");
+
+        let (out_rate, out_channels) = init_rx.recv().unwrap_or((48000, 2));
+
         Self {
             rt,
             resolver,
@@ -114,11 +218,90 @@ impl AudioEngine {
                 current_track: None,
                 codec_label: String::new(),
                 session: None,
+                outgoing_session: None,
             })),
+            shared,
+            out_rate,
+            out_channels,
+            cmd_prod: Arc::new(Mutex::new(cmd_prod)),
+            recycle_cons: Arc::new(Mutex::new(recycle_cons)),
+            viz_cons: Arc::new(Mutex::new(viz_cons)),
+            viz_analyzer: Mutex::new(VizAnalyzer::new()),
+            mixer_stop_tx: Some(stop_tx),
+            mixer_thread: Some(mixer_thread),
             disk_cache,
             prefetch_cache: Arc::new(Mutex::new(HashMap::new())),
             prefetch_in_flight: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    fn drain_recycled(&self) {
+        if let Ok(mut rc) = self.recycle_cons.try_lock() {
+            while let Some(cons) = rc.try_pop() {
+                drop(cons);
+            }
+        }
+    }
+
+    fn send_mixer_cmd(&self, cmd: MixerCommand) {
+        self.drain_recycled();
+        let mut prod = self.cmd_prod.lock().unwrap();
+        let _ = prod.try_push(cmd);
+    }
+
+    pub fn apply_dsp_settings(&self, settings: DspSettings) {
+        if let Ok(mut st) = self.shared.dsp_settings.lock() {
+            *st = settings;
+        }
+        self.shared.dsp_gen.fetch_add(1, Ordering::Release);
+        let st = self.state.lock().unwrap();
+        if let Some(ref sess) = st.session {
+            sess.metrics
+                .speed_bits
+                .store(settings.playback_speed.clamp(0.5, 2.0).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_ab_loop(&self, range: Option<(f64, f64)>) {
+        match range {
+            Some((a, b)) if b > a + 0.1 => {
+                self.shared
+                    .ab_a_ms
+                    .store((a.max(0.0) * 1000.0).round() as u64, Ordering::Release);
+                self.shared
+                    .ab_b_ms
+                    .store((b.max(0.0) * 1000.0).round() as u64, Ordering::Release);
+            }
+            _ => {
+                self.shared.ab_a_ms.store(NO_AB_MS, Ordering::Release);
+                self.shared.ab_b_ms.store(NO_AB_MS, Ordering::Release);
+            }
+        }
+    }
+
+    /// Drains audio samples from the mixer's lock-free ringbuffer and returns 48 FFT bands + bass.
+    pub fn poll_viz_bands(&self) -> Option<([f32; VIZ_BANDS], f32)> {
+        let mut tmp = [0.0f32; 2048];
+        let mut count = 0usize;
+        {
+            let Ok(mut cons) = self.viz_cons.try_lock() else {
+                return None;
+            };
+            while count < tmp.len() {
+                if let Some(s) = cons.try_pop() {
+                    tmp[count] = s;
+                    count += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        if count == 0 {
+            return None;
+        }
+        let mut analyzer = self.viz_analyzer.lock().unwrap();
+        analyzer.push_samples(&tmp[..count]);
+        Some(analyzer.compute_bands())
     }
 
     /// Resolves a track URL in the background so it starts playing immediately when queued next.
@@ -182,9 +365,10 @@ impl AudioEngine {
                 let vid = video_id.to_string();
                 match tokio::task::spawn_blocking(move || res_clone.resolve(&vid, true)).await {
                     Ok(Ok(aac_stream)) => Ok(aac_stream),
-                    Ok(Err(aac_err)) => {
-                        Err(format!("URL resolve failed: {} / AAC fallback: {}", opus_err, aac_err))
-                    }
+                    Ok(Err(aac_err)) => Err(format!(
+                        "URL resolve failed: {} / AAC fallback: {}",
+                        opus_err, aac_err
+                    )),
                     Err(e) => Err(format!("Resolver task panicked: {}", e)),
                 }
             }
@@ -192,14 +376,33 @@ impl AudioEngine {
         }
     }
 
-    /// Resolves and plays a track asynchronously, using disk LRU cache or prefetch cache when available.
     pub fn play_track(&self, track: Track) {
-        let session_id = self.begin_loading_session(track.clone());
+        self.start_track_internal(track, 0);
+    }
+
+    /// Starts `track` on the second deck and performs an equal-power crossfade over `fade_secs`.
+    pub fn crossfade_to_track(&self, track: Track, fade_secs: u32) {
+        self.start_track_internal(track, fade_secs);
+    }
+
+    fn start_track_internal(&self, track: Track, fade_secs: u32) {
+        self.drain_recycled();
+        let crossfade_frames = fade_secs as u64 * self.out_rate as u64;
+        let session_id = self.begin_loading_session(track.clone(), crossfade_frames);
 
         // 1. Check disk LRU cache first for instant playback (< 0.2s)
         if let Some(ref dc) = self.disk_cache {
             if let Some(entry) = dc.get(&track.id) {
-                Self::start_cached_file_session(&self.state, session_id, track, entry);
+                Self::start_cached_file_session(
+                    &self.state,
+                    &self.shared,
+                    &self.cmd_prod,
+                    self.out_rate,
+                    self.out_channels,
+                    session_id,
+                    track,
+                    entry,
+                );
                 return;
             }
         }
@@ -213,7 +416,11 @@ impl AudioEngine {
         if let Some(resolved) = prefetched {
             Self::start_resolved_session(
                 &self.state,
+                &self.shared,
+                &self.cmd_prod,
                 &self.rt,
+                self.out_rate,
+                self.out_channels,
                 session_id,
                 track,
                 resolved,
@@ -225,8 +432,12 @@ impl AudioEngine {
         // 3. Cold resolve via yt-dlp (Opus -> AAC fallback)
         let resolver = Arc::clone(&self.resolver);
         let state_arc = Arc::clone(&self.state);
+        let shared = Arc::clone(&self.shared);
+        let cmd_prod = Arc::clone(&self.cmd_prod);
         let rt = self.rt.clone();
         let disk_cache = self.disk_cache.clone();
+        let out_rate = self.out_rate;
+        let out_channels = self.out_channels;
 
         let task = self.rt.spawn(async move {
             let resolved = match Self::resolve_with_fallback(&resolver, &track.id).await {
@@ -239,7 +450,11 @@ impl AudioEngine {
 
             Self::start_resolved_session(
                 &state_arc,
+                &shared,
+                &cmd_prod,
                 &rt,
+                out_rate,
+                out_channels,
                 session_id,
                 track,
                 resolved,
@@ -255,16 +470,21 @@ impl AudioEngine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_cached_file_session(
         state_arc: &Arc<Mutex<EngineState>>,
+        shared: &Arc<SharedControl>,
+        cmd_prod: &Arc<Mutex<HeapProd<MixerCommand>>>,
+        out_rate: u32,
+        out_channels: usize,
         session_id: u64,
         track: Track,
         entry: CachedAudioEntry,
     ) {
         let codec_label = format!("{} • cache", entry.meta.codec_label);
-        let metrics = {
+        let (metrics, crossfade_frames) = {
             let mut st = state_arc.lock().unwrap();
-            let metrics = {
+            let (metrics, xf) = {
                 let Some(ref mut sess) = st.session else {
                     return;
                 };
@@ -272,7 +492,7 @@ impl AudioEngine {
                     return;
                 }
                 sess.codec_label = codec_label.clone();
-                Arc::clone(&sess.metrics)
+                (Arc::clone(&sess.metrics), sess.crossfade_frames)
             };
             st.codec_label = codec_label;
             st.status = if metrics.paused.load(Ordering::Relaxed) {
@@ -280,14 +500,27 @@ impl AudioEngine {
             } else {
                 PlaybackStatus::Playing
             };
-            metrics
+            (metrics, xf)
         };
+
+        let rb = HeapRb::<f32>::new(out_rate as usize * out_channels * RING_BUFFER_SECONDS);
+        let (prod, cons) = rb.split();
+        {
+            let mut cp = cmd_prod.lock().unwrap();
+            let _ = cp.try_push(MixerCommand::StartDeck {
+                cons,
+                metrics: Arc::clone(&metrics),
+                crossfade_frames,
+            });
+        }
 
         let dec_metrics = Arc::clone(&metrics);
         let state_for_dec = Arc::clone(state_arc);
+        let shared_for_dec = Arc::clone(shared);
         let ext_hint = entry.meta.ext_hint.clone();
         let is_opus = entry.meta.is_opus;
         let path = entry.path.clone();
+        let track_dur = track.duration_secs.unwrap_or(0) as f64;
 
         let dec_thread = std::thread::spawn(move || {
             let file = match std::fs::File::open(&path) {
@@ -301,7 +534,17 @@ impl AudioEngine {
                 }
             };
 
-            decode_and_play(file, &ext_hint, is_opus, Arc::clone(&dec_metrics));
+            decode_deck(
+                file,
+                &ext_hint,
+                is_opus,
+                out_rate,
+                out_channels,
+                track_dur,
+                prod,
+                Arc::clone(&dec_metrics),
+                shared_for_dec,
+            );
 
             if let Some(err) = dec_metrics.decode_error.lock().unwrap().clone() {
                 if !dec_metrics.quit.load(Ordering::Relaxed) {
@@ -324,28 +567,27 @@ impl AudioEngine {
         }
     }
 
-    fn begin_loading_session(&self, track: Track) -> u64 {
+    fn begin_loading_session(&self, track: Track, crossfade_frames: u64) -> u64 {
         let mut st = self.state.lock().unwrap();
-        Self::stop_active_locked(&mut st);
+        if crossfade_frames > 0 && st.session.is_some() {
+            Self::stop_session_locked(st.outgoing_session.take());
+            st.outgoing_session = st.session.take();
+        } else {
+            Self::stop_all_locked(&mut st);
+            self.send_mixer_cmd(MixerCommand::StopAll);
+        }
+
+        let speed = self
+            .shared
+            .dsp_settings
+            .lock()
+            .map(|d| d.playback_speed)
+            .unwrap_or(1.0);
 
         let session_id = st.next_session_id;
         st.next_session_id += 1;
 
-        let metrics = Arc::new(PlaybackMetrics {
-            paused: Arc::new(AtomicBool::new(false)),
-            quit: Arc::new(AtomicBool::new(false)),
-            decode_finished: Arc::new(AtomicBool::new(false)),
-            flush_ring: Arc::new(AtomicBool::new(false)),
-            pending_seek_ms: Arc::new(AtomicU64::new(NO_SEEK_MS)),
-            volume_bits: Arc::new(AtomicU32::new(st.volume.to_bits())),
-            muted: Arc::new(AtomicBool::new(st.muted)),
-            played_frames: Arc::new(AtomicU64::new(0)),
-            underrun_count: Arc::new(AtomicU64::new(0)),
-            pcm_buffered_samples: Arc::new(AtomicU64::new(0)),
-            output_sample_rate: Arc::new(AtomicU64::new(48000)),
-            output_channels: Arc::new(AtomicU64::new(2)),
-            decode_error: Arc::new(Mutex::new(None)),
-        });
+        let metrics = Arc::new(DeckMetrics::new(speed));
 
         st.status = PlaybackStatus::Loading;
         st.current_track = Some(track.clone());
@@ -354,6 +596,7 @@ impl AudioEngine {
             session_id,
             track,
             codec_label: String::new(),
+            crossfade_frames,
             cache: None,
             metrics,
             dl_task: None,
@@ -370,9 +613,14 @@ impl AudioEngine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_resolved_session(
         state_arc: &Arc<Mutex<EngineState>>,
+        shared: &Arc<SharedControl>,
+        cmd_prod: &Arc<Mutex<HeapProd<MixerCommand>>>,
         rt: &Handle,
+        out_rate: u32,
+        out_channels: usize,
         session_id: u64,
         track: Track,
         resolved: ResolvedAudioStream,
@@ -404,9 +652,9 @@ impl AudioEngine {
             }
         };
 
-        let metrics = {
+        let (metrics, crossfade_frames) = {
             let mut st = state_arc.lock().unwrap();
-            let metrics = {
+            let (metrics, xf) = {
                 let Some(ref mut sess) = st.session else {
                     return;
                 };
@@ -414,10 +662,10 @@ impl AudioEngine {
                     return;
                 }
                 sess.codec_label = resolved.codec_label.clone();
-                Arc::clone(&sess.metrics)
+                (Arc::clone(&sess.metrics), sess.crossfade_frames)
             };
             st.codec_label = resolved.codec_label.clone();
-            metrics
+            (metrics, xf)
         };
 
         let cache = Arc::new(ChunkedRangeCache::new(resolved.size));
@@ -446,11 +694,24 @@ impl AudioEngine {
             }
         });
 
+        let rb = HeapRb::<f32>::new(out_rate as usize * out_channels * RING_BUFFER_SECONDS);
+        let (prod, cons) = rb.split();
+        {
+            let mut cp = cmd_prod.lock().unwrap();
+            let _ = cp.try_push(MixerCommand::StartDeck {
+                cons,
+                metrics: Arc::clone(&metrics),
+                crossfade_frames,
+            });
+        }
+
         let dec_cache = Arc::clone(&cache);
         let dec_metrics = Arc::clone(&metrics);
         let ext_hint = resolved.ext_hint.clone();
         let is_opus = resolved.is_opus;
         let state_for_dec = Arc::clone(state_arc);
+        let shared_for_dec = Arc::clone(shared);
+        let track_dur = track.duration_secs.unwrap_or(0) as f64;
 
         let dec_thread = std::thread::spawn(move || {
             if let Err(e) = dec_cache.wait_for_initial_chunk() {
@@ -479,7 +740,17 @@ impl AudioEngine {
                 Arc::clone(&dec_cache.shared),
                 Arc::clone(&dec_cache.notify),
             );
-            decode_and_play(source, &ext_hint, is_opus, Arc::clone(&dec_metrics));
+            decode_deck(
+                source,
+                &ext_hint,
+                is_opus,
+                out_rate,
+                out_channels,
+                track_dur,
+                prod,
+                Arc::clone(&dec_metrics),
+                shared_for_dec,
+            );
 
             if let Some(err) = dec_metrics.decode_error.lock().unwrap().clone() {
                 if !dec_metrics.quit.load(Ordering::Relaxed) {
@@ -510,8 +781,8 @@ impl AudioEngine {
         }
     }
 
-    fn stop_active_locked(st: &mut EngineState) {
-        if let Some(mut sess) = st.session.take() {
+    fn stop_session_locked(sess_opt: Option<ActiveSession>) {
+        if let Some(mut sess) = sess_opt {
             sess.metrics.quit.store(true, Ordering::Release);
             if let Some(ref cache) = sess.cache {
                 cache.cancel();
@@ -523,12 +794,16 @@ impl AudioEngine {
                 handle.abort();
             }
             if let Some(thread) = sess.dec_thread.take() {
-                // Join in a detached thread so UI thread never blocks on audio teardown
                 std::thread::spawn(move || {
                     let _ = thread.join();
                 });
             }
         }
+    }
+
+    fn stop_all_locked(st: &mut EngineState) {
+        Self::stop_session_locked(st.session.take());
+        Self::stop_session_locked(st.outgoing_session.take());
     }
 
     pub fn play_or_pause(&self) {
@@ -573,28 +848,27 @@ impl AudioEngine {
 
     pub fn set_volume(&self, volume: f32) {
         let clamped = volume.clamp(0.0, 1.0);
+        self.shared
+            .volume_bits
+            .store(clamped.to_bits(), Ordering::Relaxed);
         let mut st = self.state.lock().unwrap();
         st.volume = clamped;
-        if let Some(ref sess) = st.session {
-            sess.metrics
-                .volume_bits
-                .store(clamped.to_bits(), Ordering::Relaxed);
-        }
     }
 
     pub fn toggle_mute(&self) {
         let mut st = self.state.lock().unwrap();
         st.muted = !st.muted;
-        let muted = st.muted;
-        if let Some(ref sess) = st.session {
-            sess.metrics.muted.store(muted, Ordering::Relaxed);
-        }
+        self.shared.muted.store(st.muted, Ordering::Relaxed);
     }
 
     pub fn stop(&self) {
-        let mut st = self.state.lock().unwrap();
-        Self::stop_active_locked(&mut st);
-        st.status = PlaybackStatus::Idle;
+        {
+            let mut st = self.state.lock().unwrap();
+            Self::stop_all_locked(&mut st);
+            st.status = PlaybackStatus::Idle;
+        }
+        self.send_mixer_cmd(MixerCommand::StopAll);
+        self.viz_analyzer.lock().unwrap().reset();
     }
 
     pub fn snapshot(&self) -> PlaybackSnapshot {
@@ -605,13 +879,15 @@ impl AudioEngine {
             .and_then(|t| t.duration_secs)
             .unwrap_or(0) as f64;
 
+        let out_rate = self.out_rate.max(1) as f64;
+        let out_ch = self.out_channels.max(1) as f64;
+
         let (position_secs, buffered_secs, underrun_count, downloaded_bytes, total_bytes) =
             if let Some(ref sess) = st.session {
-                let out_rate = sess.metrics.output_sample_rate.load(Ordering::Relaxed).max(1);
-                let out_ch = sess.metrics.output_channels.load(Ordering::Relaxed).max(1);
-                let pos = sess.metrics.played_frames.load(Ordering::Relaxed) as f64 / out_rate as f64;
+                let pos = sess.metrics.played_milli_frames.load(Ordering::Relaxed) as f64
+                    / (1000.0 * out_rate);
                 let buf = sess.metrics.pcm_buffered_samples.load(Ordering::Relaxed) as f64
-                    / (out_rate * out_ch) as f64;
+                    / (out_rate * out_ch);
                 let underruns = sess.metrics.underrun_count.load(Ordering::Relaxed);
                 let (dl, tot, _) = sess
                     .cache
@@ -641,35 +917,40 @@ impl AudioEngine {
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
-        let mut st = self.state.lock().unwrap();
-        Self::stop_active_locked(&mut st);
+        {
+            let mut st = self.state.lock().unwrap();
+            Self::stop_all_locked(&mut st);
+        }
+        self.send_mixer_cmd(MixerCommand::StopAll);
+        if let Some(tx) = self.mixer_stop_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(th) = self.mixer_thread.take() {
+            let _ = th.join();
+        }
     }
 }
 
-fn pick_cpal_config(
-    device: &cpal::Device,
-    desired_rate: u32,
-    desired_channels: u16,
-) -> Result<(StreamConfig, SampleFormat, bool), String> {
+fn pick_mixer_cpal_config(device: &cpal::Device) -> Result<(StreamConfig, SampleFormat), String> {
     if let Ok(configs) = device.supported_output_configs() {
         let mut best_exact: Option<(StreamConfig, SampleFormat)> = None;
         for range in configs {
-            if range.channels() == desired_channels
-                && range.min_sample_rate().0 <= desired_rate
-                && range.max_sample_rate().0 >= desired_rate
+            if range.channels() == 2
+                && range.min_sample_rate().0 <= 48000
+                && range.max_sample_rate().0 >= 48000
             {
                 let fmt = range.sample_format();
-                let cfg = range.with_sample_rate(cpal::SampleRate(desired_rate)).config();
+                let cfg = range.with_sample_rate(cpal::SampleRate(48000)).config();
                 if fmt == SampleFormat::F32 {
-                    return Ok((cfg, fmt, false));
+                    return Ok((cfg, fmt));
                 }
                 if best_exact.is_none() && matches!(fmt, SampleFormat::I16 | SampleFormat::U16) {
                     best_exact = Some((cfg, fmt));
                 }
             }
         }
-        if let Some((cfg, fmt)) = best_exact {
-            return Ok((cfg, fmt, false));
+        if let Some(res) = best_exact {
+            return Ok(res);
         }
     }
 
@@ -678,101 +959,292 @@ fn pick_cpal_config(
         .map_err(|e| format!("default_output_config failed: {}", e))?;
     let fmt = def.sample_format();
     let cfg = def.config();
-    let needs_resample = cfg.sample_rate.0 != desired_rate;
-    Ok((cfg, fmt, needs_resample))
+    Ok((cfg, fmt))
 }
 
-fn build_cpal_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
+struct MixerCallbackState {
+    shared: Arc<SharedControl>,
+    cmd_cons: HeapCons<MixerCommand>,
+    recycle_prod: HeapProd<HeapCons<f32>>,
+    viz_prod: HeapProd<f32>,
+    active: Option<MixerDeckSlot>,
+    outgoing: Option<MixerDeckSlot>,
+    xfade: Option<CrossfadeProgress>,
+    dsp: MasterDspChain,
+    last_dsp_gen: u64,
+    channels: usize,
+}
+
+impl MixerCallbackState {
+    fn recycle_slot(&mut self, slot_opt: Option<MixerDeckSlot>) {
+        if let Some(slot) = slot_opt {
+            slot.metrics.quit.store(true, Ordering::Release);
+            let _ = self.recycle_prod.try_push(slot.cons);
+        }
+    }
+
+    fn process_commands(&mut self) {
+        while let Some(cmd) = self.cmd_cons.try_pop() {
+            match cmd {
+                MixerCommand::StartDeck {
+                    cons,
+                    metrics,
+                    crossfade_frames,
+                } => {
+                    if crossfade_frames > 0 && self.active.is_some() {
+                        let prev_out = self.outgoing.take();
+                        self.recycle_slot(prev_out);
+                        self.outgoing = self.active.take();
+                        self.active = Some(MixerDeckSlot { cons, metrics });
+                        self.xfade = Some(CrossfadeProgress {
+                            total_frames: crossfade_frames,
+                            elapsed_frames: 0,
+                        });
+                    } else {
+                        let prev_out = self.outgoing.take();
+                        self.recycle_slot(prev_out);
+                        let prev_act = self.active.take();
+                        self.recycle_slot(prev_act);
+                        self.xfade = None;
+                        self.active = Some(MixerDeckSlot { cons, metrics });
+                        self.dsp.reset_state();
+                    }
+                }
+                MixerCommand::StopAll => {
+                    let prev_out = self.outgoing.take();
+                    self.recycle_slot(prev_out);
+                    let prev_act = self.active.take();
+                    self.recycle_slot(prev_act);
+                    self.xfade = None;
+                }
+            }
+        }
+    }
+
+    fn sync_dsp_if_needed(&mut self) {
+        let gen = self.shared.dsp_gen.load(Ordering::Acquire);
+        if gen != self.last_dsp_gen {
+            if let Ok(settings) = self.shared.dsp_settings.try_lock() {
+                self.dsp.update_settings(*settings);
+                self.last_dsp_gen = gen;
+            }
+        }
+    }
+
+    fn render_frame(&mut self) -> (f32, f32) {
+        let active_ready = self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.metrics.prebuffered.load(Ordering::Acquire));
+
+        let (out_gain, in_gain) = if let Some(ref mut xf) = self.xfade {
+            if active_ready {
+                let prog = (xf.elapsed_frames as f32 / xf.total_frames.max(1) as f32).clamp(0.0, 1.0);
+                xf.elapsed_frames += 1;
+                equal_power_gains(prog)
+            } else {
+                (1.0, 0.0)
+            }
+        } else {
+            (0.0, 1.0)
+        };
+
+        let (act_l, act_r) = if active_ready {
+            pop_deck_frame(self.active.as_mut(), self.channels)
+        } else {
+            (0.0, 0.0)
+        };
+
+        let (out_l, out_r) = pop_deck_frame(self.outgoing.as_mut(), self.channels);
+
+        if let Some(ref xf) = self.xfade {
+            if xf.elapsed_frames >= xf.total_frames {
+                let prev_out = self.outgoing.take();
+                self.recycle_slot(prev_out);
+                self.xfade = None;
+            }
+        }
+
+        let mixed_l = act_l * in_gain + out_l * out_gain;
+        let mixed_r = act_r * in_gain + out_r * out_gain;
+
+        let (dsp_l, dsp_r) = self.dsp.process_frame(mixed_l, mixed_r);
+
+        // Feed lock-free mono downmix to visualizer (pre-volume or post-DSP)
+        let active_playing = self
+            .active
+            .as_ref()
+            .is_some_and(|a| active_ready && !a.metrics.paused.load(Ordering::Relaxed));
+        if active_playing {
+            let _ = self.viz_prod.try_push(0.5 * (dsp_l + dsp_r));
+        }
+
+        let vol = if self.shared.muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            f32::from_bits(self.shared.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+        };
+
+        (dsp_l * vol, dsp_r * vol)
+    }
+}
+
+#[inline]
+fn pop_deck_frame(slot_opt: Option<&mut MixerDeckSlot>, channels: usize) -> (f32, f32) {
+    let Some(slot) = slot_opt else {
+        return (0.0, 0.0);
+    };
+
+    if slot.metrics.flush_ring.swap(false, Ordering::AcqRel) {
+        let avail = slot.cons.occupied_len();
+        if avail > 0 {
+            slot.cons.skip(avail);
+        }
+        slot.metrics.pcm_buffered_samples.store(0, Ordering::Relaxed);
+        return (0.0, 0.0);
+    }
+
+    if slot.metrics.paused.load(Ordering::Relaxed) {
+        slot.metrics
+            .pcm_buffered_samples
+            .store(slot.cons.occupied_len() as u64, Ordering::Relaxed);
+        return (0.0, 0.0);
+    }
+
+    let occupied = slot.cons.occupied_len();
+    if occupied >= channels {
+        let l = slot.cons.try_pop().unwrap_or(0.0);
+        let r = if channels >= 2 {
+            slot.cons.try_pop().unwrap_or(l)
+        } else {
+            l
+        };
+        for _ in 2..channels {
+            let _ = slot.cons.try_pop();
+        }
+        let speed = f32::from_bits(slot.metrics.speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.0);
+        let inc = (speed * 1000.0).round() as u64;
+        slot.metrics
+            .played_milli_frames
+            .fetch_add(inc, Ordering::Relaxed);
+        slot.metrics
+            .pcm_buffered_samples
+            .store(slot.cons.occupied_len() as u64, Ordering::Relaxed);
+        (l, r)
+    } else {
+        if !slot.metrics.decode_finished.load(Ordering::Relaxed) {
+            slot.metrics.underrun_count.fetch_add(1, Ordering::Relaxed);
+        }
+        slot.metrics
+            .pcm_buffered_samples
+            .store(occupied as u64, Ordering::Relaxed);
+        (0.0, 0.0)
+    }
+}
+
+fn build_mixer_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
     device: &cpal::Device,
     config: &StreamConfig,
-    mut cons: ringbuf::HeapCons<f32>,
-    metrics: &PlaybackMetrics,
-    channels: usize,
+    mut mixer: MixerCallbackState,
 ) -> Result<cpal::Stream, String> {
-    let paused = Arc::clone(&metrics.paused);
-    let decode_finished = Arc::clone(&metrics.decode_finished);
-    let flush_ring = Arc::clone(&metrics.flush_ring);
-    let volume_bits = Arc::clone(&metrics.volume_bits);
-    let muted = Arc::clone(&metrics.muted);
-    let played_frames = Arc::clone(&metrics.played_frames);
-    let underrun_count = Arc::clone(&metrics.underrun_count);
-    let pcm_buffered_samples = Arc::clone(&metrics.pcm_buffered_samples);
-
+    let channels = mixer.channels;
     let stream = device
         .build_output_stream(
             config,
             move |data: &mut [T], _| {
-                if flush_ring.swap(false, Ordering::AcqRel) {
-                    let avail = cons.occupied_len();
-                    if avail > 0 {
-                        cons.skip(avail);
-                    }
-                    for s in data.iter_mut() {
-                        *s = T::from_sample(0.0);
-                    }
-                    pcm_buffered_samples.store(0, Ordering::Relaxed);
-                    return;
-                }
-
-                if paused.load(Ordering::Relaxed) {
-                    for s in data.iter_mut() {
-                        *s = T::from_sample(0.0);
-                    }
-                    pcm_buffered_samples.store(cons.occupied_len() as u64, Ordering::Relaxed);
-                    return;
-                }
-
-                let gain = if muted.load(Ordering::Relaxed) {
-                    0.0
-                } else {
-                    f32::from_bits(volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
-                };
-
-                let mut had_underrun = false;
-                let mut frames_written = 0u64;
-
+                mixer.process_commands();
+                mixer.sync_dsp_if_needed();
                 for chunk in data.chunks_mut(channels) {
-                    if cons.occupied_len() >= channels {
-                        for sample_out in chunk.iter_mut() {
-                            let v = cons.try_pop().unwrap_or(0.0) * gain;
-                            *sample_out = T::from_sample(v);
-                        }
-                        frames_written += 1;
+                    let (l, r) = mixer.render_frame();
+                    if channels == 1 {
+                        chunk[0] = T::from_sample(0.5 * (l + r));
                     } else {
-                        for sample_out in chunk.iter_mut() {
-                            *sample_out = T::from_sample(0.0);
-                        }
-                        if !decode_finished.load(Ordering::Relaxed) {
-                            had_underrun = true;
+                        chunk[0] = T::from_sample(l);
+                        chunk[1] = T::from_sample(r);
+                        for extra in chunk.iter_mut().skip(2) {
+                            *extra = T::from_sample(0.0);
                         }
                     }
                 }
-
-                if had_underrun {
-                    underrun_count.fetch_add(1, Ordering::Relaxed);
-                }
-                if frames_written > 0 {
-                    played_frames.fetch_add(frames_written, Ordering::Relaxed);
-                }
-                pcm_buffered_samples.store(cons.occupied_len() as u64, Ordering::Relaxed);
             },
             move |err| {
-                eprintln!("cpal stream error: {}", err);
+                eprintln!("cpal mixer error: {}", err);
             },
             None,
         )
         .map_err(|e| format!("build_output_stream failed: {}", e))?;
-
-    // Do NOT call stream.play() yet; decode loop will start playback once prebuffer is filled.
+    stream
+        .play()
+        .map_err(|e| format!("mixer stream.play() failed: {}", e))?;
     Ok(stream)
 }
 
+fn run_mixer_owner(
+    shared: Arc<SharedControl>,
+    cmd_cons: HeapCons<MixerCommand>,
+    recycle_prod: HeapProd<HeapCons<f32>>,
+    viz_prod: HeapProd<f32>,
+    init_tx: mpsc::Sender<(u32, usize)>,
+    stop_rx: mpsc::Receiver<()>,
+) {
+    let host = cpal::default_host();
+    let Some(device) = host.default_output_device() else {
+        eprintln!("No default audio output device found; running silent mixer fallback");
+        let _ = init_tx.send((48000, 2));
+        let _ = stop_rx.recv();
+        return;
+    };
+
+    let (cfg, sample_format) = match pick_mixer_cpal_config(&device) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("Audio output config failed: {}; running silent fallback", e);
+            let _ = init_tx.send((48000, 2));
+            let _ = stop_rx.recv();
+            return;
+        }
+    };
+
+    let out_rate = cfg.sample_rate.0.max(8000);
+    let out_channels = (cfg.channels as usize).max(1);
+
+    let mixer = MixerCallbackState {
+        shared,
+        cmd_cons,
+        recycle_prod,
+        viz_prod,
+        active: None,
+        outgoing: None,
+        xfade: None,
+        dsp: MasterDspChain::new(out_rate),
+        last_dsp_gen: 0,
+        channels: out_channels,
+    };
+
+    let stream_res = match sample_format {
+        SampleFormat::F32 => build_mixer_stream::<f32>(&device, &cfg, mixer),
+        SampleFormat::I16 => build_mixer_stream::<i16>(&device, &cfg, mixer),
+        SampleFormat::U16 => build_mixer_stream::<u16>(&device, &cfg, mixer),
+        other => Err(format!("Unsupported cpal sample format: {:?}", other)),
+    };
+
+    match stream_res {
+        Ok(_stream) => {
+            let _ = init_tx.send((out_rate, out_channels));
+            let _ = stop_rx.recv();
+        }
+        Err(e) => {
+            eprintln!("Audio stream start failed: {}; running silent fallback", e);
+            let _ = init_tx.send((out_rate, out_channels));
+            let _ = stop_rx.recv();
+        }
+    }
+}
+
 fn push_interleaved_samples(
-    prod: &mut ringbuf::HeapProd<f32>,
+    prod: &mut HeapProd<f32>,
     samples: &[f32],
-    metrics: &PlaybackMetrics,
-    stream: &cpal::Stream,
-    stream_started: &mut bool,
+    metrics: &DeckMetrics,
     prebuffer_target_samples: usize,
 ) {
     let mut idx = 0;
@@ -789,14 +1261,8 @@ fn push_interleaved_samples(
             .pcm_buffered_samples
             .store(occupied as u64, Ordering::Relaxed);
 
-        if !*stream_started && occupied >= prebuffer_target_samples {
-            if let Err(e) = stream.play() {
-                *metrics.decode_error.lock().unwrap() =
-                    Some(format!("cpal stream.play() failed: {}", e));
-                metrics.quit.store(true, Ordering::Relaxed);
-                return;
-            }
-            *stream_started = true;
+        if !metrics.prebuffered.load(Ordering::Relaxed) && occupied >= prebuffer_target_samples {
+            metrics.prebuffered.store(true, Ordering::Release);
         }
 
         if idx < samples.len() {
@@ -805,11 +1271,17 @@ fn push_interleaved_samples(
     }
 }
 
-fn decode_and_play<M: MediaSource + 'static>(
+#[allow(clippy::too_many_arguments)]
+fn decode_deck<M: MediaSource + 'static>(
     source: M,
     ext_hint: &str,
     is_opus: bool,
-    metrics: Arc<PlaybackMetrics>,
+    out_rate: u32,
+    out_channels: usize,
+    track_duration_secs: f64,
+    mut prod: HeapProd<f32>,
+    metrics: Arc<DeckMetrics>,
+    shared: Arc<SharedControl>,
 ) {
     let mss = MediaSourceStream::new(Box::new(source), Default::default());
     let mut hint = Hint::new();
@@ -856,62 +1328,6 @@ fn decode_and_play<M: MediaSource + 'static>(
         .map(|c| c.count())
         .unwrap_or(2)
         .min(2);
-
-    let host = cpal::default_host();
-    let device = match host.default_output_device() {
-        Some(d) => d,
-        None => {
-            *metrics.decode_error.lock().unwrap() =
-                Some("No default audio output device found".to_string());
-            metrics.decode_finished.store(true, Ordering::Relaxed);
-            return;
-        }
-    };
-
-    let (cfg, sample_format, _needs_resample) =
-        match pick_cpal_config(&device, source_rate, source_channels as u16) {
-            Ok(res) => res,
-            Err(e) => {
-                *metrics.decode_error.lock().unwrap() = Some(e);
-                metrics.decode_finished.store(true, Ordering::Relaxed);
-                return;
-            }
-        };
-
-    let out_rate = cfg.sample_rate.0;
-    let out_channels = cfg.channels as usize;
-    metrics
-        .output_sample_rate
-        .store(out_rate as u64, Ordering::Relaxed);
-    metrics
-        .output_channels
-        .store(out_channels as u64, Ordering::Relaxed);
-
-    let rb_cap = out_rate as usize * out_channels * RING_BUFFER_SECONDS;
-    let rb = HeapRb::<f32>::new(rb_cap);
-    let (mut prod, cons) = rb.split();
-
-    let stream = match sample_format {
-        SampleFormat::F32 => {
-            build_cpal_stream::<f32>(&device, &cfg, cons, &metrics, out_channels)
-        }
-        SampleFormat::I16 => {
-            build_cpal_stream::<i16>(&device, &cfg, cons, &metrics, out_channels)
-        }
-        SampleFormat::U16 => {
-            build_cpal_stream::<u16>(&device, &cfg, cons, &metrics, out_channels)
-        }
-        other => Err(format!("Unsupported cpal sample format: {:?}", other)),
-    };
-
-    let stream = match stream {
-        Ok(s) => s,
-        Err(e) => {
-            *metrics.decode_error.lock().unwrap() = Some(e);
-            metrics.decode_finished.store(true, Ordering::Relaxed);
-            return;
-        }
-    };
 
     let mut resampler = if out_rate != source_rate {
         match FftFixedInOut::<f32>::new(source_rate as usize, out_rate as usize, 1024, out_channels)
@@ -967,13 +1383,38 @@ fn decode_and_play<M: MediaSource + 'static>(
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
     let mut resample_in: Vec<Vec<f32>> = vec![Vec::new(); out_channels];
     let mut interleaved_out = Vec::new();
+    let mut pitch_tempo = PitchTempoProcessor::new(out_rate, out_channels);
+    let mut pt_out = Vec::new();
 
     let prebuffer_target_samples = (out_rate as usize * out_channels * PREBUFFER_MS) / 1000;
-    let mut stream_started = false;
+    let mut last_dsp_gen = 0u64;
+    let mut skip_silence_enabled = false;
+    let mut silent_frames_streak: usize = 0;
 
     'decode_loop: loop {
         if metrics.quit.load(Ordering::Relaxed) {
             break;
+        }
+
+        // Sync DSP speed/pitch/skip-silence params if updated
+        let dsp_gen = shared.dsp_gen.load(Ordering::Acquire);
+        if dsp_gen != last_dsp_gen {
+            if let Ok(dsp_st) = shared.dsp_settings.try_lock() {
+                pitch_tempo.set_params(dsp_st.playback_speed, dsp_st.pitch_semitones);
+                skip_silence_enabled = dsp_st.skip_silence;
+                last_dsp_gen = dsp_gen;
+            }
+        }
+
+        // Check A-B repeat boundary
+        let ab_a = shared.ab_a_ms.load(Ordering::Relaxed);
+        let ab_b = shared.ab_b_ms.load(Ordering::Relaxed);
+        if ab_a != NO_AB_MS && ab_b != NO_AB_MS && ab_b > ab_a {
+            let played_ms =
+                metrics.played_milli_frames.load(Ordering::Relaxed) / out_rate.max(1) as u64;
+            if played_ms >= ab_b && metrics.pending_seek_ms.load(Ordering::Relaxed) == NO_SEEK_MS {
+                metrics.pending_seek_ms.store(ab_a, Ordering::Release);
+            }
         }
 
         let seek_ms = metrics.pending_seek_ms.swap(NO_SEEK_MS, Ordering::AcqRel);
@@ -991,13 +1432,16 @@ fn decode_and_play<M: MediaSource + 'static>(
                             t.seconds as f64 + t.frac
                         })
                         .unwrap_or(target_secs);
+                    let new_milli = (actual_secs * out_rate as f64 * 1000.0) as u64;
                     metrics
-                        .played_frames
-                        .store((actual_secs * out_rate as f64) as u64, Ordering::Relaxed);
+                        .played_milli_frames
+                        .store(new_milli, Ordering::Relaxed);
                     metrics.flush_ring.store(true, Ordering::Release);
                     for v in &mut resample_in {
                         v.clear();
                     }
+                    pitch_tempo.reset();
+                    silent_frames_streak = 0;
                     if is_opus {
                         if let Ok(new_dec) = opus::Decoder::new(source_rate, opus_channels) {
                             opus_decoder = Some(new_dec);
@@ -1015,12 +1459,8 @@ fn decode_and_play<M: MediaSource + 'static>(
         let packet = match format.next_packet() {
             Ok(p) => p,
             Err(SymphoniaError::IoError(ref e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                if !stream_started {
-                    let _ = stream.play();
-                    stream_started = true;
-                }
+                metrics.prebuffered.store(true, Ordering::Release);
                 metrics.decode_finished.store(true, Ordering::Relaxed);
-                // Wait for ring buffer to drain, or wake if user seeks back
                 while !metrics.quit.load(Ordering::Relaxed)
                     && metrics.pcm_buffered_samples.load(Ordering::Relaxed) > 0
                 {
@@ -1102,12 +1542,17 @@ fn decode_and_play<M: MediaSource + 'static>(
                                 interleaved_out.push(out_planar[ch][f]);
                             }
                         }
-                        push_interleaved_samples(
-                            &mut prod,
+                        emit_processed_chunk(
                             &interleaved_out,
+                            out_rate,
+                            out_channels,
+                            track_duration_secs,
+                            skip_silence_enabled,
+                            &mut silent_frames_streak,
+                            &mut pitch_tempo,
+                            &mut pt_out,
+                            &mut prod,
                             &metrics,
-                            &stream,
-                            &mut stream_started,
                             prebuffer_target_samples,
                         );
                     }
@@ -1119,12 +1564,17 @@ fn decode_and_play<M: MediaSource + 'static>(
                 }
             }
         } else if source_channels == out_channels {
-            push_interleaved_samples(
-                &mut prod,
+            emit_processed_chunk(
                 decoded_interleaved,
+                out_rate,
+                out_channels,
+                track_duration_secs,
+                skip_silence_enabled,
+                &mut silent_frames_streak,
+                &mut pitch_tempo,
+                &mut pt_out,
+                &mut prod,
                 &metrics,
-                &stream,
-                &mut stream_started,
                 prebuffer_target_samples,
             );
         } else {
@@ -1136,19 +1586,71 @@ fn decode_and_play<M: MediaSource + 'static>(
                     interleaved_out.push(decoded_interleaved[f * source_channels + src_ch]);
                 }
             }
-            push_interleaved_samples(
-                &mut prod,
+            emit_processed_chunk(
                 &interleaved_out,
+                out_rate,
+                out_channels,
+                track_duration_secs,
+                skip_silence_enabled,
+                &mut silent_frames_streak,
+                &mut pitch_tempo,
+                &mut pt_out,
+                &mut prod,
                 &metrics,
-                &stream,
-                &mut stream_started,
                 prebuffer_target_samples,
             );
         }
     }
 
-    if !stream_started {
-        let _ = stream.play();
-    }
+    metrics.prebuffered.store(true, Ordering::Release);
     metrics.decode_finished.store(true, Ordering::Relaxed);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_processed_chunk(
+    pcm: &[f32],
+    out_rate: u32,
+    out_channels: usize,
+    track_duration_secs: f64,
+    skip_silence_enabled: bool,
+    silent_frames_streak: &mut usize,
+    pitch_tempo: &mut PitchTempoProcessor,
+    pt_out: &mut Vec<f32>,
+    prod: &mut HeapProd<f32>,
+    metrics: &DeckMetrics,
+    prebuffer_target_samples: usize,
+) {
+    if pcm.is_empty() {
+        return;
+    }
+
+    let chunk_frames = pcm.len() / out_channels.max(1);
+    if skip_silence_enabled {
+        let pos_secs = metrics.played_milli_frames.load(Ordering::Relaxed) as f64
+            / (1000.0 * out_rate.max(1) as f64);
+        let near_intro = pos_secs > 1.5 && pos_secs < 15.0;
+        let near_outro = track_duration_secs > 0.0 && pos_secs > track_duration_secs - 20.0;
+        if near_intro || near_outro {
+            let sum_sq: f64 = pcm.iter().map(|&s| (s as f64) * (s as f64)).sum();
+            let rms = (sum_sq / pcm.len() as f64).sqrt();
+            if rms < 0.005 {
+                *silent_frames_streak += chunk_frames;
+                if *silent_frames_streak >= (out_rate as usize * 4) / 5 {
+                    metrics
+                        .played_milli_frames
+                        .fetch_add(chunk_frames as u64 * 1000, Ordering::Relaxed);
+                    return;
+                }
+            } else {
+                *silent_frames_streak = 0;
+            }
+        } else {
+            *silent_frames_streak = 0;
+        }
+    }
+
+    pitch_tempo.process(pcm, pt_out);
+    if !pt_out.is_empty() {
+        push_interleaved_samples(prod, pt_out, metrics, prebuffer_target_samples);
+    }
 }

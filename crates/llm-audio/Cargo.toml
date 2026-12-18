@@ -14,3 +14,4 @@ opus.workspace = true
 cpal.workspace = true
 ringbuf.workspace = true
 rubato.workspace = true
+rustfft.workspace = true

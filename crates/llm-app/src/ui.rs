@@ -1,15 +1,15 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{
     Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Pos2, Rect, RichText, ScrollArea,
     Sense, Stroke, StrokeKind, TextEdit, TextureHandle, Vec2,
 };
-use llm_audio::AudioEngine;
+use llm_audio::{compute_effective_crossfade_sec, should_trigger_crossfade, AudioEngine};
 use llm_core::{
     format_duration, AppSettings, PlaybackSnapshot, PlaybackStatus, QueueState, RepeatMode,
-    ThemeMode, Track,
+    ThemeMode, Track, VizColorMode, VizStyle,
 };
 use llm_storage::{DiskLruCache, ImageDiskCache, SettingsStore};
 use llm_ytm::YtmClient;
@@ -17,19 +17,45 @@ use tokio::runtime::Handle;
 
 use crate::artwork::ArtworkManager;
 use crate::icons::{
-    icon_button, paint_close_icon, paint_lunar_brand_icon, paint_moon_phase_disc, paint_next_icon,
-    paint_pause_icon, paint_play_icon, paint_prev_icon, paint_queue_icon, paint_repeat_icon,
-    paint_search_icon, paint_settings_icon, paint_shuffle_icon, paint_volume_icon,
+    icon_button, paint_ab_loop_icon, paint_close_icon, paint_collapse_icon, paint_expand_icon,
+    paint_lunar_brand_icon, paint_moon_phase_disc, paint_next_icon, paint_pause_icon,
+    paint_pitch_icon, paint_play_icon, paint_prev_icon, paint_queue_icon, paint_repeat_icon,
+    paint_search_icon, paint_settings_icon, paint_shuffle_icon, paint_sleep_icon,
+    paint_theater_icon, paint_volume_icon,
 };
 use crate::theme::{
     apply_egui_visuals, compute_lunar_phase, paint_ambient_backdrop, AmbientBackdropCache,
     ThemePalette,
 };
+use crate::visualizer::{VisualizerState, VIZ_PRESETS};
+
+const SPEED_STEPS: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 0.5];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveView {
     Search,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlayerViewMode {
+    Browse,
+    Expanded,
+    Theater,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AbLoopState {
+    Off,
+    SettingA(f64),
+    Active(f64, f64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SleepTimer {
+    Off,
+    Deadline(Instant),
+    EndOfTrack,
 }
 
 enum SearchState {
@@ -48,12 +74,20 @@ pub struct LunarApp {
     settings: AppSettings,
     artwork: ArtworkManager,
     bg_cache: AmbientBackdropCache,
+    viz_state: VisualizerState,
     active_view: ActiveView,
+    view_mode: PlayerViewMode,
+    fullscreen: bool,
     queue: QueueState,
     show_queue: bool,
     drag_queue_idx: Option<usize>,
     last_prefetched_id: Option<String>,
     last_art_track_id: Option<String>,
+    ab_loop: AbLoopState,
+    sleep_timer: SleepTimer,
+    crossfade_triggered: bool,
+    show_pitch_modal: bool,
+    show_sleep_modal: bool,
     query: String,
     search_state: Arc<Mutex<SearchState>>,
     search_seq: Arc<AtomicU64>,
@@ -61,6 +95,10 @@ pub struct LunarApp {
     verify_phase2: bool,
     verify_phase2_triggered: bool,
     verify_phase2_reported: bool,
+    verify_phase3: bool,
+    verify_theater: bool,
+    verify_phase3_triggered: bool,
+    verify_phase3_reported: bool,
     seek_drag_secs: Option<f64>,
     fonts_configured: bool,
     last_visuals_sig: Option<(ThemeMode, bool, Color32)>,
@@ -81,6 +119,8 @@ impl LunarApp {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         let verify_phase2 = std::env::var("LLM_VERIFY_PHASE2").ok().as_deref() == Some("1");
+        let verify_phase3 = std::env::var("LLM_VERIFY_PHASE3").ok().as_deref() == Some("1");
+        let verify_theater = std::env::var("LLM_VERIFY_THEATER").ok().as_deref() == Some("1");
         let artwork = ArtworkManager::new(rt.clone(), image_cache);
         Self {
             rt,
@@ -91,12 +131,20 @@ impl LunarApp {
             settings,
             artwork,
             bg_cache: AmbientBackdropCache::default(),
+            viz_state: VisualizerState::default(),
             active_view: ActiveView::Search,
+            view_mode: PlayerViewMode::Browse,
+            fullscreen: false,
             queue: QueueState::new(),
             show_queue: false,
             drag_queue_idx: None,
             last_prefetched_id: None,
             last_art_track_id: None,
+            ab_loop: AbLoopState::Off,
+            sleep_timer: SleepTimer::Off,
+            crossfade_triggered: false,
+            show_pitch_modal: false,
+            show_sleep_modal: false,
             query: String::new(),
             search_state: Arc::new(Mutex::new(SearchState::Idle)),
             search_seq: Arc::new(AtomicU64::new(0)),
@@ -104,6 +152,10 @@ impl LunarApp {
             verify_phase2,
             verify_phase2_triggered: false,
             verify_phase2_reported: false,
+            verify_phase3,
+            verify_theater,
+            verify_phase3_triggered: false,
+            verify_phase3_reported: false,
             seek_drag_secs: None,
             fonts_configured: false,
             last_visuals_sig: None,
@@ -114,6 +166,58 @@ impl LunarApp {
         if let Some(ref store) = self.settings_store {
             let _ = store.save(&self.settings);
         }
+    }
+
+    fn apply_dsp(&self) {
+        self.engine.apply_dsp_settings(self.settings.dsp_settings());
+    }
+
+    fn clear_ab_loop(&mut self) {
+        if self.ab_loop != AbLoopState::Off {
+            self.ab_loop = AbLoopState::Off;
+            self.engine.set_ab_loop(None);
+        }
+    }
+
+    fn on_ab_loop_clicked(&mut self, pos_secs: f64) {
+        match self.ab_loop {
+            AbLoopState::Off => {
+                self.ab_loop = AbLoopState::SettingA(pos_secs);
+            }
+            AbLoopState::SettingA(a) => {
+                if pos_secs <= a + 2.0 {
+                    self.clear_ab_loop();
+                } else {
+                    self.ab_loop = AbLoopState::Active(a, pos_secs);
+                    self.engine.set_ab_loop(Some((a, pos_secs)));
+                }
+            }
+            AbLoopState::Active(_, _) => {
+                self.clear_ab_loop();
+            }
+        }
+    }
+
+    fn seek_and_check_ab(&mut self, target_secs: f64) {
+        if let AbLoopState::Active(a, b) = self.ab_loop {
+            if target_secs < a || target_secs > b {
+                self.clear_ab_loop();
+            }
+        }
+        self.crossfade_triggered = false;
+        self.engine.seek(target_secs);
+    }
+
+    fn cycle_playback_speed(&mut self) {
+        let cur = self.settings.playback_speed;
+        let idx = SPEED_STEPS
+            .iter()
+            .position(|&s| (s - cur).abs() < 0.05)
+            .unwrap_or(0);
+        let next = SPEED_STEPS[(idx + 1) % SPEED_STEPS.len()];
+        self.settings.playback_speed = next;
+        self.apply_dsp();
+        self.save_settings();
     }
 
     fn trigger_search(&mut self, ctx: &egui::Context) {
@@ -214,12 +318,37 @@ impl eframe::App for LunarApp {
         // Upload any completed artwork/thumbnail textures
         self.artwork.poll_uploads(ctx);
 
-        let snap = self.engine.snapshot();
+        let now_secs = ctx.input(|i| i.time);
+        let is_playing_now;
 
-        // Auto-advance when current track finishes naturally
+        let snap = self.engine.snapshot();
+        is_playing_now = matches!(snap.status, PlaybackStatus::Playing);
+
+        // Poll lock-free FFT visualizer bands
+        if self.settings.visualizer_enabled && is_playing_now {
+            if let Some((bands, _bass)) = self.engine.poll_viz_bands() {
+                self.viz_state.push_bands(bands, now_secs);
+            }
+        } else if matches!(snap.status, PlaybackStatus::Idle) {
+            self.viz_state.clear();
+        }
+
+        // Sleep timer tick (deadline)
+        if let SleepTimer::Deadline(deadline) = self.sleep_timer {
+            if Instant::now() >= deadline {
+                self.sleep_timer = SleepTimer::Off;
+                self.engine.set_paused(true);
+            }
+        }
+
+        // Auto-advance or sleep-at-end when current track finishes naturally
         if matches!(snap.status, PlaybackStatus::Ended) {
-            if let Some(next) = self.queue.advance_next().cloned() {
+            if self.sleep_timer == SleepTimer::EndOfTrack {
+                self.sleep_timer = SleepTimer::Off;
+                self.engine.stop();
+            } else if let Some(next) = self.queue.advance_next().cloned() {
                 self.seek_drag_secs = None;
+                self.crossfade_triggered = false;
                 self.engine.play_track(next);
                 self.sync_prefetch();
             } else {
@@ -227,10 +356,38 @@ impl eframe::App for LunarApp {
             }
         }
 
+        // Dual-deck equal-power crossfade trigger
+        if self.sleep_timer != SleepTimer::EndOfTrack && self.queue.peek_next().is_some() {
+            let ab_active = !matches!(self.ab_loop, AbLoopState::Off);
+            let eff_xf = compute_effective_crossfade_sec(
+                self.settings.crossfade_secs,
+                snap.duration_secs,
+            );
+            if eff_xf > 0
+                && should_trigger_crossfade(
+                    self.settings.crossfade_secs,
+                    snap.position_secs,
+                    snap.duration_secs,
+                    !is_playing_now,
+                    ab_active,
+                    self.crossfade_triggered,
+                )
+            {
+                if let Some(next) = self.queue.advance_next().cloned() {
+                    self.crossfade_triggered = true;
+                    self.seek_drag_secs = None;
+                    self.engine.crossfade_to_track(next, eff_xf);
+                    self.sync_prefetch();
+                }
+            }
+        }
+
         // Trigger 1-shot artwork download, dominant accent extraction & backdrop blur on track change
         let cur_id = snap.current_track.as_ref().map(|t| t.id.as_str());
         if cur_id != self.last_art_track_id.as_deref() {
             self.last_art_track_id = cur_id.map(|s| s.to_string());
+            self.crossfade_triggered = false;
+            self.clear_ab_loop();
             if let Some(ref track) = snap.current_track {
                 self.artwork
                     .set_current_track(&track.id, track.thumbnail_url.as_deref(), ctx);
@@ -279,6 +436,42 @@ impl eframe::App for LunarApp {
             }
         }
 
+        // Phase 3 automated verification hook
+        if self.verify_phase3 && !self.verify_phase3_triggered {
+            let first_track = {
+                let st = self.search_state.lock().unwrap();
+                if let SearchState::Results(ref tracks) = *st {
+                    tracks.first().cloned()
+                } else {
+                    None
+                }
+            };
+            if let Some(t1) = first_track {
+                self.verify_phase3_triggered = true;
+                self.settings.eq_enabled = true;
+                self.settings.eq_gains_db = [4.0, 2.0, 0.0, 1.0, 2.0];
+                self.settings.visualizer_enabled = true;
+                self.apply_dsp();
+                self.view_mode = if self.verify_theater {
+                    PlayerViewMode::Theater
+                } else {
+                    PlayerViewMode::Expanded
+                };
+                self.play_track_now(t1);
+            }
+        }
+        if self.verify_phase3 && self.verify_phase3_triggered && !self.verify_phase3_reported {
+            if is_playing_now && self.viz_state.is_active() {
+                self.verify_phase3_reported = true;
+                eprintln!(
+                    "[verify] phase3_ok mode={:?} bass={:.3} underruns={}",
+                    self.view_mode,
+                    self.viz_state.bass_level(),
+                    snap.underrun_count
+                );
+            }
+        }
+
         // Build theme palette and apply egui visuals when mode/lightweight/accent changes
         let accent = self.artwork.current_accent();
         let palette =
@@ -297,36 +490,124 @@ impl eframe::App for LunarApp {
             &mut self.bg_cache,
         );
 
-        // Adaptive repaint cadence (slower in lightweight mode)
+        // Paint real-time FFT visualizer onto LayerId::background() BEFORE panels render
+        if self.settings.visualizer_enabled {
+            let screen = ctx.screen_rect();
+            let viz_rect = match self.view_mode {
+                PlayerViewMode::Theater => screen,
+                PlayerViewMode::Expanded => Rect::from_min_max(
+                    Pos2::new(screen.left() + 228.0, screen.top() + 48.0),
+                    screen.max,
+                ),
+                PlayerViewMode::Browse => Rect::from_min_max(
+                    Pos2::new(screen.left() + 228.0, screen.top() + 48.0),
+                    Pos2::new(screen.right(), screen.bottom() - 72.0),
+                ),
+            };
+            let opacity_scale = match self.view_mode {
+                PlayerViewMode::Theater => 0.62,
+                PlayerViewMode::Expanded => 0.48,
+                PlayerViewMode::Browse => 0.34,
+            };
+            let bg_painter = ctx.layer_painter(egui::LayerId::background());
+            self.viz_state.step_and_paint(
+                &bg_painter,
+                viz_rect,
+                now_secs,
+                is_playing_now,
+                palette.mode == ThemeMode::Light,
+                accent,
+                opacity_scale,
+                &self.settings,
+            );
+        }
+
+        // Adaptive repaint cadence (~60fps for live visualizer, slower in lightweight mode)
         if matches!(
             snap.status,
             PlaybackStatus::Loading | PlaybackStatus::Playing
         ) {
-            let interval_ms = if self.settings.lightweight_mode { 250 } else { 100 };
+            let interval_ms = if self.settings.lightweight_mode {
+                140
+            } else if self.settings.visualizer_enabled {
+                16
+            } else {
+                80
+            };
             ctx.request_repaint_after(Duration::from_millis(interval_ms));
         }
 
-        // Global Space key for play/pause when not typing in search box
-        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Space)) {
-            self.engine.play_or_pause();
+        // Global keyboard shortcuts when not typing in search box
+        if !ctx.wants_keyboard_input() {
+            let (space, t_key, f11, esc) = ctx.input(|i| {
+                (
+                    i.key_pressed(Key::Space),
+                    i.key_pressed(Key::T),
+                    i.key_pressed(Key::F11),
+                    i.key_pressed(Key::Escape),
+                )
+            });
+            if space {
+                self.engine.play_or_pause();
+            }
+            if t_key {
+                self.view_mode = if self.view_mode == PlayerViewMode::Theater {
+                    PlayerViewMode::Expanded
+                } else {
+                    PlayerViewMode::Theater
+                };
+            }
+            if f11 {
+                self.fullscreen = !self.fullscreen;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            }
+            if esc {
+                if self.show_pitch_modal || self.show_sleep_modal {
+                    self.show_pitch_modal = false;
+                    self.show_sleep_modal = false;
+                } else if self.fullscreen {
+                    self.fullscreen = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                } else if self.view_mode == PlayerViewMode::Theater {
+                    self.view_mode = PlayerViewMode::Expanded;
+                } else if self.view_mode == PlayerViewMode::Expanded {
+                    self.view_mode = PlayerViewMode::Browse;
+                }
+            }
         }
 
-        // Left Sidebar (228px, LunarMusic glass style)
-        self.render_sidebar(ctx, &palette);
-
-        // Bottom Player Bar (72px, LunarMusic #miniPlayer style)
-        self.render_player_bar(ctx, &palette, &snap);
-
-        // Top Toolbar (48px, LunarMusic #toolbar style)
-        self.render_top_bar(ctx, &palette);
-
-        // Right Queue Side Panel (340px, LunarMusic #sidePanel style)
-        if self.show_queue {
-            self.render_queue_panel(ctx, &palette);
+        match self.view_mode {
+            PlayerViewMode::Theater => {
+                if self.show_queue {
+                    self.render_queue_panel(ctx, &palette);
+                }
+                self.render_theater_player(ctx, &palette, &snap);
+            }
+            PlayerViewMode::Expanded => {
+                self.render_sidebar(ctx, &palette);
+                self.render_top_bar(ctx, &palette);
+                if self.show_queue {
+                    self.render_queue_panel(ctx, &palette);
+                }
+                self.render_expanded_player(ctx, &palette, &snap);
+            }
+            PlayerViewMode::Browse => {
+                self.render_sidebar(ctx, &palette);
+                self.render_player_bar(ctx, &palette, &snap);
+                self.render_top_bar(ctx, &palette);
+                if self.show_queue {
+                    self.render_queue_panel(ctx, &palette);
+                }
+                self.render_main_content(ctx, &palette, &snap);
+            }
         }
 
-        // Main Content Area (transparent over ambient backdrop)
-        self.render_main_content(ctx, &palette, &snap);
+        if self.show_pitch_modal {
+            self.render_pitch_modal(ctx, &palette);
+        }
+        if self.show_sleep_modal {
+            self.render_sleep_modal(ctx, &palette);
+        }
     }
 }
 
@@ -360,26 +641,28 @@ impl LunarApp {
                 if nav_item_button(
                     ui,
                     "Search",
-                    self.active_view == ActiveView::Search,
+                    self.view_mode == PlayerViewMode::Browse && self.active_view == ActiveView::Search,
                     p,
                     paint_search_icon,
                 )
                 .clicked()
                 {
                     self.active_view = ActiveView::Search;
+                    self.view_mode = PlayerViewMode::Browse;
                 }
                 ui.add_space(4.0);
 
                 if nav_item_button(
                     ui,
                     "Settings",
-                    self.active_view == ActiveView::Settings,
+                    self.view_mode == PlayerViewMode::Browse && self.active_view == ActiveView::Settings,
                     p,
                     paint_settings_icon,
                 )
                 .clicked()
                 {
                     self.active_view = ActiveView::Settings;
+                    self.view_mode = PlayerViewMode::Browse;
                 }
 
                 // Bottom footer: Lunar phase + Unofficial client
@@ -1001,142 +1284,339 @@ impl LunarApp {
     }
 
     fn render_settings_view(&mut self, ui: &mut egui::Ui, p: &ThemePalette) {
-        ui.label(
-            RichText::new("Settings")
-                .size(22.0)
-                .strong()
-                .color(p.text_primary),
-        );
-        ui.add_space(16.0);
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.label(
+                RichText::new("Settings")
+                    .size(22.0)
+                    .strong()
+                    .color(p.text_primary),
+            );
+            ui.add_space(16.0);
 
-        // Appearance glass card
-        Frame::new()
-            .fill(p.card_bg)
-            .stroke(Stroke::new(1.0_f32, p.line_hair))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::symmetric(18, 16))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width().min(560.0));
-                ui.label(
-                    RichText::new("外観 / テーマ")
-                        .size(14.5)
-                        .strong()
-                        .color(p.text_primary),
-                );
-                ui.add_space(10.0);
-
-                ui.horizontal(|ui| {
-                    for (mode, label) in [
-                        (ThemeMode::Dark, "ダークテーマ"),
-                        (ThemeMode::Light, "ライトテーマ"),
-                    ] {
-                        let selected = self.settings.theme == mode;
-                        let btn = egui::Button::new(
-                            RichText::new(label).size(13.0).color(if selected {
-                                p.button_text_on_accent
-                            } else {
-                                p.text_primary
-                            }),
-                        )
-                        .fill(if selected { p.accent } else { p.card_bg })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if selected { p.accent } else { p.line_hair },
-                        ))
-                        .corner_radius(CornerRadius::same(14))
-                        .min_size(Vec2::new(124.0, 32.0));
-
-                        if ui.add(btn).clicked() && !selected {
-                            self.settings.theme = mode;
-                            self.save_settings();
-                        }
-                    }
-                });
-
-                ui.add_space(12.0);
-
-                let lw_selected = self.settings.lightweight_mode;
-                let lw_label = if lw_selected {
-                    "軽量モード: ON（ブラー・星・高頻度再描画を無効化）"
-                } else {
-                    "軽量モード: OFF（月光グラス表現を有効化）"
-                };
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(lw_label).size(12.5).color(p.text_primary),
-                        )
-                        .fill(if lw_selected {
-                            p.accent_with_alpha(48)
-                        } else {
-                            p.card_bg
-                        })
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if lw_selected { p.accent } else { p.line_hair },
-                        ))
-                        .corner_radius(CornerRadius::same(12))
-                        .min_size(Vec2::new(320.0, 32.0)),
-                    )
-                    .clicked()
-                {
-                    self.settings.lightweight_mode = !self.settings.lightweight_mode;
-                    self.save_settings();
-                }
-            });
-
-        ui.add_space(14.0);
-
-        // Storage / Cache glass card
-        if let Some(ref dc) = self.audio_cache {
-            let st = dc.stats();
-            let mb = st.total_bytes as f64 / (1024.0 * 1024.0);
+            // Appearance glass card
             Frame::new()
                 .fill(p.card_bg)
                 .stroke(Stroke::new(1.0_f32, p.line_hair))
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(Margin::symmetric(18, 16))
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width().min(560.0));
+                    ui.set_width(ui.available_width().min(600.0));
+                    ui.label(
+                        RichText::new("外観 / テーマ")
+                            .size(14.5)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.add_space(10.0);
+
                     ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new("オーディオディスクキャッシュ")
-                                    .size(14.5)
-                                    .strong()
-                                    .color(p.text_primary),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} 曲キャッシュ済み / {:.1} MB（上限 {} MB）",
-                                    st.entries, mb, self.settings.audio_cache_max_mb
-                                ))
-                                .size(12.5)
-                                .color(p.text_sub),
-                            );
-                        });
+                        for (mode, label) in [
+                            (ThemeMode::Dark, "ダークテーマ"),
+                            (ThemeMode::Light, "ライトテーマ"),
+                        ] {
+                            let selected = self.settings.theme == mode;
+                            if settings_chip(ui, label, selected, p).clicked() && !selected {
+                                self.settings.theme = mode;
+                                self.save_settings();
+                            }
+                        }
+                    });
+
+                    ui.add_space(12.0);
+
+                    let lw_selected = self.settings.lightweight_mode;
+                    let lw_label = if lw_selected {
+                        "軽量モード: ON（ブラー・星・高頻度再描画を無効化）"
+                    } else {
+                        "軽量モード: OFF（月光グラス表現を有効化）"
+                    };
+                    if settings_chip(ui, lw_label, lw_selected, p).clicked() {
+                        self.settings.lightweight_mode = !self.settings.lightweight_mode;
+                        self.save_settings();
+                    }
+                });
+
+            ui.add_space(14.0);
+
+            // Audio / DSP glass card
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0_f32, p.line_hair))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().min(600.0));
+                    ui.label(
+                        RichText::new("オーディオ（EQ・DSP）")
+                            .size(14.5)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui.add_space(10.0);
+
+                    let mut dsp_changed = false;
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("5バンド イコライザー").size(13.0).color(p.text_primary));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("キャッシュを削除")
-                                            .size(12.5)
-                                            .color(p.text_primary),
-                                    )
-                                    .fill(p.card_bg)
-                                    .stroke(Stroke::new(1.0_f32, p.line_hair))
-                                    .corner_radius(CornerRadius::same(12))
-                                    .min_size(Vec2::new(120.0, 32.0)),
-                                )
-                                .clicked()
-                            {
-                                let _ = dc.clear();
+                            let label = if self.settings.eq_enabled { "有効" } else { "無効" };
+                            if settings_chip(ui, label, self.settings.eq_enabled, p).clicked() {
+                                self.settings.eq_enabled = !self.settings.eq_enabled;
+                                dsp_changed = true;
                             }
                         });
                     });
+                    ui.add_space(8.0);
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("プリセット").size(12.5).color(p.text_sub));
+                        for (label, gains) in [
+                            ("フラット", [0.0, 0.0, 0.0, 0.0, 0.0]),
+                            ("低音ブースト", [6.0, 4.0, 1.0, -1.0, -2.0]),
+                            ("ボーカル", [-2.0, 1.0, 4.0, 3.0, 1.0]),
+                            ("高音ブースト", [-2.0, -1.0, 1.0, 4.0, 6.0]),
+                        ] {
+                            let active = self.settings.eq_enabled
+                                && self.settings.eq_gains_db.iter().zip(gains.iter()).all(|(a, b)| (a - b).abs() < 0.2);
+                            if settings_chip(ui, label, active, p).clicked() {
+                                self.settings.eq_gains_db = gains;
+                                self.settings.eq_enabled = true;
+                                dsp_changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+
+                    for (idx, freq_label) in ["60 Hz", "230 Hz", "910 Hz", "3.4 kHz", "10 kHz"].iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui(Vec2::new(86.0, 20.0), |ui| {
+                                ui.label(RichText::new(*freq_label).size(12.5).color(p.text_sub));
+                            });
+                            let r = ui.add(
+                                egui::Slider::new(&mut self.settings.eq_gains_db[idx], -12.0..=12.0)
+                                    .step_by(1.0)
+                                    .suffix(" dB")
+                                    .trailing_fill(true),
+                            );
+                            if r.changed() {
+                                dsp_changed = true;
+                            }
+                            if r.drag_stopped() {
+                                self.save_settings();
+                            }
+                        });
+                    }
+
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui(Vec2::new(86.0, 20.0), |ui| {
+                            ui.label(RichText::new("プリアンプ").size(12.5).color(p.text_sub));
+                        });
+                        let r = ui.add(
+                            egui::Slider::new(&mut self.settings.preamp_db, -12.0..=12.0)
+                                .step_by(1.0)
+                                .suffix(" dB")
+                                .trailing_fill(true),
+                        );
+                        if r.changed() {
+                            dsp_changed = true;
+                        }
+                        if r.drag_stopped() {
+                            self.save_settings();
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let lim_label = if self.settings.limiter_enabled { "リミッター: ON" } else { "リミッター: OFF" };
+                        if settings_chip(ui, lim_label, self.settings.limiter_enabled, p).clicked() {
+                            self.settings.limiter_enabled = !self.settings.limiter_enabled;
+                            dsp_changed = true;
+                        }
+                        let norm_label = if self.settings.loudness_normalize { "音量均一化: ON" } else { "音量均一化: OFF" };
+                        if settings_chip(ui, norm_label, self.settings.loudness_normalize, p).clicked() {
+                            self.settings.loudness_normalize = !self.settings.loudness_normalize;
+                            dsp_changed = true;
+                        }
+                        let sil_label = if self.settings.skip_silence { "無音スキップ: ON" } else { "無音スキップ: OFF" };
+                        if settings_chip(ui, sil_label, self.settings.skip_silence, p).clicked() {
+                            self.settings.skip_silence = !self.settings.skip_silence;
+                            dsp_changed = true;
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui(Vec2::new(110.0, 20.0), |ui| {
+                            ui.label(RichText::new("クロスフェード").size(12.5).color(p.text_sub));
+                        });
+                        let mut xf = self.settings.crossfade_secs as i32;
+                        let r = ui.add(
+                            egui::Slider::new(&mut xf, 0..=12)
+                                .suffix(" 秒")
+                                .trailing_fill(true),
+                        );
+                        if r.changed() {
+                            self.settings.crossfade_secs = xf.clamp(0, 12) as u32;
+                            self.save_settings();
+                        }
+                    });
+
+                    if dsp_changed {
+                        self.apply_dsp();
+                        self.save_settings();
+                    }
                 });
-        }
+
+            ui.add_space(14.0);
+
+            // Visualizer glass card
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0_f32, p.line_hair))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().min(600.0));
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("ビジュアライザー")
+                                .size(14.5)
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let label = if self.settings.visualizer_enabled { "有効" } else { "無効" };
+                            if settings_chip(ui, label, self.settings.visualizer_enabled, p).clicked() {
+                                self.settings.visualizer_enabled = !self.settings.visualizer_enabled;
+                                self.save_settings();
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("プリセット").size(12.5).color(p.text_sub));
+                        for preset in VIZ_PRESETS {
+                            let active = (self.settings.viz_sensitivity - preset.sensitivity).abs() < 0.02
+                                && (self.settings.viz_response - preset.response).abs() < 0.5;
+                            if settings_chip(ui, preset.label, active, p).clicked() {
+                                self.settings.viz_sensitivity = preset.sensitivity;
+                                self.settings.viz_response = preset.response;
+                                self.settings.viz_contrast = preset.contrast;
+                                self.settings.viz_ceiling = preset.ceiling;
+                                self.viz_state.reset_autosens();
+                                self.save_settings();
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("表示方式").size(12.5).color(p.text_sub));
+                        for (style, label) in [(VizStyle::Bars, "バー"), (VizStyle::Wave, "波")] {
+                            if settings_chip(ui, label, self.settings.viz_style == style, p).clicked() {
+                                self.settings.viz_style = style;
+                                self.save_settings();
+                            }
+                        }
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("本数").size(12.5).color(p.text_sub));
+                        for count in [64usize, 32, 16] {
+                            if settings_chip(ui, &format!("{}本", count), self.settings.viz_bar_count == count, p).clicked() {
+                                self.settings.viz_bar_count = count;
+                                self.save_settings();
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("カラー").size(12.5).color(p.text_sub));
+                        for (mode, label) in [
+                            (VizColorMode::Accent, "アクセント"),
+                            (VizColorMode::Gaming, "ゲーミング"),
+                            (VizColorMode::Custom, "カスタム"),
+                        ] {
+                            if settings_chip(ui, label, self.settings.viz_color_mode == mode, p).clicked() {
+                                self.settings.viz_color_mode = mode;
+                                self.save_settings();
+                            }
+                        }
+                        if self.settings.viz_color_mode == VizColorMode::Custom {
+                            let mut c = Color32::from_rgb(
+                                self.settings.viz_custom_color[0],
+                                self.settings.viz_custom_color[1],
+                                self.settings.viz_custom_color[2],
+                            );
+                            if ui.color_edit_button_srgba(&mut c).changed() {
+                                self.settings.viz_custom_color = [c.r(), c.g(), c.b()];
+                                self.save_settings();
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+
+                    let mut viz_saved = false;
+                    for (label, val, range) in [
+                        ("感度", &mut self.settings.viz_sensitivity, 0.5..=2.5),
+                        ("応答速度", &mut self.settings.viz_response, 0.0..=100.0),
+                        ("バー高さ", &mut self.settings.viz_bar_height, 0.10..=0.45),
+                        ("バー太さ", &mut self.settings.viz_bar_width, 0.30..=1.0),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui(Vec2::new(86.0, 20.0), |ui| {
+                                ui.label(RichText::new(label).size(12.5).color(p.text_sub));
+                            });
+                            if ui.add(egui::Slider::new(val, range).trailing_fill(true)).drag_stopped() {
+                                viz_saved = true;
+                            }
+                        });
+                    }
+                    if viz_saved {
+                        self.save_settings();
+                    }
+                });
+
+            ui.add_space(14.0);
+
+            // Storage / Cache glass card
+            if let Some(ref dc) = self.audio_cache {
+                let st = dc.stats();
+                let mb = st.total_bytes as f64 / (1024.0 * 1024.0);
+                Frame::new()
+                    .fill(p.card_bg)
+                    .stroke(Stroke::new(1.0_f32, p.line_hair))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(Margin::symmetric(18, 16))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width().min(600.0));
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("オーディオディスクキャッシュ")
+                                        .size(14.5)
+                                        .strong()
+                                        .color(p.text_primary),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} 曲キャッシュ済み / {:.1} MB（上限 {} MB）",
+                                        st.entries, mb, self.settings.audio_cache_max_mb
+                                    ))
+                                    .size(12.5)
+                                    .color(p.text_sub),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if settings_chip(ui, "キャッシュを削除", false, p).clicked() {
+                                    let _ = dc.clear();
+                                }
+                            });
+                        });
+                    });
+            }
+        });
     }
 
     fn render_player_bar(
@@ -1165,65 +1645,71 @@ impl LunarApp {
                     let total_w = ui.available_width();
                     let side_w = ((total_w - 280.0) * 0.5).max(160.0);
 
-                    // Left column: artwork + title/artist + time
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(side_w, 50.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            let art_tex = self.artwork.current_art_tex().cloned();
-                            paint_thumb_box(ui, art_tex.as_ref(), Vec2::splat(46.0), 10.0, p);
-                            ui.add_space(10.0);
+                    // Left column: artwork + title/artist + time (click to expand)
+                    let left_resp = ui
+                        .allocate_ui_with_layout(
+                            Vec2::new(side_w, 50.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                let art_tex = self.artwork.current_art_tex().cloned();
+                                paint_thumb_box(ui, art_tex.as_ref(), Vec2::splat(46.0), 10.0, p);
+                                ui.add_space(10.0);
 
-                            ui.vertical(|ui| {
-                                ui.set_max_width((side_w - 64.0).max(80.0));
-                                if let Some(ref track) = snap.current_track {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&track.title)
+                                ui.vertical(|ui| {
+                                    ui.set_max_width((side_w - 64.0).max(80.0));
+                                    if let Some(ref track) = snap.current_track {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&track.title)
+                                                    .size(14.0)
+                                                    .strong()
+                                                    .color(p.text_primary),
+                                            )
+                                            .truncate(),
+                                        );
+                                        let sub = match &snap.status {
+                                            PlaybackStatus::Loading => "読み込み中...".to_string(),
+                                            PlaybackStatus::Error(err) => format!("エラー: {}", err),
+                                            _ => format!(
+                                                "{}  •  {} / {}",
+                                                track.artists_display(),
+                                                format_duration(display_pos as u64),
+                                                format_duration(snap.duration_secs as u64),
+                                            ),
+                                        };
+                                        let sub_color =
+                                            if matches!(snap.status, PlaybackStatus::Error(_)) {
+                                                p.error_text
+                                            } else {
+                                                p.text_sub
+                                            };
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(sub).size(12.0).color(sub_color),
+                                            )
+                                            .truncate(),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new("—")
                                                 .size(14.0)
                                                 .strong()
-                                                .color(p.text_primary),
-                                        )
-                                        .truncate(),
-                                    );
-                                    let sub = match &snap.status {
-                                        PlaybackStatus::Loading => "読み込み中...".to_string(),
-                                        PlaybackStatus::Error(err) => format!("エラー: {}", err),
-                                        _ => format!(
-                                            "{}  •  {} / {}",
-                                            track.artists_display(),
-                                            format_duration(display_pos as u64),
-                                            format_duration(snap.duration_secs as u64),
-                                        ),
-                                    };
-                                    let sub_color = if matches!(snap.status, PlaybackStatus::Error(_))
-                                    {
-                                        p.error_text
-                                    } else {
-                                        p.text_sub
-                                    };
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(sub).size(12.0).color(sub_color),
-                                        )
-                                        .truncate(),
-                                    );
-                                } else {
-                                    ui.label(
-                                        RichText::new("—")
-                                            .size(14.0)
-                                            .strong()
-                                            .color(p.text_sub),
-                                    );
-                                    ui.label(
-                                        RichText::new("曲を選んで再生")
-                                            .size(11.5)
-                                            .color(p.text_sub),
-                                    );
-                                }
-                            });
-                        },
-                    );
+                                                .color(p.text_sub),
+                                        );
+                                        ui.label(
+                                            RichText::new("曲を選んで再生")
+                                                .size(11.5)
+                                                .color(p.text_sub),
+                                        );
+                                    }
+                                });
+                            },
+                        )
+                        .response
+                        .interact(Sense::click());
+                    if left_resp.clicked() && snap.current_track.is_some() {
+                        self.view_mode = PlayerViewMode::Expanded;
+                    }
 
                     // Center column: Shuffle, Prev, 44x44 Play/Pause, Next, Repeat
                     ui.allocate_ui_with_layout(
@@ -1319,11 +1805,24 @@ impl LunarApp {
                         },
                     );
 
-                    // Right column: Volume slider, Mute, Queue icon
+                    // Right column: Expand, Volume slider, Mute, Queue icon
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(
+                            ui,
+                            Vec2::splat(30.0),
+                            false,
+                            "拡大プレイヤーを開く",
+                            p,
+                            paint_expand_icon,
+                        )
+                        .clicked()
+                        {
+                            self.view_mode = PlayerViewMode::Expanded;
+                        }
+
                         let mut vol = snap.volume * 100.0;
                         let vol_resp = ui.add_sized(
-                            Vec2::new(92.0, 16.0),
+                            Vec2::new(86.0, 16.0),
                             egui::Slider::new(&mut vol, 0.0..=100.0)
                                 .show_value(false)
                                 .trailing_fill(true),
@@ -1392,14 +1891,14 @@ impl LunarApp {
                         if seek_resp.dragged() {
                             self.seek_drag_secs = Some(target_secs);
                         } else {
-                            self.engine.seek(target_secs);
+                            self.seek_and_check_ab(target_secs);
                             self.seek_drag_secs = None;
                         }
                     }
                 }
                 if seek_resp.drag_stopped() {
                     if let Some(target_secs) = self.seek_drag_secs.take() {
-                        self.engine.seek(target_secs);
+                        self.seek_and_check_ab(target_secs);
                     }
                 }
 
@@ -1408,6 +1907,17 @@ impl LunarApp {
                     Pos2::new(r.right(), r.top() + line_h),
                 );
                 ui.painter().rect_filled(track_rect, 0.0, p.line_hair);
+                if snap.current_track.is_some() {
+                    if let AbLoopState::Active(a, b) = self.ab_loop {
+                        let af = (a / dur).clamp(0.0, 1.0) as f32;
+                        let bf = (b / dur).clamp(0.0, 1.0) as f32;
+                        let ab_rect = Rect::from_min_max(
+                            Pos2::new(r.left() + r.width() * af, track_rect.top()),
+                            Pos2::new(r.left() + r.width() * bf, track_rect.bottom()),
+                        );
+                        ui.painter().rect_filled(ab_rect, 0.0, p.accent_with_alpha(120));
+                    }
+                }
                 if snap.current_track.is_some() && frac > 0.0 {
                     let fill_rect = Rect::from_min_max(
                         track_rect.left_top(),
@@ -1417,6 +1927,718 @@ impl LunarApp {
                 }
             });
     }
+
+    fn render_expanded_player(
+        &mut self,
+        ctx: &egui::Context,
+        p: &ThemePalette,
+        snap: &PlaybackSnapshot,
+    ) {
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(Margin::symmetric(36, 28)),
+            )
+            .show(ctx, |ui| {
+                let avail = ui.available_size();
+                let left_w = (avail.x * 0.44).clamp(240.0, 520.0);
+                let art_side = (left_w - 24.0).min(avail.y - 40.0).max(180.0);
+
+                ui.horizontal_centered(|ui| {
+                    // Left column: Art stage with bass-reactive radial glow
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(left_w, avail.y),
+                        Layout::centered_and_justified(egui::Direction::TopDown),
+                        |ui| {
+                            self.paint_artwork_stage(ui, art_side, p);
+                        },
+                    );
+
+                    ui.add_space(28.0);
+
+                    // Right column: Status + Title/Artist/Album + Seek + Controls + Action Row
+                    ui.vertical(|ui| {
+                        ui.set_max_width((avail.x - left_w - 36.0).max(280.0));
+                        ui.add_space(((avail.y - 360.0) * 0.42).max(12.0));
+
+                        // Now label row with collapse button
+                        ui.horizontal(|ui| {
+                            if icon_button(
+                                ui,
+                                Vec2::splat(30.0),
+                                false,
+                                "閉じる (Esc)",
+                                p,
+                                paint_collapse_icon,
+                            )
+                            .clicked()
+                            {
+                                self.view_mode = PlayerViewMode::Browse;
+                            }
+                            ui.add_space(6.0);
+                            let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().circle_filled(dot_rect.center(), 4.0, p.accent);
+                            ui.add_space(4.0);
+                            let status_txt = match &snap.status {
+                                PlaybackStatus::Loading => "読み込み中...",
+                                PlaybackStatus::Playing => "再生中",
+                                PlaybackStatus::Paused => "一時停止",
+                                PlaybackStatus::Error(e) => e.as_str(),
+                                _ => "曲を選んでください",
+                            };
+                            ui.label(RichText::new(status_txt).size(12.5).color(p.text_sub));
+                        });
+                        ui.add_space(10.0);
+
+                        if let Some(ref track) = snap.current_track {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&track.title)
+                                        .size(26.0)
+                                        .strong()
+                                        .color(p.text_primary),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(track.artists_display())
+                                    .size(15.0)
+                                    .color(p.text_sub),
+                            );
+                            if let Some(ref alb) = track.album {
+                                ui.label(RichText::new(alb).size(13.0).color(p.text_sub));
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new("選曲待ち")
+                                    .size(26.0)
+                                    .strong()
+                                    .color(p.text_sub),
+                            );
+                        }
+
+                        ui.add_space(20.0);
+                        self.render_expanded_seek_row(ui, p, snap, ui.available_width());
+                        ui.add_space(16.0);
+                        self.render_player_controls_pill(ui, p, snap, true);
+                        ui.add_space(16.0);
+                        self.render_player_action_row(ui, p, snap, false);
+                    });
+                });
+            });
+    }
+
+    fn render_theater_player(
+        &mut self,
+        ctx: &egui::Context,
+        p: &ThemePalette,
+        snap: &PlaybackSnapshot,
+    ) {
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(Margin::symmetric(32, 24)),
+            )
+            .show(ctx, |ui| {
+                let avail = ui.available_size();
+                let art_side = (avail.y * 0.42).clamp(160.0, 440.0);
+
+                ui.vertical_centered(|ui| {
+                    ui.add_space(((avail.y - art_side - 260.0) * 0.45).max(8.0));
+
+                    self.paint_artwork_stage(ui, art_side, p);
+                    ui.add_space(18.0);
+
+                    if let Some(ref track) = snap.current_track {
+                        ui.label(
+                            RichText::new(&track.title)
+                                .size(28.0)
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                        ui.add_space(4.0);
+                        let sub = match &track.album {
+                            Some(alb) => format!("{}  •  {}", track.artists_display(), alb),
+                            None => track.artists_display(),
+                        };
+                        ui.label(RichText::new(sub).size(15.0).color(p.text_sub));
+                    } else {
+                        ui.label(
+                            RichText::new("選曲待ち")
+                                .size(26.0)
+                                .strong()
+                                .color(p.text_sub),
+                        );
+                    }
+
+                    ui.add_space(16.0);
+                    let content_w = avail.x.min(680.0);
+                    self.render_expanded_seek_row(ui, p, snap, content_w);
+                    ui.add_space(14.0);
+                    ui.allocate_ui(Vec2::new(350.0, 66.0), |ui| {
+                        self.render_player_controls_pill(ui, p, snap, true);
+                    });
+                    ui.add_space(14.0);
+                    ui.allocate_ui(Vec2::new(260.0, 38.0), |ui| {
+                        self.render_player_action_row(ui, p, snap, true);
+                    });
+                });
+            });
+    }
+
+    fn paint_artwork_stage(&self, ui: &mut egui::Ui, side: f32, p: &ThemePalette) {
+        let (rect, _resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+        let bass = self.viz_state.bass_level();
+        let glow_scale = 1.0 + bass * 0.14;
+        let glow_r = side * 0.72 * glow_scale;
+        let max_alpha = (0.26 + bass * 0.28).min(0.55);
+
+        // Smooth feathered radial gradient mesh (no hard circle edges)
+        let center = rect.center();
+        let rings = 8usize;
+        let segs = 36usize;
+        let mut mesh = egui::Mesh::default();
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: center,
+            uv: Pos2::ZERO,
+            color: p.accent_with_alpha((max_alpha * 255.0) as u8),
+        });
+        for ring in 1..=rings {
+            let t = ring as f32 / rings as f32;
+            let r = glow_r * t;
+            let falloff = (1.0 - t) * (1.0 - t);
+            let a = (max_alpha * falloff * 255.0) as u8;
+            let col = p.accent_with_alpha(a);
+            for seg in 0..segs {
+                let ang = (seg as f32 / segs as f32) * std::f32::consts::TAU;
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(center.x + r * ang.cos(), center.y + r * ang.sin()),
+                    uv: Pos2::ZERO,
+                    color: col,
+                });
+            }
+        }
+        // Inner ring triangles
+        for seg in 0..segs {
+            let next = (seg + 1) % segs;
+            mesh.indices.extend_from_slice(&[0, 1 + seg as u32, 1 + next as u32]);
+        }
+        // Outer ring quads
+        for ring in 1..rings {
+            let base_in = 1 + (ring - 1) * segs;
+            let base_out = 1 + ring * segs;
+            for seg in 0..segs {
+                let next = (seg + 1) % segs;
+                let i0 = (base_in + seg) as u32;
+                let i1 = (base_in + next) as u32;
+                let o0 = (base_out + seg) as u32;
+                let o1 = (base_out + next) as u32;
+                mesh.indices.extend_from_slice(&[i0, o0, o1, i0, o1, i1]);
+            }
+        }
+        ui.painter().add(egui::Shape::mesh(mesh));
+
+        let cr = CornerRadius::same(18);
+        if let Some(tex) = self.artwork.current_art_tex() {
+            ui.painter().image(
+                tex.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            ui.painter()
+                .rect_stroke(rect, cr, Stroke::new(1.0_f32, p.line_hair), StrokeKind::Inside);
+        } else {
+            ui.painter().rect_filled(rect, cr, p.card_bg);
+            ui.painter()
+                .rect_stroke(rect, cr, Stroke::new(1.0_f32, p.line_hair), StrokeKind::Inside);
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "♪",
+                egui::FontId::proportional(side * 0.28),
+                p.text_sub,
+            );
+        }
+    }
+
+    fn render_expanded_seek_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &ThemePalette,
+        snap: &PlaybackSnapshot,
+        width: f32,
+    ) {
+        let dur = snap.duration_secs.max(1.0);
+        let cur = self
+            .seek_drag_secs
+            .unwrap_or(snap.position_secs)
+            .clamp(0.0, dur);
+        ui.allocate_ui(Vec2::new(width, 24.0), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format_duration(cur as u64))
+                        .size(12.0)
+                        .color(p.text_sub),
+                );
+                let slider_w = (ui.available_width() - 52.0).max(120.0);
+                let (hit_rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(slider_w, 20.0), Sense::click_and_drag());
+                let mut frac = (cur / dur).clamp(0.0, 1.0);
+                if resp.dragged() || (resp.clicked() && snap.current_track.is_some()) {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        frac = ((pos.x - hit_rect.left()) as f64
+                            / hit_rect.width().max(1.0) as f64)
+                            .clamp(0.0, 1.0);
+                        let target = frac * dur;
+                        if resp.dragged() {
+                            self.seek_drag_secs = Some(target);
+                        } else {
+                            self.seek_and_check_ab(target);
+                            self.seek_drag_secs = None;
+                        }
+                    }
+                }
+                if resp.drag_stopped() {
+                    if let Some(target) = self.seek_drag_secs.take() {
+                        self.seek_and_check_ab(target);
+                    }
+                }
+
+                let track_h = if resp.hovered() || resp.dragged() { 6.0 } else { 4.0 };
+                let cy = hit_rect.center().y;
+                let track_rect = Rect::from_min_max(
+                    Pos2::new(hit_rect.left(), cy - track_h * 0.5),
+                    Pos2::new(hit_rect.right(), cy + track_h * 0.5),
+                );
+                ui.painter()
+                    .rect_filled(track_rect, CornerRadius::same(3), p.line_hair);
+
+                if snap.current_track.is_some() {
+                    if let AbLoopState::Active(a, b) = self.ab_loop {
+                        let af = (a / dur).clamp(0.0, 1.0) as f32;
+                        let bf = (b / dur).clamp(0.0, 1.0) as f32;
+                        let ab_rect = Rect::from_min_max(
+                            Pos2::new(hit_rect.left() + hit_rect.width() * af, track_rect.top()),
+                            Pos2::new(hit_rect.left() + hit_rect.width() * bf, track_rect.bottom()),
+                        );
+                        ui.painter()
+                            .rect_filled(ab_rect, CornerRadius::same(3), p.accent_with_alpha(120));
+                    }
+                    let fill_x = hit_rect.left() + hit_rect.width() * frac as f32;
+                    let fill_rect = Rect::from_min_max(
+                        track_rect.left_top(),
+                        Pos2::new(fill_x, track_rect.bottom()),
+                    );
+                    ui.painter()
+                        .rect_filled(fill_rect, CornerRadius::same(3), p.accent);
+                    if resp.hovered() || resp.dragged() {
+                        ui.painter()
+                            .circle_filled(Pos2::new(fill_x, cy), 6.0, p.accent);
+                    }
+                }
+
+                ui.label(
+                    RichText::new(format_duration(snap.duration_secs as u64))
+                        .size(12.0)
+                        .color(p.text_sub),
+                );
+            });
+        });
+    }
+
+    fn render_player_controls_pill(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &ThemePalette,
+        snap: &PlaybackSnapshot,
+        with_volume: bool,
+    ) {
+        Frame::new()
+            .fill(p.card_bg)
+            .stroke(Stroke::new(1.0_f32, p.line_hair))
+            .corner_radius(CornerRadius::same(28))
+            .inner_margin(Margin::symmetric(16, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if icon_button(
+                        ui,
+                        Vec2::splat(36.0),
+                        self.queue.shuffle,
+                        "シャッフル",
+                        p,
+                        paint_shuffle_icon,
+                    )
+                    .clicked()
+                    {
+                        self.queue.shuffle = !self.queue.shuffle;
+                    }
+
+                    let has_queue = !self.queue.items.is_empty();
+                    if icon_button(ui, Vec2::splat(38.0), false, "前へ", p, paint_prev_icon)
+                        .clicked()
+                        && has_queue
+                    {
+                        self.play_prev_track();
+                    }
+
+                    let (play_rect, play_resp) =
+                        ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+                    let play_bg = if snap.current_track.is_some() {
+                        if play_resp.hovered() {
+                            p.accent
+                        } else {
+                            p.play_btn_bg
+                        }
+                    } else {
+                        p.card_bg
+                    };
+                    let play_fg = if snap.current_track.is_some() {
+                        if play_resp.hovered() {
+                            p.button_text_on_accent
+                        } else {
+                            p.play_btn_fg
+                        }
+                    } else {
+                        p.text_sub
+                    };
+                    ui.painter().circle_filled(play_rect.center(), 24.0, play_bg);
+                    let icon_r = play_rect.shrink(12.0);
+                    if matches!(snap.status, PlaybackStatus::Playing) {
+                        paint_pause_icon(ui.painter(), icon_r, play_fg);
+                    } else {
+                        paint_play_icon(ui.painter(), icon_r, play_fg);
+                    }
+                    if play_resp.clicked() && snap.current_track.is_some() {
+                        self.engine.play_or_pause();
+                    }
+
+                    if icon_button(ui, Vec2::splat(38.0), false, "次へ", p, paint_next_icon)
+                        .clicked()
+                        && has_queue
+                    {
+                        self.play_next_track();
+                    }
+
+                    let rep_active = self.queue.repeat != RepeatMode::Off;
+                    let rep_one = self.queue.repeat == RepeatMode::One;
+                    if icon_button(ui, Vec2::splat(36.0), rep_active, "リピート", p, |pt, r, c| {
+                        paint_repeat_icon(pt, r, c, rep_one);
+                    })
+                    .clicked()
+                    {
+                        self.queue.repeat = self.queue.repeat.next();
+                        self.sync_prefetch();
+                    }
+
+                    if with_volume {
+                        ui.add_space(8.0);
+                        let muted = snap.muted;
+                        if icon_button(
+                            ui,
+                            Vec2::splat(32.0),
+                            muted,
+                            if muted { "ミュート解除" } else { "ミュート" },
+                            p,
+                            |pt, r, c| paint_volume_icon(pt, r, c, muted),
+                        )
+                        .clicked()
+                        {
+                            self.engine.toggle_mute();
+                        }
+                        let mut vol = snap.volume * 100.0;
+                        let vol_resp = ui.add_sized(
+                            Vec2::new(86.0, 16.0),
+                            egui::Slider::new(&mut vol, 0.0..=100.0)
+                                .show_value(false)
+                                .trailing_fill(true),
+                        );
+                        if vol_resp.changed() {
+                            let v = vol / 100.0;
+                            self.engine.set_volume(v);
+                            self.settings.volume = v;
+                        }
+                        if vol_resp.drag_stopped() {
+                            self.save_settings();
+                        }
+                    }
+                });
+            });
+    }
+
+    fn render_player_action_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &ThemePalette,
+        snap: &PlaybackSnapshot,
+        is_theater: bool,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            if icon_button(
+                ui,
+                Vec2::splat(34.0),
+                self.show_queue,
+                "キュー",
+                p,
+                paint_queue_icon,
+            )
+            .clicked()
+            {
+                self.show_queue = !self.show_queue;
+            }
+
+            if icon_button(
+                ui,
+                Vec2::splat(34.0),
+                is_theater,
+                if is_theater {
+                    "シアターモードを終了 (T / Esc)"
+                } else {
+                    "シアターモード (T)"
+                },
+                p,
+                paint_theater_icon,
+            )
+            .clicked()
+            {
+                self.view_mode = if is_theater {
+                    PlayerViewMode::Expanded
+                } else {
+                    PlayerViewMode::Theater
+                };
+            }
+
+            let pitch_on = self.settings.pitch_semitones != 0;
+            let pitch_tip = if pitch_on {
+                format!("音程（キー変更）: {:+}半音", self.settings.pitch_semitones)
+            } else {
+                "音程（キー変更）".to_string()
+            };
+            if icon_button(
+                ui,
+                Vec2::splat(34.0),
+                pitch_on,
+                &pitch_tip,
+                p,
+                paint_pitch_icon,
+            )
+            .clicked()
+            {
+                self.show_pitch_modal = !self.show_pitch_modal;
+                self.show_sleep_modal = false;
+            }
+
+            let ab_on = self.ab_loop != AbLoopState::Off;
+            let ab_tip = match self.ab_loop {
+                AbLoopState::Off => "A-Bリピート".to_string(),
+                AbLoopState::SettingA(a) => format!("A={}（もう一度押してBを設定）", format_duration(a as u64)),
+                AbLoopState::Active(a, b) => format!(
+                    "A-Bリピート: {} - {}（クリックで解除）",
+                    format_duration(a as u64),
+                    format_duration(b as u64)
+                ),
+            };
+            if icon_button(
+                ui,
+                Vec2::splat(34.0),
+                ab_on,
+                &ab_tip,
+                p,
+                paint_ab_loop_icon,
+            )
+            .clicked()
+                && snap.current_track.is_some()
+            {
+                self.on_ab_loop_clicked(snap.position_secs);
+            }
+
+            let speed = self.settings.playback_speed;
+            let speed_label = if (speed - speed.round()).abs() < 0.05 {
+                format!("{:.1}x", speed)
+            } else {
+                format!("{:.2}x", speed)
+            };
+            if settings_chip(ui, &speed_label, (speed - 1.0).abs() > 0.05, p)
+                .on_hover_text("再生速度を切り替え")
+                .clicked()
+            {
+                self.cycle_playback_speed();
+            }
+
+            let sleep_on = self.sleep_timer != SleepTimer::Off;
+            let sleep_tip = match self.sleep_timer {
+                SleepTimer::Off => "スリープタイマー".to_string(),
+                SleepTimer::EndOfTrack => "スリープ: この曲の終了後".to_string(),
+                SleepTimer::Deadline(dl) => {
+                    let rem = dl.saturating_duration_since(Instant::now()).as_secs();
+                    format!("スリープ: 残り {}:{:02}", rem / 60, rem % 60)
+                }
+            };
+            if icon_button(
+                ui,
+                Vec2::splat(34.0),
+                sleep_on,
+                &sleep_tip,
+                p,
+                paint_sleep_icon,
+            )
+            .clicked()
+            {
+                self.show_sleep_modal = !self.show_sleep_modal;
+                self.show_pitch_modal = false;
+            }
+        });
+    }
+
+    fn render_pitch_modal(&mut self, ctx: &egui::Context, p: &ThemePalette) {
+        let mut open = self.show_pitch_modal;
+        egui::Window::new("音程（キー変更）")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                Frame::new()
+                    .fill(p.sidebar_bg)
+                    .stroke(Stroke::new(1.0_f32, p.line_hair))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::symmetric(20, 16)),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_width(300.0);
+                let semis = self.settings.pitch_semitones;
+                let readout = if semis == 0 {
+                    "±0（原曲）".to_string()
+                } else {
+                    format!("{:+} 半音", semis)
+                };
+                ui.label(
+                    RichText::new(readout)
+                        .size(18.0)
+                        .strong()
+                        .color(p.accent),
+                );
+                ui.add_space(10.0);
+
+                let mut s = semis;
+                let resp = ui.add(
+                    egui::Slider::new(&mut s, -12..=12)
+                        .suffix(" 半音")
+                        .trailing_fill(true),
+                );
+                if resp.changed() {
+                    self.settings.pitch_semitones = s;
+                    self.apply_dsp();
+                }
+                if resp.drag_stopped() {
+                    self.save_settings();
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    for preset in [-4, -2, -1, 0, 1, 2, 4] {
+                        let label = if preset == 0 {
+                            "原曲".to_string()
+                        } else {
+                            format!("{:+}", preset)
+                        };
+                        if settings_chip(ui, &label, self.settings.pitch_semitones == preset, p)
+                            .clicked()
+                        {
+                            self.settings.pitch_semitones = preset;
+                            self.apply_dsp();
+                            self.save_settings();
+                        }
+                    }
+                });
+            });
+        self.show_pitch_modal = open;
+    }
+
+    fn render_sleep_modal(&mut self, ctx: &egui::Context, p: &ThemePalette) {
+        let mut open = self.show_sleep_modal;
+        egui::Window::new("スリープタイマー")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                Frame::new()
+                    .fill(p.sidebar_bg)
+                    .stroke(Stroke::new(1.0_f32, p.line_hair))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::symmetric(20, 16)),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_width(280.0);
+                let status_str = match self.sleep_timer {
+                    SleepTimer::Off => "未設定".to_string(),
+                    SleepTimer::EndOfTrack => "この曲の終了後に停止".to_string(),
+                    SleepTimer::Deadline(dl) => {
+                        let rem = dl.saturating_duration_since(Instant::now()).as_secs();
+                        format!("残り {}分{:02}秒", rem / 60, rem % 60)
+                    }
+                };
+                ui.label(RichText::new(status_str).size(14.0).color(p.accent));
+                ui.add_space(10.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    for mins in [15u64, 30, 45, 60, 90] {
+                        if settings_chip(ui, &format!("{}分", mins), false, p).clicked() {
+                            self.sleep_timer = SleepTimer::Deadline(
+                                Instant::now() + Duration::from_secs(mins * 60),
+                            );
+                            self.show_sleep_modal = false;
+                        }
+                    }
+                    if settings_chip(
+                        ui,
+                        "この曲の終了後",
+                        self.sleep_timer == SleepTimer::EndOfTrack,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.sleep_timer = SleepTimer::EndOfTrack;
+                        self.show_sleep_modal = false;
+                    }
+                });
+
+                if self.sleep_timer != SleepTimer::Off {
+                    ui.add_space(10.0);
+                    if settings_chip(ui, "タイマーを解除", false, p).clicked() {
+                        self.sleep_timer = SleepTimer::Off;
+                        self.show_sleep_modal = false;
+                    }
+                }
+            });
+        self.show_sleep_modal = open;
+    }
+}
+
+fn settings_chip(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    p: &ThemePalette,
+) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(12.5).color(if selected {
+            p.button_text_on_accent
+        } else {
+            p.text_primary
+        }))
+        .fill(if selected { p.accent } else { p.card_bg })
+        .stroke(Stroke::new(
+            1.0_f32,
+            if selected { p.accent } else { p.line_hair },
+        ))
+        .corner_radius(CornerRadius::same(12))
+        .min_size(Vec2::new(48.0, 28.0)),
+    )
 }
 
 fn nav_item_button(

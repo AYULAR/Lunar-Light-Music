@@ -3,6 +3,7 @@ mod fonts;
 mod icons;
 mod theme;
 mod ui;
+mod visualizer;
 
 use std::sync::Arc;
 
@@ -44,6 +45,7 @@ fn main() -> eframe::Result<()> {
         None => AudioEngine::new(rt_handle.clone(), resolver),
     };
     engine.set_volume(initial_settings.volume);
+    engine.apply_dsp_settings(initial_settings.dsp_settings());
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

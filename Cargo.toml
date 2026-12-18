@@ -29,3 +29,4 @@ eframe = "0.31"
 egui = "0.31"
 dirs = "6"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+rustfft = "6"

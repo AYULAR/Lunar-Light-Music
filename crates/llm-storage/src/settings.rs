@@ -63,6 +63,11 @@ mod tests {
             lightweight_mode: true,
             volume: 0.42,
             audio_cache_max_mb: 256,
+            eq_enabled: true,
+            eq_gains_db: [4.0, 2.0, 0.0, -1.0, 3.0],
+            crossfade_secs: 4,
+            pitch_semitones: -2,
+            ..AppSettings::default()
         };
         store.save(&custom).unwrap();
         assert_eq!(store.load(), custom);

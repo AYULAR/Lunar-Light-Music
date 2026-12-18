@@ -418,3 +418,130 @@ pub fn icon_button(
         resp
     }
 }
+
+/// Chevron up (expand player).
+pub fn paint_expand_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    let sw = (w * 0.11).max(1.6);
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + w * 0.20, rect.top() + h * 0.65),
+            Pos2::new(rect.left() + w * 0.50, rect.top() + h * 0.34),
+        ],
+        Stroke::new(sw, color),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + w * 0.50, rect.top() + h * 0.34),
+            Pos2::new(rect.left() + w * 0.80, rect.top() + h * 0.65),
+        ],
+        Stroke::new(sw, color),
+    );
+}
+
+/// Chevron down (collapse player).
+pub fn paint_collapse_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    let sw = (w * 0.11).max(1.6);
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + w * 0.20, rect.top() + h * 0.35),
+            Pos2::new(rect.left() + w * 0.50, rect.top() + h * 0.66),
+        ],
+        Stroke::new(sw, color),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + w * 0.50, rect.top() + h * 0.66),
+            Pos2::new(rect.left() + w * 0.80, rect.top() + h * 0.35),
+        ],
+        Stroke::new(sw, color),
+    );
+}
+
+/// Four-corner theater/expand frame icon.
+pub fn paint_theater_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    let sw = (w * 0.10).max(1.5);
+    let st = Stroke::new(sw, color);
+    let l = rect.left() + w * 0.16;
+    let r = rect.left() + w * 0.84;
+    let t = rect.top() + h * 0.16;
+    let b = rect.top() + h * 0.84;
+    let arm = w * 0.22;
+    painter.line_segment([Pos2::new(l, t + arm), Pos2::new(l, t)], st);
+    painter.line_segment([Pos2::new(l, t), Pos2::new(l + arm, t)], st);
+    painter.line_segment([Pos2::new(r - arm, t), Pos2::new(r, t)], st);
+    painter.line_segment([Pos2::new(r, t), Pos2::new(r, t + arm)], st);
+    painter.line_segment([Pos2::new(l, b - arm), Pos2::new(l, b)], st);
+    painter.line_segment([Pos2::new(l, b), Pos2::new(l + arm, b)], st);
+    painter.line_segment([Pos2::new(r - arm, b), Pos2::new(r, b)], st);
+    painter.line_segment([Pos2::new(r, b), Pos2::new(r, b - arm)], st);
+}
+
+/// Pitch (note + up/down indicator).
+pub fn paint_pitch_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    let sw = (w * 0.10).max(1.4);
+    let head = Pos2::new(rect.left() + w * 0.34, rect.top() + h * 0.72);
+    painter.circle_filled(head, w * 0.14, color);
+    let stem_x = head.x + w * 0.11;
+    painter.line_segment(
+        [Pos2::new(stem_x, head.y), Pos2::new(stem_x, rect.top() + h * 0.20)],
+        Stroke::new(sw, color),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(stem_x, rect.top() + h * 0.20),
+            Pos2::new(rect.left() + w * 0.62, rect.top() + h * 0.26),
+        ],
+        Stroke::new(sw * 1.2, color),
+    );
+    // Up/down arrows on the right
+    let ax = rect.left() + w * 0.78;
+    painter.line_segment(
+        [Pos2::new(ax, rect.top() + h * 0.22), Pos2::new(ax, rect.top() + h * 0.78)],
+        Stroke::new(sw * 0.85, color),
+    );
+    painter.line_segment(
+        [Pos2::new(ax - w * 0.10, rect.top() + h * 0.34), Pos2::new(ax, rect.top() + h * 0.20)],
+        Stroke::new(sw * 0.85, color),
+    );
+    painter.line_segment(
+        [Pos2::new(ax + w * 0.10, rect.top() + h * 0.34), Pos2::new(ax, rect.top() + h * 0.20)],
+        Stroke::new(sw * 0.85, color),
+    );
+}
+
+/// A-B loop arrows icon.
+pub fn paint_ab_loop_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    let sw = (w * 0.10).max(1.4);
+    let st = Stroke::new(sw, color);
+    let y1 = rect.top() + h * 0.34;
+    let y2 = rect.top() + h * 0.66;
+    painter.circle_filled(Pos2::new(rect.left() + w * 0.18, y1), w * 0.08, color);
+    painter.line_segment([Pos2::new(rect.left() + w * 0.28, y1), Pos2::new(rect.left() + w * 0.78, y1)], st);
+    painter.line_segment([Pos2::new(rect.left() + w * 0.64, y1 - h * 0.12), Pos2::new(rect.left() + w * 0.78, y1)], st);
+    painter.line_segment([Pos2::new(rect.left() + w * 0.64, y1 + h * 0.12), Pos2::new(rect.left() + w * 0.78, y1)], st);
+
+    painter.circle_filled(Pos2::new(rect.left() + w * 0.82, y2), w * 0.08, color);
+    painter.line_segment([Pos2::new(rect.left() + w * 0.72, y2), Pos2::new(rect.left() + w * 0.22, y2)], st);
+    painter.line_segment([Pos2::new(rect.left() + w * 0.36, y2 - h * 0.12), Pos2::new(rect.left() + w * 0.22, y2)], st);
+    painter.line_segment([Pos2::new(rect.left() + w * 0.36, y2 + h * 0.12), Pos2::new(rect.left() + w * 0.22, y2)], st);
+}
+
+/// Sleep timer clock icon.
+pub fn paint_sleep_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) * 0.38;
+    let sw = (r * 0.20).max(1.4);
+    painter.circle_stroke(c, r, Stroke::new(sw, color));
+    painter.line_segment([c, Pos2::new(c.x, c.y - r * 0.55)], Stroke::new(sw, color));
+    painter.line_segment([c, Pos2::new(c.x + r * 0.45, c.y + r * 0.25)], Stroke::new(sw, color));
+}

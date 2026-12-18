@@ -41,6 +41,51 @@ pub enum ThemeMode {
     Light,
 }
 
+/// Visualizer rendering style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum VizStyle {
+    #[default]
+    Bars,
+    Wave,
+}
+
+/// Visualizer color mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum VizColorMode {
+    #[default]
+    Accent,
+    Gaming,
+    Custom,
+}
+
+/// Real-time audio DSP settings passed to `AudioEngine`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DspSettings {
+    pub eq_enabled: bool,
+    pub eq_gains_db: [f32; 5],
+    pub preamp_db: f32,
+    pub limiter_enabled: bool,
+    pub loudness_normalize: bool,
+    pub skip_silence: bool,
+    pub playback_speed: f32,
+    pub pitch_semitones: i32,
+}
+
+impl Default for DspSettings {
+    fn default() -> Self {
+        Self {
+            eq_enabled: false,
+            eq_gains_db: [0.0; 5],
+            preamp_db: 0.0,
+            limiter_enabled: true,
+            loudness_normalize: false,
+            skip_silence: false,
+            playback_speed: 1.0,
+            pitch_semitones: 0,
+        }
+    }
+}
+
 /// Queue repeat mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum RepeatMode {
@@ -76,6 +121,26 @@ pub struct AppSettings {
     pub lightweight_mode: bool,
     pub volume: f32,
     pub audio_cache_max_mb: u64,
+    pub eq_enabled: bool,
+    pub eq_gains_db: [f32; 5],
+    pub preamp_db: f32,
+    pub limiter_enabled: bool,
+    pub loudness_normalize: bool,
+    pub skip_silence: bool,
+    pub crossfade_secs: u32,
+    pub playback_speed: f32,
+    pub pitch_semitones: i32,
+    pub visualizer_enabled: bool,
+    pub viz_style: VizStyle,
+    pub viz_color_mode: VizColorMode,
+    pub viz_custom_color: [u8; 3],
+    pub viz_bar_count: usize,
+    pub viz_sensitivity: f32,
+    pub viz_response: f32,
+    pub viz_contrast: f32,
+    pub viz_ceiling: f32,
+    pub viz_bar_height: f32,
+    pub viz_bar_width: f32,
 }
 
 impl Default for AppSettings {
@@ -85,6 +150,42 @@ impl Default for AppSettings {
             lightweight_mode: false,
             volume: 0.85,
             audio_cache_max_mb: 512,
+            eq_enabled: false,
+            eq_gains_db: [0.0; 5],
+            preamp_db: 0.0,
+            limiter_enabled: true,
+            loudness_normalize: false,
+            skip_silence: false,
+            crossfade_secs: 0,
+            playback_speed: 1.0,
+            pitch_semitones: 0,
+            visualizer_enabled: true,
+            viz_style: VizStyle::Bars,
+            viz_color_mode: VizColorMode::Accent,
+            viz_custom_color: [192, 95, 142],
+            viz_bar_count: 64,
+            viz_sensitivity: 1.15,
+            viz_response: 65.0,
+            viz_contrast: 1.15,
+            viz_ceiling: 1.0,
+            viz_bar_height: 0.26,
+            viz_bar_width: 0.66,
+        }
+    }
+}
+
+impl AppSettings {
+    /// Extracts the real-time audio DSP settings bundle.
+    pub fn dsp_settings(&self) -> DspSettings {
+        DspSettings {
+            eq_enabled: self.eq_enabled,
+            eq_gains_db: self.eq_gains_db,
+            preamp_db: self.preamp_db.clamp(-12.0, 12.0),
+            limiter_enabled: self.limiter_enabled,
+            loudness_normalize: self.loudness_normalize,
+            skip_silence: self.skip_silence,
+            playback_speed: self.playback_speed.clamp(0.5, 2.0),
+            pitch_semitones: self.pitch_semitones.clamp(-12, 12),
         }
     }
 }

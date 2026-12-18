@@ -2365,6 +2365,7 @@ dependencies = [
  "reqwest",
  "ringbuf",
  "rubato",
+ "rustfft",
  "symphonia",
  "tokio",
 ]
