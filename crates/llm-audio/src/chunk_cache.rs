@@ -61,6 +61,33 @@ impl ChunkedRangeCache {
         (state.downloaded_bytes, state.total_len, state.error.clone())
     }
 
+    /// Assembles the full downloaded audio bytes if all chunks finished without error.
+    pub fn assemble_complete_bytes(&self) -> Option<Vec<u8>> {
+        let (lock, _) = &*self.shared;
+        let state = lock.lock().unwrap();
+        if !state.finished_all || state.error.is_some() || state.chunks.is_empty() {
+            return None;
+        }
+        let num_chunks = if let Some(total) = state.total_len {
+            if total == 0 {
+                return None;
+            }
+            ((total + CHUNK_SIZE - 1) / CHUNK_SIZE) as usize
+        } else {
+            state.chunks.len()
+        };
+        let mut out = Vec::with_capacity(state.total_len.unwrap_or(0) as usize);
+        for idx in 0..num_chunks {
+            let chunk = state.chunks.get(&(idx as u64))?;
+            out.extend_from_slice(chunk);
+        }
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
+    }
+
     /// Blocks until chunk 0 is available, or an error/cancellation occurs.
     pub fn wait_for_initial_chunk(&self) -> Result<(), String> {
         let (lock, cvar) = &*self.shared;

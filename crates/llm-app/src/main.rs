@@ -1,10 +1,13 @@
+mod artwork;
 mod fonts;
+mod theme;
 mod ui;
 
 use std::sync::Arc;
 
 use egui::Vec2;
 use llm_audio::AudioEngine;
+use llm_storage::{DiskLruCache, ImageDiskCache, SettingsStore};
 use llm_ytm::{YtDlpResolver, YtmClient};
 use ui::LunarApp;
 
@@ -15,21 +18,53 @@ fn main() -> eframe::Result<()> {
         .expect("Failed to create tokio runtime");
 
     let rt_handle = rt.handle().clone();
+    let settings_store = SettingsStore::new_default().ok();
+    let initial_settings = settings_store
+        .as_ref()
+        .map(|s| s.load())
+        .unwrap_or_default();
+
+    let max_cache_bytes = initial_settings.audio_cache_max_mb.saturating_mul(1024 * 1024);
+    let audio_cache = DiskLruCache::new_default(max_cache_bytes).ok().map(Arc::new);
+    let image_cache = Arc::new(
+        ImageDiskCache::new_default(64 * 1024 * 1024).unwrap_or_else(|_| {
+            ImageDiskCache::with_dir(
+                std::env::temp_dir().join("lunar-light-music-thumbs"),
+                64 * 1024 * 1024,
+            )
+            .expect("Failed to initialize fallback image cache")
+        }),
+    );
+
     let ytm = YtmClient::new().expect("Failed to initialize RustyPipe client");
     let resolver = Arc::new(YtDlpResolver);
-    let engine = AudioEngine::new(rt_handle.clone(), resolver);
+    let engine = match audio_cache {
+        Some(ref cache) => AudioEngine::with_cache(rt_handle.clone(), resolver, Arc::clone(cache)),
+        None => AudioEngine::new(rt_handle.clone(), resolver),
+    };
+    engine.set_volume(initial_settings.volume);
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("lunar-light-music")
-            .with_inner_size(Vec2::new(1100.0, 720.0))
-            .with_min_inner_size(Vec2::new(760.0, 520.0)),
+            .with_inner_size(Vec2::new(1180.0, 760.0))
+            .with_min_inner_size(Vec2::new(820.0, 560.0)),
         ..Default::default()
     };
 
     eframe::run_native(
         "Lunar Light Music",
         native_options,
-        Box::new(move |_cc| Ok(Box::new(LunarApp::new(rt_handle, ytm, engine)))),
+        Box::new(move |_cc| {
+            Ok(Box::new(LunarApp::new(
+                rt_handle,
+                ytm,
+                engine,
+                audio_cache,
+                image_cache,
+                settings_store,
+                initial_settings,
+            )))
+        }),
     )
 }

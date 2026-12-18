@@ -12,6 +12,9 @@ path = "src/main.rs"
 llm-core = { path = "../llm-core" }
 llm-audio = { path = "../llm-audio" }
 llm-ytm = { path = "../llm-ytm" }
+llm-storage = { path = "../llm-storage" }
 tokio.workspace = true
 eframe.workspace = true
 egui.workspace = true
+reqwest.workspace = true
+image.workspace = true

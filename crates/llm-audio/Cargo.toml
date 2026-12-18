@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 llm-core = { path = "../llm-core" }
+llm-storage = { path = "../llm-storage" }
 tokio.workspace = true
 reqwest.workspace = true
 symphonia.workspace = true

@@ -5,3 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+llm-core = { path = "../llm-core" }
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true

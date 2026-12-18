@@ -1,14 +1,16 @@
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use llm_core::{
     AudioSourceResolver, PlaybackSnapshot, PlaybackStatus, ResolvedAudioStream, Track,
 };
+use llm_storage::{CachedAudioEntry, CachedAudioMeta, DiskLruCache};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::HeapRb;
@@ -17,7 +19,7 @@ use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
@@ -29,6 +31,12 @@ use crate::chunk_cache::{download_chunks_task, ChunkedMediaSource, ChunkedRangeC
 const RING_BUFFER_SECONDS: usize = 4;
 const PREBUFFER_MS: usize = 250;
 const NO_SEEK_MS: u64 = u64::MAX;
+const PREFETCH_TTL: Duration = Duration::from_secs(15 * 60);
+
+struct PrefetchedStream {
+    resolved: ResolvedAudioStream,
+    fetched_at: Instant,
+}
 
 struct PlaybackMetrics {
     paused: Arc<AtomicBool>,
@@ -72,10 +80,29 @@ pub struct AudioEngine {
     rt: Handle,
     resolver: Arc<dyn AudioSourceResolver>,
     state: Arc<Mutex<EngineState>>,
+    disk_cache: Option<Arc<DiskLruCache>>,
+    prefetch_cache: Arc<Mutex<HashMap<String, PrefetchedStream>>>,
+    prefetch_in_flight: Arc<Mutex<HashSet<String>>>,
 }
 
 impl AudioEngine {
     pub fn new(rt: Handle, resolver: Arc<dyn AudioSourceResolver>) -> Self {
+        Self::create(rt, resolver, None)
+    }
+
+    pub fn with_cache(
+        rt: Handle,
+        resolver: Arc<dyn AudioSourceResolver>,
+        disk_cache: Arc<DiskLruCache>,
+    ) -> Self {
+        Self::create(rt, resolver, Some(disk_cache))
+    }
+
+    fn create(
+        rt: Handle,
+        resolver: Arc<dyn AudioSourceResolver>,
+        disk_cache: Option<Arc<DiskLruCache>>,
+    ) -> Self {
         Self {
             rt,
             resolver,
@@ -88,67 +115,211 @@ impl AudioEngine {
                 codec_label: String::new(),
                 session: None,
             })),
+            disk_cache,
+            prefetch_cache: Arc::new(Mutex::new(HashMap::new())),
+            prefetch_in_flight: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
-    /// Resolves and plays a track asynchronously, falling back from Opus to AAC if needed.
+    /// Resolves a track URL in the background so it starts playing immediately when queued next.
+    pub fn prefetch_track(&self, video_id: String) {
+        if video_id.is_empty() {
+            return;
+        }
+        if let Some(ref dc) = self.disk_cache {
+            if dc.contains(&video_id) {
+                return;
+            }
+        }
+        {
+            let mut pc = self.prefetch_cache.lock().unwrap();
+            pc.retain(|_, v| v.fetched_at.elapsed() < PREFETCH_TTL);
+            if pc.contains_key(&video_id) {
+                return;
+            }
+        }
+        {
+            let mut inflight = self.prefetch_in_flight.lock().unwrap();
+            if !inflight.insert(video_id.clone()) {
+                return;
+            }
+        }
+
+        let resolver = Arc::clone(&self.resolver);
+        let prefetch_cache = Arc::clone(&self.prefetch_cache);
+        let prefetch_in_flight = Arc::clone(&self.prefetch_in_flight);
+
+        self.rt.spawn(async move {
+            let vid = video_id.clone();
+            let resolved = Self::resolve_with_fallback(&resolver, &vid).await;
+            if let Ok(stream) = resolved {
+                let mut pc = prefetch_cache.lock().unwrap();
+                pc.insert(
+                    video_id.clone(),
+                    PrefetchedStream {
+                        resolved: stream,
+                        fetched_at: Instant::now(),
+                    },
+                );
+            }
+            prefetch_in_flight.lock().unwrap().remove(&video_id);
+        });
+    }
+
+    async fn resolve_with_fallback(
+        resolver: &Arc<dyn AudioSourceResolver>,
+        video_id: &str,
+    ) -> Result<ResolvedAudioStream, String> {
+        let opus_res = {
+            let res_clone = Arc::clone(resolver);
+            let vid = video_id.to_string();
+            tokio::task::spawn_blocking(move || res_clone.resolve(&vid, false)).await
+        };
+        match opus_res {
+            Ok(Ok(stream)) => Ok(stream),
+            Ok(Err(opus_err)) => {
+                let res_clone = Arc::clone(resolver);
+                let vid = video_id.to_string();
+                match tokio::task::spawn_blocking(move || res_clone.resolve(&vid, true)).await {
+                    Ok(Ok(aac_stream)) => Ok(aac_stream),
+                    Ok(Err(aac_err)) => {
+                        Err(format!("URL resolve failed: {} / AAC fallback: {}", opus_err, aac_err))
+                    }
+                    Err(e) => Err(format!("Resolver task panicked: {}", e)),
+                }
+            }
+            Err(e) => Err(format!("Resolver task panicked: {}", e)),
+        }
+    }
+
+    /// Resolves and plays a track asynchronously, using disk LRU cache or prefetch cache when available.
     pub fn play_track(&self, track: Track) {
         let session_id = self.begin_loading_session(track.clone());
+
+        // 1. Check disk LRU cache first for instant playback (< 0.2s)
+        if let Some(ref dc) = self.disk_cache {
+            if let Some(entry) = dc.get(&track.id) {
+                Self::start_cached_file_session(&self.state, session_id, track, entry);
+                return;
+            }
+        }
+
+        // 2. Check in-memory URL prefetch cache
+        let prefetched = {
+            let mut pc = self.prefetch_cache.lock().unwrap();
+            pc.retain(|_, v| v.fetched_at.elapsed() < PREFETCH_TTL);
+            pc.remove(&track.id).map(|p| p.resolved)
+        };
+        if let Some(resolved) = prefetched {
+            Self::start_resolved_session(
+                &self.state,
+                &self.rt,
+                session_id,
+                track,
+                resolved,
+                self.disk_cache.clone(),
+            );
+            return;
+        }
+
+        // 3. Cold resolve via yt-dlp (Opus -> AAC fallback)
         let resolver = Arc::clone(&self.resolver);
         let state_arc = Arc::clone(&self.state);
         let rt = self.rt.clone();
+        let disk_cache = self.disk_cache.clone();
 
         let task = self.rt.spawn(async move {
-            // 1. Try Opus first (default)
-            let opus_res = {
-                let res_clone = Arc::clone(&resolver);
-                let vid = track.id.clone();
-                tokio::task::spawn_blocking(move || res_clone.resolve(&vid, false)).await
-            };
-
-            let resolved = match opus_res {
-                Ok(Ok(stream)) => stream,
-                Ok(Err(opus_err)) => {
-                    // Fallback to AAC
-                    let res_clone = Arc::clone(&resolver);
-                    let vid = track.id.clone();
-                    match tokio::task::spawn_blocking(move || res_clone.resolve(&vid, true)).await {
-                        Ok(Ok(aac_stream)) => aac_stream,
-                        Ok(Err(aac_err)) => {
-                            Self::set_session_error(
-                                &state_arc,
-                                session_id,
-                                format!("URL resolve failed: {} / AAC fallback: {}", opus_err, aac_err),
-                            );
-                            return;
-                        }
-                        Err(e) => {
-                            Self::set_session_error(
-                                &state_arc,
-                                session_id,
-                                format!("Resolver task panicked: {}", e),
-                            );
-                            return;
-                        }
-                    }
-                }
-                Err(e) => {
-                    Self::set_session_error(
-                        &state_arc,
-                        session_id,
-                        format!("Resolver task panicked: {}", e),
-                    );
+            let resolved = match Self::resolve_with_fallback(&resolver, &track.id).await {
+                Ok(stream) => stream,
+                Err(err) => {
+                    Self::set_session_error(&state_arc, session_id, err);
                     return;
                 }
             };
 
-            Self::start_resolved_session(&state_arc, &rt, session_id, track, resolved);
+            Self::start_resolved_session(
+                &state_arc,
+                &rt,
+                session_id,
+                track,
+                resolved,
+                disk_cache,
+            );
         });
 
         let mut st = self.state.lock().unwrap();
         if let Some(ref mut sess) = st.session {
             if sess.session_id == session_id {
                 sess.resolve_task = Some(task);
+            }
+        }
+    }
+
+    fn start_cached_file_session(
+        state_arc: &Arc<Mutex<EngineState>>,
+        session_id: u64,
+        track: Track,
+        entry: CachedAudioEntry,
+    ) {
+        let codec_label = format!("{} • cache", entry.meta.codec_label);
+        let metrics = {
+            let mut st = state_arc.lock().unwrap();
+            let metrics = {
+                let Some(ref mut sess) = st.session else {
+                    return;
+                };
+                if sess.session_id != session_id {
+                    return;
+                }
+                sess.codec_label = codec_label.clone();
+                Arc::clone(&sess.metrics)
+            };
+            st.codec_label = codec_label;
+            st.status = if metrics.paused.load(Ordering::Relaxed) {
+                PlaybackStatus::Paused
+            } else {
+                PlaybackStatus::Playing
+            };
+            metrics
+        };
+
+        let dec_metrics = Arc::clone(&metrics);
+        let state_for_dec = Arc::clone(state_arc);
+        let ext_hint = entry.meta.ext_hint.clone();
+        let is_opus = entry.meta.is_opus;
+        let path = entry.path.clone();
+
+        let dec_thread = std::thread::spawn(move || {
+            let file = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) => {
+                    let msg = format!("Failed to open cached audio {:?}: {}", path, e);
+                    *dec_metrics.decode_error.lock().unwrap() = Some(msg.clone());
+                    Self::set_session_error(&state_for_dec, session_id, msg);
+                    dec_metrics.decode_finished.store(true, Ordering::Relaxed);
+                    return;
+                }
+            };
+
+            decode_and_play(file, &ext_hint, is_opus, Arc::clone(&dec_metrics));
+
+            if let Some(err) = dec_metrics.decode_error.lock().unwrap().clone() {
+                if !dec_metrics.quit.load(Ordering::Relaxed) {
+                    Self::set_session_error(&state_for_dec, session_id, err);
+                }
+            } else if !dec_metrics.quit.load(Ordering::Relaxed) {
+                let mut st = state_for_dec.lock().unwrap();
+                if st.session.as_ref().map(|s| s.session_id) == Some(session_id) {
+                    st.status = PlaybackStatus::Ended;
+                }
+            }
+        });
+
+        let mut st = state_arc.lock().unwrap();
+        if let Some(ref mut sess) = st.session {
+            if sess.session_id == session_id {
+                sess.track = track;
+                sess.dec_thread = Some(dec_thread);
             }
         }
     }
@@ -205,6 +376,7 @@ impl AudioEngine {
         session_id: u64,
         track: Track,
         resolved: ResolvedAudioStream,
+        disk_cache: Option<Arc<DiskLruCache>>,
     ) {
         let mut headers = HeaderMap::new();
         for (k, v) in &resolved.headers {
@@ -252,9 +424,26 @@ impl AudioEngine {
         let dl_shared = Arc::clone(&cache.shared);
         let dl_notify = Arc::clone(&cache.notify);
         let dl_url = resolved.url.clone();
+        let cache_for_dl = Arc::clone(&cache);
+        let track_id_for_cache = track.id.clone();
+        let meta_for_cache = CachedAudioMeta {
+            codec_label: resolved.codec_label.clone(),
+            is_opus: resolved.is_opus,
+            ext_hint: resolved.ext_hint.clone(),
+            size: 0,
+            last_accessed_ms: 0,
+        };
 
         let dl_task = rt.spawn(async move {
             download_chunks_task(http, dl_url, dl_shared, dl_notify).await;
+            if let Some(dc) = disk_cache {
+                if let Some(bytes) = cache_for_dl.assemble_complete_bytes() {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = dc.put(&track_id_for_cache, &bytes, meta_for_cache);
+                    })
+                    .await;
+                }
+            }
         });
 
         let dec_cache = Arc::clone(&cache);
@@ -299,7 +488,7 @@ impl AudioEngine {
             } else if !dec_metrics.quit.load(Ordering::Relaxed) {
                 let mut st = state_for_dec.lock().unwrap();
                 if st.session.as_ref().map(|s| s.session_id) == Some(session_id) {
-                    st.status = PlaybackStatus::Idle;
+                    st.status = PlaybackStatus::Ended;
                 }
             }
         });
@@ -616,8 +805,8 @@ fn push_interleaved_samples(
     }
 }
 
-fn decode_and_play(
-    source: ChunkedMediaSource,
+fn decode_and_play<M: MediaSource + 'static>(
+    source: M,
     ext_hint: &str,
     is_opus: bool,
     metrics: Arc<PlaybackMetrics>,
