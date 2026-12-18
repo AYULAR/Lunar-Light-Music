@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Represents a YouTube Music track.
@@ -165,6 +167,9 @@ pub struct AppSettings {
     pub cookie_browser: String,
     pub cookie_file_path: String,
     pub ytm_history_sync: bool,
+    // Phase 6: Keybindings & Auto-Update
+    pub key_bindings: BTreeMap<String, Vec<String>>,
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -218,6 +223,8 @@ impl Default for AppSettings {
             cookie_browser: String::new(),
             cookie_file_path: String::new(),
             ytm_history_sync: false,
+            key_bindings: BTreeMap::new(),
+            auto_check_updates: true,
         }
     }
 }
@@ -940,6 +947,128 @@ pub fn is_valid_video_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Customizable keyboard shortcut action definition matching `LunarMusic`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyActionDef {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub defaults: &'static [&'static str],
+}
+
+pub const KEY_ACTION_DEFS: &[KeyActionDef] = &[
+    KeyActionDef {
+        id: "toggle",
+        label: "再生／一時停止",
+        defaults: &["Space", "k"],
+    },
+    KeyActionDef {
+        id: "seekBack",
+        label: "5秒戻る",
+        defaults: &["j"],
+    },
+    KeyActionDef {
+        id: "seekForward",
+        label: "5秒進む",
+        defaults: &["l"],
+    },
+    KeyActionDef {
+        id: "mute",
+        label: "ミュート切替",
+        defaults: &["m"],
+    },
+    KeyActionDef {
+        id: "next",
+        label: "次の曲",
+        defaults: &["n"],
+    },
+    KeyActionDef {
+        id: "prev",
+        label: "前の曲",
+        defaults: &["p"],
+    },
+    KeyActionDef {
+        id: "queue",
+        label: "キューを開く",
+        defaults: &["q"],
+    },
+    KeyActionDef {
+        id: "expanded",
+        label: "拡大プレイヤー切替",
+        defaults: &["f"],
+    },
+    KeyActionDef {
+        id: "theater",
+        label: "シアターモード切替",
+        defaults: &["t"],
+    },
+    KeyActionDef {
+        id: "abLoop",
+        label: "A-Bリピート切替",
+        defaults: &[],
+    },
+    KeyActionDef {
+        id: "share",
+        label: "リンクをコピー",
+        defaults: &[],
+    },
+    KeyActionDef {
+        id: "search",
+        label: "検索にフォーカス",
+        defaults: &["/"],
+    },
+    KeyActionDef {
+        id: "shortcuts",
+        label: "ショートカット一覧",
+        defaults: &["?"],
+    },
+];
+
+/// Returns the effective key bindings for `id` (custom if present, else defaults).
+/// Note: an explicit empty vec in `custom` means cleared (unbound).
+pub fn effective_key_bindings(custom: &BTreeMap<String, Vec<String>>, id: &str) -> Vec<String> {
+    if let Some(v) = custom.get(id) {
+        return v.clone();
+    }
+    KEY_ACTION_DEFS
+        .iter()
+        .find(|a| a.id == id)
+        .map(|a| a.defaults.iter().map(|s| (*s).to_string()).collect())
+        .unwrap_or_default()
+}
+
+/// Formats a key descriptor for display in `<kbd>` pills.
+pub fn display_key_label(desc: &str) -> String {
+    if desc.chars().count() == 1 {
+        desc.to_uppercase()
+    } else {
+        desc.to_string()
+    }
+}
+
+/// Assigns `descriptor` to `action_id`, removing any conflicting binding from other actions.
+pub fn assign_key_binding(
+    custom: &mut BTreeMap<String, Vec<String>>,
+    action_id: &str,
+    descriptor: &str,
+) {
+    for def in KEY_ACTION_DEFS {
+        if def.id == action_id {
+            continue;
+        }
+        let current = effective_key_bindings(custom, def.id);
+        if current.iter().any(|k| k == descriptor) {
+            let filtered: Vec<String> = current.into_iter().filter(|k| k != descriptor).collect();
+            custom.insert(def.id.to_string(), filtered);
+        }
+    }
+    custom.insert(action_id.to_string(), vec![descriptor.to_string()]);
+}
+
+/// Resets a single action's keybinding back to its default.
+pub fn reset_key_binding(custom: &mut BTreeMap<String, Vec<String>>, action_id: &str) {
+    custom.remove(action_id);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1069,5 +1198,30 @@ mod tests {
         assert!(!is_valid_video_id("short"));
         assert!(!is_valid_video_id("toolong12345"));
         assert!(!is_valid_video_id("bad!char123"));
+    }
+
+    #[test]
+    fn keybindings_defaults_assign_conflict_and_roundtrip() {
+        let mut custom = BTreeMap::new();
+        assert_eq!(
+            effective_key_bindings(&custom, "toggle"),
+            vec!["Space".to_string(), "k".to_string()]
+        );
+        assert_eq!(display_key_label("k"), "K");
+        assert_eq!(display_key_label("Space"), "Space");
+
+        // Rebind "abLoop" to "k": should remove "k" from "toggle"
+        assign_key_binding(&mut custom, "abLoop", "k");
+        assert_eq!(
+            effective_key_bindings(&custom, "abLoop"),
+            vec!["k".to_string()]
+        );
+        assert_eq!(
+            effective_key_bindings(&custom, "toggle"),
+            vec!["Space".to_string()]
+        );
+
+        reset_key_binding(&mut custom, "abLoop");
+        assert!(effective_key_bindings(&custom, "abLoop").is_empty());
     }
 }

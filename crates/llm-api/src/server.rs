@@ -40,6 +40,7 @@ pub struct ApiSnapshot {
     pub fullscreen: bool,
     pub queue_items: Vec<Track>,
     pub queue_index: Option<usize>,
+    pub underrun_count: u64,
 }
 
 /// Commands emitted by HTTP API handlers to the main app loop.
@@ -336,7 +337,8 @@ async fn handle_state(State(state): State<ApiState>) -> impl IntoResponse {
         "muted": snap.muted,
         "shuffleActive": snap.shuffle,
         "repeatLabel": repeat_mode_str(snap.repeat),
-        "liked": snap.liked
+        "liked": snap.liked,
+        "underrunCount": snap.underrun_count
     }))
 }
 
@@ -1001,6 +1003,7 @@ mod tests {
                 dummy_track("a_B-1234567", "Next Song"),
             ],
             queue_index: Some(0),
+            underrun_count: 0,
         };
         let (port, mut cmd_rx, shutdown) = spawn_test_server("tok123", snap).await;
         let client = reqwest::Client::new();
