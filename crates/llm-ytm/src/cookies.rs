@@ -10,7 +10,23 @@ use sha1::{Digest, Sha1};
 use tokio::runtime::Handle;
 
 const YTM_ORIGIN: &str = "https://music.youtube.com";
-const WEB_REMIX_CLIENT_VERSION: &str = "1.20250101.01.00";
+const WEB_REMIX_CLIENT_VERSION: &str = "1.20260101.01.00";
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const TRACKED_AUTH_KEYS: &[&str] = &[
+    "SAPISID",
+    "__Secure-1PAPISID",
+    "__Secure-3PAPISID",
+    "SID",
+    "HSID",
+    "SSID",
+    "APISID",
+    "__Secure-1PSID",
+    "__Secure-3PSID",
+    "__Secure-1PSIDTS",
+    "__Secure-3PSIDTS",
+    "LOGIN_INFO",
+];
 
 /// Managed cookie file path (`~/.config/lunar-light-music/cookies.txt`).
 pub fn default_cookie_path() -> PathBuf {
@@ -20,9 +36,10 @@ pub fn default_cookie_path() -> PathBuf {
         .join("cookies.txt")
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetscapeCookie {
     pub domain: String,
+    pub http_only: bool,
     pub path: String,
     pub secure: bool,
     pub expires: u64,
@@ -30,19 +47,62 @@ pub struct NetscapeCookie {
     pub value: String,
 }
 
+/// Masked cookie diagnostics (never contains actual cookie values).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CookieDiagnostic {
+    pub total_youtube_cookies: usize,
+    pub http_only_count: usize,
+    pub present_keys: Vec<String>,
+    pub missing_keys: Vec<String>,
+    pub has_sapisid: bool,
+    pub has_secure_psid: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountInfo {
+    pub signed_in: bool,
+    pub account_name: Option<String>,
+    pub channel_handle: Option<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CookieJar {
     pub cookies: Vec<NetscapeCookie>,
+}
+
+fn domain_priority(domain: &str) -> u8 {
+    let d = domain.trim().to_ascii_lowercase();
+    if d == "music.youtube.com" {
+        3
+    } else if d == "www.youtube.com" {
+        2
+    } else if d == "youtube.com" || d == ".youtube.com" {
+        1
+    } else {
+        0
+    }
 }
 
 impl CookieJar {
     pub fn parse_netscape(content: &str) -> Self {
         let mut cookies = Vec::new();
         for raw_line in content.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with('#') {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() {
                 continue;
             }
+            let (http_only, line) = if trimmed.len() >= 10
+                && trimmed[..10].eq_ignore_ascii_case("#HttpOnly_")
+            {
+                (true, &trimmed[10..])
+            } else if trimmed.starts_with('#') {
+                continue;
+            } else {
+                (false, trimmed)
+            };
+
             let cols: Vec<&str> = line.split('\t').collect();
             if cols.len() < 7 {
                 continue;
@@ -56,6 +116,7 @@ impl CookieJar {
             if !domain.is_empty() && !name.is_empty() {
                 cookies.push(NetscapeCookie {
                     domain,
+                    http_only,
                     path,
                     secure,
                     expires,
@@ -65,6 +126,60 @@ impl CookieJar {
             }
         }
         Self { cookies }
+    }
+
+    /// Parses a raw `Cookie:` header string (`name=val; name2=val2`) into `.youtube.com` cookies.
+    pub fn parse_header(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        let body = trimmed
+            .strip_prefix("Cookie:")
+            .or_else(|| trimmed.strip_prefix("cookie:"))
+            .unwrap_or(trimmed);
+        let mut cookies = Vec::new();
+        for part in body.split(';') {
+            let p = part.trim();
+            if p.is_empty() {
+                continue;
+            }
+            let Some((name, val)) = p.split_once('=') else {
+                continue;
+            };
+            let name = name.trim();
+            let value = val.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let secure = name.starts_with("__Secure-") || name.starts_with("__Host-");
+            cookies.push(NetscapeCookie {
+                domain: ".youtube.com".to_string(),
+                http_only: false,
+                path: "/".to_string(),
+                secure,
+                expires: 0,
+                name: name.to_string(),
+                value: value.to_string(),
+            });
+        }
+        Self { cookies }
+    }
+
+    /// Serializes cookies back to Netscape `cookies.txt` format (preserving `#HttpOnly_`).
+    pub fn to_netscape(&self) -> String {
+        let mut out = String::from("# Netscape HTTP Cookie File\n");
+        for c in &self.cookies {
+            let prefix = if c.http_only { "#HttpOnly_" } else { "" };
+            let include_subdomains = if c.domain.starts_with('.') {
+                "TRUE"
+            } else {
+                "FALSE"
+            };
+            let secure = if c.secure { "TRUE" } else { "FALSE" };
+            out.push_str(&format!(
+                "{}{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                prefix, c.domain, include_subdomains, c.path, secure, c.expires, c.name, c.value
+            ));
+        }
+        out
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
@@ -78,17 +193,38 @@ impl CookieJar {
             .iter()
             .filter(|c| {
                 let d = c.domain.trim_start_matches('.').to_ascii_lowercase();
-                d == "youtube.com" || d.ends_with(".youtube.com") || d == "google.com"
+                d == "youtube.com" || d.ends_with(".youtube.com")
             })
             .collect()
     }
 
+    fn youtube_cookie_map(&self) -> HashMap<&str, (&NetscapeCookie, u8)> {
+        let mut map: HashMap<&str, (&NetscapeCookie, u8)> = HashMap::new();
+        for c in self.youtube_cookies() {
+            if c.value.is_empty() {
+                continue;
+            }
+            let prio = domain_priority(&c.domain);
+            match map.get(c.name.as_str()) {
+                Some((_, existing_prio)) if *existing_prio > prio => {}
+                _ => {
+                    map.insert(c.name.as_str(), (c, prio));
+                }
+            }
+        }
+        map
+    }
+
+    pub fn get_cookie_value(&self, name: &str) -> Option<&str> {
+        self.youtube_cookie_map()
+            .get(name)
+            .map(|(c, _)| c.value.as_str())
+    }
+
     pub fn sapisid(&self) -> Option<&str> {
         for name in ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"] {
-            if let Some(c) = self.youtube_cookies().into_iter().find(|c| c.name == name) {
-                if !c.value.is_empty() {
-                    return Some(&c.value);
-                }
+            if let Some(val) = self.get_cookie_value(name) {
+                return Some(val);
             }
         }
         None
@@ -98,12 +234,44 @@ impl CookieJar {
         self.sapisid().is_some()
     }
 
-    pub fn cookie_header(&self) -> String {
-        let mut map: HashMap<&str, &str> = HashMap::new();
-        for c in self.youtube_cookies() {
-            map.insert(&c.name, &c.value);
+    pub fn diagnostic(&self) -> CookieDiagnostic {
+        let yt = self.youtube_cookies();
+        let http_only_count = yt.iter().filter(|c| c.http_only).count();
+        let map = self.youtube_cookie_map();
+        let mut present_keys = Vec::new();
+        let mut missing_keys = Vec::new();
+        for &key in TRACKED_AUTH_KEYS {
+            if map.contains_key(key) {
+                present_keys.push(key.to_string());
+            } else {
+                missing_keys.push(key.to_string());
+            }
         }
-        map.into_iter()
+        let has_sapisid = map.contains_key("SAPISID")
+            || map.contains_key("__Secure-1PAPISID")
+            || map.contains_key("__Secure-3PAPISID");
+        let has_secure_psid =
+            map.contains_key("__Secure-1PSID") || map.contains_key("__Secure-3PSID");
+
+        CookieDiagnostic {
+            total_youtube_cookies: yt.len(),
+            http_only_count,
+            present_keys,
+            missing_keys,
+            has_sapisid,
+            has_secure_psid,
+        }
+    }
+
+    pub fn cookie_header(&self) -> String {
+        let map = self.youtube_cookie_map();
+        let mut pairs: Vec<(&str, &str)> = map
+            .into_iter()
+            .map(|(k, (c, _))| (k, c.value.as_str()))
+            .collect();
+        pairs.sort_by(|a, b| a.0.cmp(b.0));
+        pairs
+            .into_iter()
             .map(|(k, v)| format!("{}={}", k, v))
             .collect::<Vec<_>>()
             .join("; ")
@@ -112,11 +280,20 @@ impl CookieJar {
 
 /// Computes `SAPISIDHASH <timestamp>_<sha1(ts + " " + sapisid + " " + origin)>`.
 pub fn compute_sapisidhash(sapisid: &str, origin: &str, timestamp_secs: u64) -> String {
+    compute_prefixed_sapisidhash("SAPISIDHASH", sapisid, origin, timestamp_secs)
+}
+
+fn compute_prefixed_sapisidhash(
+    scheme: &str,
+    sapisid: &str,
+    origin: &str,
+    timestamp_secs: u64,
+) -> String {
     let mut hasher = Sha1::new();
     let input = format!("{} {} {}", timestamp_secs, sapisid, origin);
     hasher.update(input.as_bytes());
     let hex = format!("{:x}", hasher.finalize());
-    format!("SAPISIDHASH {}_{}", timestamp_secs, hex)
+    format!("{} {}_{}", scheme, timestamp_secs, hex)
 }
 
 fn set_private_permissions(path: &Path) {
@@ -127,7 +304,8 @@ fn set_private_permissions(path: &Path) {
     }
 }
 
-/// Imports browser cookies via `yt-dlp --cookies-from-browser <browser> --cookies <dest>`.
+/// Imports browser cookies via Python `yt_dlp.cookies.extract_cookies_from_browser`
+/// (writes Netscape `cookies.txt` with `#HttpOnly_` preserved, never logging cookie values).
 pub fn import_cookies_from_browser(browser: &str, dest: &Path) -> Result<CookieJar, String> {
     let browser = browser.trim().to_ascii_lowercase();
     if browser.is_empty() {
@@ -137,31 +315,52 @@ pub fn import_cookies_from_browser(browser: &str, dest: &Path) -> Result<CookieJ
         fs::create_dir_all(parent)
             .map_err(|e| format!("設定ディレクトリ作成エラー: {}", e))?;
     }
-    let output = Command::new("yt-dlp")
-        .args([
-            "--cookies-from-browser",
-            &browser,
-            "--cookies",
-            &dest.to_string_lossy(),
-            "--skip-download",
-            "https://music.youtube.com/",
-        ])
+    let py_script = r##"
+import sys
+from yt_dlp.cookies import extract_cookies_from_browser
+
+browser = sys.argv[1]
+dest = sys.argv[2]
+jar = extract_cookies_from_browser(browser)
+count = 0
+with open(dest, "w", encoding="utf-8") as f:
+    f.write("# Netscape HTTP Cookie File\n")
+    for c in jar:
+        dom = (c.domain or "").lstrip(".").lower()
+        if dom != "youtube.com" and not dom.endswith(".youtube.com"):
+            continue
+        is_http_only = bool(c._rest.get("HttpOnly") or c._rest.get("httponly") or c.has_nonstandard_attr("HttpOnly"))
+        prefix = "#HttpOnly_" if is_http_only else ""
+        sub = "TRUE" if (c.domain or "").startswith(".") else "FALSE"
+        sec = "TRUE" if c.secure else "FALSE"
+        exp = int(c.expires or 0)
+        val = c.value or ""
+        f.write(f"{prefix}{c.domain}\t{sub}\t{c.path or '/'}\t{sec}\t{exp}\t{c.name}\t{val}\n")
+        count += 1
+if count == 0:
+    sys.stderr.write("No youtube.com cookies found in browser profile\n")
+    sys.exit(2)
+"##;
+
+    let output = Command::new("python3")
+        .args(["-c", py_script, &browser, &dest.to_string_lossy()])
         .output()
-        .map_err(|e| format!("yt-dlp 実行エラー: {}", e))?;
+        .map_err(|e| format!("python3 / yt_dlp 実行エラー: {}", e))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "Cookie 取得失敗 ({}): {}",
-            browser,
-            stderr.lines().last().unwrap_or("unknown error")
-        ));
+        let msg = stderr
+            .lines()
+            .last()
+            .unwrap_or("unknown error")
+            .trim();
+        return Err(format!("Cookie 取得失敗 ({}): {}", browser, msg));
     }
     set_private_permissions(dest);
     let jar = CookieJar::load_from_file(dest)?;
     if !jar.is_authenticated() {
         return Err(format!(
-            "{} に YouTube Music のログイン Cookie が見つかりません",
+            "{} に YouTube Music のログイン Cookie (SAPISID) が見つかりません",
             browser
         ));
     }
@@ -204,15 +403,24 @@ impl AuthenticatedYtmClient {
     }
 
     fn auth_headers(&self) -> Result<(String, String), String> {
-        let sapisid = self
-            .jar
-            .sapisid()
-            .ok_or_else(|| "YouTube Music Cookie が未設定です".to_string())?;
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let auth = compute_sapisidhash(sapisid, YTM_ORIGIN, ts);
+        let mut schemes = Vec::new();
+        if let Some(s) = self.jar.get_cookie_value("SAPISID") {
+            schemes.push(compute_prefixed_sapisidhash("SAPISIDHASH", s, YTM_ORIGIN, ts));
+        }
+        if let Some(s1p) = self.jar.get_cookie_value("__Secure-1PAPISID") {
+            schemes.push(compute_prefixed_sapisidhash("SAPISID1PHASH", s1p, YTM_ORIGIN, ts));
+        }
+        if let Some(s3p) = self.jar.get_cookie_value("__Secure-3PAPISID") {
+            schemes.push(compute_prefixed_sapisidhash("SAPISID3PHASH", s3p, YTM_ORIGIN, ts));
+        }
+        if schemes.is_empty() {
+            return Err("YouTube Music Cookie (SAPISID) が未設定です".to_string());
+        }
+        let auth = schemes.join(" ");
         let cookie = self.jar.cookie_header();
         Ok((auth, cookie))
     }
@@ -226,10 +434,13 @@ impl AuthenticatedYtmClient {
         let resp = self
             .http
             .post(&url)
+            .header("User-Agent", BROWSER_USER_AGENT)
             .header("Authorization", auth)
             .header("Cookie", cookie)
             .header("Origin", YTM_ORIGIN)
+            .header("X-Origin", YTM_ORIGIN)
             .header("Referer", "https://music.youtube.com/")
+            .header("X-Goog-AuthUser", "0")
             .header("X-YouTube-Client-Name", "67")
             .header("X-YouTube-Client-Version", WEB_REMIX_CLIENT_VERSION)
             .header("Content-Type", "application/json")
@@ -249,6 +460,24 @@ impl AuthenticatedYtmClient {
             .map_err(|e| format!("InnerTube {} JSON エラー: {}", endpoint, e))
     }
 
+    /// Calls InnerTube `account/account_menu` to verify active signed-in status.
+    pub async fn verify_account(&self) -> Result<AccountInfo, String> {
+        let json = self
+            .post_innertube(
+                "account/account_menu",
+                json!({ "context": Self::web_remix_context() }),
+            )
+            .await?;
+        let account_name = find_first_string_at_key(&json, "accountName");
+        let channel_handle = find_first_string_at_key(&json, "channelHandle");
+        let signed_in = account_name.is_some();
+        Ok(AccountInfo {
+            signed_in,
+            account_name,
+            channel_handle,
+        })
+    }
+
     fn web_remix_context() -> Value {
         json!({
             "client": {
@@ -261,6 +490,7 @@ impl AuthenticatedYtmClient {
     }
 
     pub async fn fetch_library(&self) -> Result<LibraryData, String> {
+        let account_req = self.verify_account();
         let liked_req = self.post_innertube(
             "browse",
             json!({ "context": Self::web_remix_context(), "browseId": "FEmusic_liked_videos" }),
@@ -274,8 +504,8 @@ impl AuthenticatedYtmClient {
             json!({ "context": Self::web_remix_context(), "browseId": "FEmusic_history" }),
         );
 
-        let (liked_res, playlists_res, history_res) =
-            tokio::join!(liked_req, playlists_req, history_req);
+        let (account_res, liked_res, playlists_res, history_res) =
+            tokio::join!(account_req, liked_req, playlists_req, history_req);
 
         let mut liked_songs = Vec::new();
         if let Ok(ref v) = liked_res {
@@ -294,11 +524,16 @@ impl AuthenticatedYtmClient {
             return Err(liked_res.unwrap_err());
         }
 
+        let account_name = match account_res {
+            Ok(info) if info.signed_in => info.account_name,
+            _ => None,
+        };
+
         Ok(LibraryData {
             liked_songs,
             playlists,
             history,
-            account_name: Some("Cookie 認証済み".to_string()),
+            account_name,
         })
     }
 
@@ -372,10 +607,13 @@ impl AuthenticatedYtmClient {
         let resp = self
             .http
             .post(url)
+            .header("User-Agent", BROWSER_USER_AGENT)
             .header("Authorization", auth)
             .header("Cookie", cookie)
             .header("Origin", YTM_ORIGIN)
+            .header("X-Origin", YTM_ORIGIN)
             .header("Referer", "https://music.youtube.com/")
+            .header("X-Goog-AuthUser", "0")
             .header("X-YouTube-Client-Name", "67")
             .header("X-YouTube-Client-Version", WEB_REMIX_CLIENT_VERSION)
             .send()
@@ -521,6 +759,34 @@ impl YtmHistorySyncer {
     }
 }
 
+fn find_first_string_at_key(val: &Value, key: &str) -> Option<String> {
+    match val {
+        Value::Object(map) => {
+            if let Some(target) = map.get(key) {
+                let s = extract_runs_text(Some(target));
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+            for v in map.values() {
+                if let Some(found) = find_first_string_at_key(v, key) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                if let Some(found) = find_first_string_at_key(v, key) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn generate_cpn() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -652,19 +918,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn netscape_cookie_parsing_and_sapisidhash() {
+    fn netscape_cookie_parsing_httponly_and_sapisidhash() {
         let raw = "\
 # Netscape HTTP Cookie File
-.youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tabcdef12345
+.youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tsecret_sapisid_val
+#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1900000000\t__Secure-1PSID\tsecret_1psid_val
+.google.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tgoogle_shadow_val
 .example.com\tTRUE\t/\tFALSE\t1900000000\tOTHER\tzzz
 ";
         let jar = CookieJar::parse_netscape(raw);
         assert!(jar.is_authenticated());
-        assert_eq!(jar.sapisid(), Some("abcdef12345"));
-        assert_eq!(jar.youtube_cookies().len(), 1);
-        assert_eq!(jar.cookie_header(), "SAPISID=abcdef12345");
+        assert_eq!(jar.sapisid(), Some("secret_sapisid_val"));
+        assert_eq!(jar.youtube_cookies().len(), 2);
+        assert_eq!(
+            jar.cookie_header(),
+            "SAPISID=secret_sapisid_val; __Secure-1PSID=secret_1psid_val"
+        );
 
-        let hash = compute_sapisidhash("abcdef12345", "https://music.youtube.com", 1700000000);
+        let diag = jar.diagnostic();
+        assert_eq!(diag.total_youtube_cookies, 2);
+        assert_eq!(diag.http_only_count, 1);
+        assert!(diag.has_sapisid);
+        assert!(diag.has_secure_psid);
+        assert!(diag.present_keys.contains(&"__Secure-1PSID".to_string()));
+        let diag_str = format!("{:?}", diag);
+        assert!(!diag_str.contains("secret_sapisid_val"));
+        assert!(!diag_str.contains("secret_1psid_val"));
+
+        // Round-trip Netscape serialization preserves #HttpOnly_
+        let serialized = jar.to_netscape();
+        assert!(serialized.contains("#HttpOnly_.youtube.com"));
+        let reparsed = CookieJar::parse_netscape(&serialized);
+        assert_eq!(reparsed.youtube_cookies().len(), 2);
+
+        // Header paste parsing
+        let pasted = CookieJar::parse_header("Cookie: SAPISID=abc; __Secure-1PAPISID=def");
+        assert!(pasted.is_authenticated());
+        assert_eq!(pasted.get_cookie_value("__Secure-1PAPISID"), Some("def"));
+
+        let hash = compute_sapisidhash("secret_sapisid_val", "https://music.youtube.com", 1700000000);
         assert!(hash.starts_with("SAPISIDHASH 1700000000_"));
         assert_eq!(hash.len(), "SAPISIDHASH 1700000000_".len() + 40);
     }
