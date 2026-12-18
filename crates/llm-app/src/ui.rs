@@ -17,15 +17,17 @@ use tokio::runtime::Handle;
 
 use crate::artwork::ArtworkManager;
 use crate::icons::{
-    icon_button, paint_ab_loop_icon, paint_close_icon, paint_collapse_icon, paint_expand_icon,
-    paint_lunar_brand_icon, paint_moon_phase_disc, paint_next_icon, paint_pause_icon,
-    paint_pitch_icon, paint_play_icon, paint_prev_icon, paint_queue_icon, paint_repeat_icon,
-    paint_search_icon, paint_settings_icon, paint_shuffle_icon, paint_sleep_icon,
-    paint_theater_icon, paint_volume_icon,
+    glass_pill_button, icon_button, paint_ab_loop_icon, paint_art_placeholder_icon,
+    paint_close_icon, paint_collapse_icon, paint_eq_bars, paint_expand_icon,
+    paint_lunar_brand_icon, paint_moon_phase_disc, paint_music_note_icon, paint_next_icon,
+    paint_pitch_icon, paint_play_icon, paint_play_next_icon, paint_plus_icon,
+    paint_prev_icon, paint_queue_icon, paint_repeat_icon, paint_search_icon,
+    paint_settings_icon, paint_shuffle_icon, paint_sleep_icon, paint_slim_slider,
+    paint_theater_icon, paint_volume_icon, play_circle_button,
 };
 use crate::theme::{
-    apply_egui_visuals, compute_lunar_phase, paint_ambient_backdrop, AmbientBackdropCache,
-    ThemePalette,
+    apply_egui_visuals, compute_lunar_phase, metrics, paint_ambient_backdrop,
+    AmbientBackdropCache, ThemePalette,
 };
 use crate::visualizer::{VisualizerState, VIZ_PRESETS};
 
@@ -102,6 +104,7 @@ pub struct LunarApp {
     seek_drag_secs: Option<f64>,
     fonts_configured: bool,
     last_visuals_sig: Option<(ThemeMode, bool, Color32)>,
+    brand_icon_tex: Option<TextureHandle>,
 }
 
 impl LunarApp {
@@ -159,7 +162,25 @@ impl LunarApp {
             seek_drag_secs: None,
             fonts_configured: false,
             last_visuals_sig: None,
+            brand_icon_tex: None,
         }
+    }
+
+    fn ensure_brand_icon(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
+        if self.brand_icon_tex.is_none() {
+            const ICON_BYTES: &[u8] = include_bytes!("../assets/icon.png");
+            if let Ok(img) = image::load_from_memory(ICON_BYTES) {
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color_img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                self.brand_icon_tex = Some(ctx.load_texture(
+                    "lunar_brand_icon",
+                    color_img,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+        self.brand_icon_tex.as_ref()
     }
 
     fn save_settings(&self) {
@@ -613,8 +634,9 @@ impl eframe::App for LunarApp {
 
 impl LunarApp {
     fn render_sidebar(&mut self, ctx: &egui::Context, p: &ThemePalette) {
+        let brand_tex = self.ensure_brand_icon(ctx).cloned();
         let resp = egui::SidePanel::left("sidebar")
-            .exact_width(228.0)
+            .exact_width(metrics::SIDEBAR_WIDTH)
             .resizable(false)
             .frame(
                 Frame::new()
@@ -622,12 +644,20 @@ impl LunarApp {
                     .inner_margin(Margin::symmetric(14, 18)),
             )
             .show(ctx, |ui| {
-                // Brand row: crescent + play icon + "Lunar"
+                // Brand row: official 26x26 rounded icon + "Lunar"
                 ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                    paint_lunar_brand_icon(ui.painter(), icon_rect);
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
+                    if let Some(ref tex) = brand_tex {
+                        ui.add(
+                            egui::Image::new((tex.id(), Vec2::splat(26.0)))
+                                .corner_radius(CornerRadius::same(7)),
+                        );
+                    } else {
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+                        paint_lunar_brand_icon(ui.painter(), icon_rect);
+                    }
+                    ui.add_space(9.0);
                     ui.label(
                         RichText::new("Lunar")
                             .size(17.0)
@@ -667,17 +697,21 @@ impl LunarApp {
 
                 // Bottom footer: Lunar phase + Unofficial client
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.label(
-                        RichText::new("Unofficial client")
-                            .size(11.0)
-                            .color(p.text_sub),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("Unofficial client")
+                                .size(11.0)
+                                .color(p.text_sub),
+                        );
+                    });
                     ui.add_space(6.0);
 
                     let (phase_name, illum) = compute_lunar_phase();
                     ui.horizontal(|ui| {
+                        ui.add_space(10.0);
                         let (disc_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                            ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
                         paint_moon_phase_disc(
                             ui.painter(),
                             disc_rect,
@@ -687,7 +721,7 @@ impl LunarApp {
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new(format!("{} · {}%", phase_name, illum))
-                                .size(11.5)
+                                .size(11.0)
                                 .color(p.text_sub),
                         );
                     });
@@ -696,7 +730,11 @@ impl LunarApp {
 
         // Right-edge 1px hairline border
         let r = resp.response.rect;
-        ctx.layer_painter(egui::LayerId::background()).line_segment(
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::new("sidebar_border"),
+        ))
+        .line_segment(
             [Pos2::new(r.right(), r.top()), Pos2::new(r.right(), r.bottom())],
             Stroke::new(1.0_f32, p.line_hair),
         );
@@ -704,25 +742,41 @@ impl LunarApp {
 
     fn render_top_bar(&mut self, ctx: &egui::Context, p: &ThemePalette) {
         let resp = egui::TopBottomPanel::top("top_bar")
-            .exact_height(48.0)
+            .exact_height(metrics::TOPBAR_HEIGHT)
             .frame(
                 Frame::new()
                     .fill(p.topbar_bg)
-                    .inner_margin(Margin::symmetric(16, 8)),
+                    .inner_margin(Margin::symmetric(14, 8)),
             )
             .show(ctx, |ui| {
                 let mut submit_search = false;
                 ui.horizontal_centered(|ui| {
                     let avail = ui.available_width();
-                    let input_w = (avail - 130.0).min(460.0).max(180.0);
+                    let input_w = (avail - 140.0)
+                        .min(metrics::SEARCH_PILL_MAX_W)
+                        .max(180.0);
+
+                    let search_id = ui.make_persistent_id("top_search_input");
+                    let has_focus = ctx.memory(|m| m.has_focus(search_id));
+                    let pill_fill = if has_focus {
+                        p.glass_input_focus_bg
+                    } else {
+                        p.glass_input_bg
+                    };
+                    let pill_stroke = if has_focus {
+                        Stroke::new(1.0_f32, p.accent_with_alpha(166))
+                    } else {
+                        Stroke::new(1.0_f32, p.line_hair)
+                    };
 
                     // Glass pill search input (.glass-input)
-                    Frame::new()
-                        .fill(p.glass_input_bg)
-                        .stroke(Stroke::new(1.0_f32, p.line_hair))
+                    let pill_resp = Frame::new()
+                        .fill(pill_fill)
+                        .stroke(pill_stroke)
                         .corner_radius(CornerRadius::same(16))
                         .inner_margin(Margin::symmetric(12, 4))
                         .show(ui, |ui| {
+                            ui.set_height(metrics::SEARCH_PILL_HEIGHT - 8.0);
                             ui.horizontal(|ui| {
                                 let (icon_rect, _) =
                                     ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
@@ -732,6 +786,7 @@ impl LunarApp {
                                 let resp = ui.add_sized(
                                     Vec2::new((input_w - 28.0).max(120.0), 22.0),
                                     TextEdit::singleline(&mut self.query)
+                                        .id(search_id)
                                         .frame(false)
                                         .hint_text("曲・アーティスト・アルバムを検索"),
                                 );
@@ -739,7 +794,14 @@ impl LunarApp {
                                     submit_search = true;
                                 }
                             });
-                        });
+                        })
+                        .response;
+
+                    let pr = pill_resp.rect;
+                    ui.painter().line_segment(
+                        [Pos2::new(pr.left() + 14.0, pr.top() + 1.0), Pos2::new(pr.right() - 14.0, pr.top() + 1.0)],
+                        Stroke::new(1.0_f32, p.inner_highlight),
+                    );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let q_count = self.queue.items.len();
@@ -748,25 +810,17 @@ impl LunarApp {
                         } else {
                             "キュー".to_string()
                         };
-                        let q_fill = if self.show_queue {
-                            p.accent_with_alpha(48)
-                        } else {
-                            p.card_bg
-                        };
-                        let q_stroke = if self.show_queue {
-                            Stroke::new(1.0_f32, p.accent)
-                        } else {
-                            Stroke::new(1.0_f32, p.line_hair)
-                        };
-                        let q_btn = egui::Button::new(
-                            RichText::new(q_label).size(12.5).color(p.text_primary),
+                        if glass_pill_button(
+                            ui,
+                            metrics::GLASS_BTN_HEIGHT,
+                            self.show_queue,
+                            "キューを表示",
+                            p,
+                            Some(&q_label),
+                            Some(&paint_queue_icon),
                         )
-                        .fill(q_fill)
-                        .stroke(q_stroke)
-                        .corner_radius(CornerRadius::same(16))
-                        .min_size(Vec2::new(76.0, 30.0));
-
-                        if ui.add(q_btn).clicked() {
+                        .clicked()
+                        {
                             self.show_queue = !self.show_queue;
                         }
                     });
@@ -779,15 +833,22 @@ impl LunarApp {
 
         // Bottom-edge 1px hairline border
         let r = resp.response.rect;
-        ctx.layer_painter(egui::LayerId::background()).line_segment(
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::new("topbar_border"),
+        ))
+        .line_segment(
             [Pos2::new(r.left(), r.bottom()), Pos2::new(r.right(), r.bottom())],
             Stroke::new(1.0_f32, p.line_hair),
         );
     }
 
     fn render_queue_panel(&mut self, ctx: &egui::Context, p: &ThemePalette) {
+        let panel_w = (ctx.screen_rect().width() * 0.88).min(metrics::SIDEPANEL_WIDTH);
+        let snap_playing = matches!(self.engine.snapshot().status, PlaybackStatus::Playing);
+        let time_secs = ctx.input(|i| i.time);
         let resp = egui::SidePanel::right("queue_panel")
-            .exact_width(340.0)
+            .exact_width(panel_w)
             .resizable(false)
             .frame(
                 Frame::new()
@@ -805,7 +866,7 @@ impl LunarApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(
                             ui,
-                            Vec2::splat(28.0),
+                            Vec2::splat(30.0),
                             false,
                             "閉じる",
                             p,
@@ -815,17 +876,16 @@ impl LunarApp {
                         {
                             self.show_queue = false;
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("クリア").size(11.5).color(p.text_sub),
-                                )
-                                .fill(p.card_bg)
-                                .stroke(Stroke::new(1.0_f32, p.line_hair))
-                                .corner_radius(CornerRadius::same(14))
-                                .min_size(Vec2::new(56.0, 26.0)),
-                            )
-                            .clicked()
+                        if glass_pill_button(
+                            ui,
+                            26.0,
+                            false,
+                            "再生待ちをクリア",
+                            p,
+                            Some("クリア"),
+                            None,
+                        )
+                        .clicked()
                         {
                             self.queue.clear_upcoming();
                             self.sync_prefetch();
@@ -836,7 +896,7 @@ impl LunarApp {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("ドラッグで並べ替え・クリックで再生")
-                        .size(11.0)
+                        .size(11.5)
                         .color(p.text_sub),
                 );
                 ui.add_space(10.0);
@@ -864,14 +924,14 @@ impl LunarApp {
                         let is_being_dragged = self.drag_queue_idx == Some(idx);
 
                         let fill = if is_current {
-                            p.accent_with_alpha(40)
+                            p.accent_with_alpha(44)
                         } else if is_being_dragged {
                             p.accent_with_alpha(26)
                         } else {
                             Color32::TRANSPARENT
                         };
                         let stroke = if is_current {
-                            Stroke::new(1.0_f32, p.accent_with_alpha(115))
+                            Stroke::new(1.0_f32, p.accent_with_alpha(102))
                         } else {
                             Stroke::NONE
                         };
@@ -892,20 +952,45 @@ impl LunarApp {
                         let row_resp = Frame::new()
                             .fill(fill)
                             .stroke(stroke)
-                            .corner_radius(CornerRadius::same(16))
-                            .inner_margin(Margin::symmetric(10, 8))
+                            .corner_radius(CornerRadius::same(metrics::QUEUE_ROW_RADIUS))
+                            .inner_margin(Margin::symmetric(12, 9))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    paint_thumb_box(ui, thumb.as_ref(), Vec2::splat(40.0), 10.0, p);
-                                    ui.add_space(8.0);
+                                    if is_current {
+                                        let (eq_rect, _) = ui
+                                            .allocate_exact_size(Vec2::new(22.0, 14.0), Sense::hover());
+                                        paint_eq_bars(
+                                            ui.painter(),
+                                            eq_rect,
+                                            p.accent,
+                                            snap_playing,
+                                            time_secs,
+                                        );
+                                    } else {
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(22.0, 14.0),
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!("{}", idx + 1))
+                                                        .size(11.0)
+                                                        .color(p.text_sub),
+                                                );
+                                            },
+                                        );
+                                    }
+                                    ui.add_space(6.0);
+
+                                    paint_thumb_box(ui, thumb.as_ref(), Vec2::splat(44.0), 12.0, p);
+                                    ui.add_space(10.0);
 
                                     ui.vertical(|ui| {
-                                        ui.set_max_width(196.0);
+                                        ui.set_max_width((panel_w - 170.0).max(120.0));
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(&track.title)
-                                                    .size(13.5)
+                                                    .size(14.0)
                                                     .strong()
                                                     .color(title_color),
                                             )
@@ -914,7 +999,7 @@ impl LunarApp {
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(track.artists_display())
-                                                    .size(11.5)
+                                                    .size(12.0)
                                                     .color(p.text_sub),
                                             )
                                             .truncate(),
@@ -924,7 +1009,7 @@ impl LunarApp {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if icon_button(
                                             ui,
-                                            Vec2::splat(24.0),
+                                            Vec2::splat(26.0),
                                             false,
                                             "削除",
                                             p,
@@ -943,13 +1028,8 @@ impl LunarApp {
                         if row_resp.hovered() && !is_current {
                             ui.painter().rect_filled(
                                 row_resp.rect,
-                                CornerRadius::same(16),
-                                Color32::from_rgba_unmultiplied(
-                                    p.card_hover_bg.r(),
-                                    p.card_hover_bg.g(),
-                                    p.card_hover_bg.b(),
-                                    18,
-                                ),
+                                CornerRadius::same(metrics::QUEUE_ROW_RADIUS),
+                                p.card_bg,
                             );
                         }
 
@@ -1009,7 +1089,11 @@ impl LunarApp {
 
         // Left-edge 1px hairline border
         let r = resp.response.rect;
-        ctx.layer_painter(egui::LayerId::background()).line_segment(
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::new("sidepanel_border"),
+        ))
+        .line_segment(
             [Pos2::new(r.left(), r.top()), Pos2::new(r.left(), r.bottom())],
             Stroke::new(1.0_f32, p.line_hair),
         );
@@ -1025,11 +1109,14 @@ impl LunarApp {
         let mut action_play_next: Option<Track> = None;
         let mut action_enqueue: Option<Track> = None;
 
+        let time_secs = ctx.input(|i| i.time);
+        let snap_playing = matches!(snap.status, PlaybackStatus::Playing);
+
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
                     .fill(Color32::TRANSPARENT)
-                    .inner_margin(Margin::symmetric(28, 18)),
+                    .inner_margin(Margin::symmetric(36, 26)),
             )
             .show(ctx, |ui| match self.active_view {
                 ActiveView::Settings => {
@@ -1087,12 +1174,7 @@ impl LunarApp {
                         }
                         Ok(tracks) => {
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("検索結果")
-                                        .size(22.0)
-                                        .strong()
-                                        .color(p.text_primary),
-                                );
+                                paint_section_title(ui, "検索結果", 20.0, p);
                                 ui.add_space(10.0);
                                 ui.label(
                                     RichText::new(format!("{} 件", tracks.len()))
@@ -1108,7 +1190,7 @@ impl LunarApp {
                                 for (idx, track) in tracks.iter().enumerate() {
                                     let is_active = playing_id == Some(track.id.as_str());
                                     let row_fill = if is_active {
-                                        p.accent_with_alpha(40)
+                                        p.accent_with_alpha(41)
                                     } else {
                                         Color32::TRANSPARENT
                                     };
@@ -1126,34 +1208,62 @@ impl LunarApp {
                                     let resp = Frame::new()
                                         .fill(row_fill)
                                         .stroke(row_stroke)
-                                        .corner_radius(CornerRadius::same(12))
+                                        .corner_radius(CornerRadius::same(metrics::SEARCH_ROW_RADIUS))
                                         .inner_margin(Margin::symmetric(12, 8))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(format!("{:>2}", idx + 1))
-                                                        .size(12.5)
-                                                        .color(if is_active {
-                                                            p.accent
-                                                        } else {
-                                                            p.text_sub
-                                                        }),
-                                                );
+                                                if is_active {
+                                                    let (eq_rect, _) = ui.allocate_exact_size(
+                                                        Vec2::new(26.0, 14.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    paint_eq_bars(
+                                                        ui.painter(),
+                                                        eq_rect,
+                                                        p.accent,
+                                                        snap_playing,
+                                                        time_secs,
+                                                    );
+                                                } else {
+                                                    ui.allocate_ui_with_layout(
+                                                        Vec2::new(26.0, 14.0),
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            ui.label(
+                                                                RichText::new(format!("{:>2}", idx + 1))
+                                                                    .size(12.5)
+                                                                    .color(p.text_sub),
+                                                            );
+                                                        },
+                                                    );
+                                                }
                                                 ui.add_space(10.0);
 
-                                                paint_thumb_box(
+                                                let thumb_rect = paint_thumb_box(
                                                     ui,
                                                     thumb.as_ref(),
                                                     Vec2::splat(48.0),
                                                     10.0,
                                                     p,
                                                 );
+                                                if ui.rect_contains_pointer(thumb_rect) {
+                                                    ui.painter().rect_filled(
+                                                        thumb_rect,
+                                                        CornerRadius::same(10),
+                                                        Color32::from_rgba_unmultiplied(8, 8, 12, 132),
+                                                    );
+                                                    paint_play_icon(
+                                                        ui.painter(),
+                                                        thumb_rect.shrink(15.0),
+                                                        Color32::WHITE,
+                                                    );
+                                                }
                                                 ui.add_space(12.0);
 
                                                 ui.vertical(|ui| {
                                                     ui.set_max_width(
-                                                        (ui.available_width() - 210.0).max(140.0),
+                                                        (ui.available_width() - 180.0).max(140.0),
                                                     );
                                                     ui.add(
                                                         egui::Label::new(
@@ -1189,44 +1299,28 @@ impl LunarApp {
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),
                                                     |ui| {
-                                                        if ui
-                                                            .add(
-                                                                egui::Button::new(
-                                                                    RichText::new("+")
-                                                                        .size(12.5)
-                                                                        .color(p.text_primary),
-                                                                )
-                                                                .fill(p.card_bg)
-                                                                .stroke(Stroke::new(
-                                                                    1.0_f32,
-                                                                    p.line_hair,
-                                                                ))
-                                                                .corner_radius(CornerRadius::same(12))
-                                                                .min_size(Vec2::new(28.0, 26.0)),
-                                                            )
-                                                            .on_hover_text("キュー末尾に追加")
-                                                            .clicked()
+                                                        if icon_button(
+                                                            ui,
+                                                            Vec2::splat(32.0),
+                                                            false,
+                                                            "キュー末尾に追加",
+                                                            p,
+                                                            paint_plus_icon,
+                                                        )
+                                                        .clicked()
                                                         {
                                                             action_enqueue = Some(track.clone());
                                                         }
 
-                                                        if ui
-                                                            .add(
-                                                                egui::Button::new(
-                                                                    RichText::new("次へ")
-                                                                        .size(11.5)
-                                                                        .color(p.text_primary),
-                                                                )
-                                                                .fill(p.card_bg)
-                                                                .stroke(Stroke::new(
-                                                                    1.0_f32,
-                                                                    p.line_hair,
-                                                                ))
-                                                                .corner_radius(CornerRadius::same(12))
-                                                                .min_size(Vec2::new(44.0, 26.0)),
-                                                            )
-                                                            .on_hover_text("次に再生")
-                                                            .clicked()
+                                                        if icon_button(
+                                                            ui,
+                                                            Vec2::splat(32.0),
+                                                            false,
+                                                            "次に再生",
+                                                            p,
+                                                            paint_play_next_icon,
+                                                        )
+                                                        .clicked()
                                                         {
                                                             action_play_next = Some(track.clone());
                                                         }
@@ -1249,22 +1343,20 @@ impl LunarApp {
                                         .interact(Sense::click());
 
                                     if resp.hovered() && !is_active {
-                                        ui.painter().rect_filled(
+                                        let cr = CornerRadius::same(metrics::SEARCH_ROW_RADIUS);
+                                        ui.painter().rect_filled(resp.rect, cr, p.card_bg);
+                                        ui.painter().rect_stroke(
                                             resp.rect,
-                                            CornerRadius::same(12),
-                                            Color32::from_rgba_unmultiplied(
-                                                p.card_hover_bg.r(),
-                                                p.card_hover_bg.g(),
-                                                p.card_hover_bg.b(),
-                                                18,
-                                            ),
+                                            cr,
+                                            Stroke::new(1.0_f32, p.line_hair),
+                                            StrokeKind::Inside,
                                         );
                                     }
 
                                     if resp.clicked() {
                                         action_play = Some(track.clone());
                                     }
-                                    ui.add_space(4.0);
+                                    ui.add_space(5.0);
                                 }
                             });
                         }
@@ -1297,16 +1389,11 @@ impl LunarApp {
             Frame::new()
                 .fill(p.card_bg)
                 .stroke(Stroke::new(1.0_f32, p.line_hair))
-                .corner_radius(CornerRadius::same(14))
+                .corner_radius(CornerRadius::same(metrics::SETTINGS_CARD_RADIUS))
                 .inner_margin(Margin::symmetric(18, 16))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width().min(600.0));
-                    ui.label(
-                        RichText::new("外観 / テーマ")
-                            .size(14.5)
-                            .strong()
-                            .color(p.text_primary),
-                    );
+                    paint_section_title(ui, "外観 / テーマ", 15.0, p);
                     ui.add_space(10.0);
 
                     ui.horizontal(|ui| {
@@ -1342,16 +1429,11 @@ impl LunarApp {
             Frame::new()
                 .fill(p.card_bg)
                 .stroke(Stroke::new(1.0_f32, p.line_hair))
-                .corner_radius(CornerRadius::same(14))
+                .corner_radius(CornerRadius::same(metrics::SETTINGS_CARD_RADIUS))
                 .inner_margin(Margin::symmetric(18, 16))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width().min(600.0));
-                    ui.label(
-                        RichText::new("オーディオ（EQ・DSP）")
-                            .size(14.5)
-                            .strong()
-                            .color(p.text_primary),
-                    );
+                    paint_section_title(ui, "オーディオ（EQ・DSP）", 15.0, p);
                     ui.add_space(10.0);
 
                     let mut dsp_changed = false;
@@ -1473,17 +1555,12 @@ impl LunarApp {
             Frame::new()
                 .fill(p.card_bg)
                 .stroke(Stroke::new(1.0_f32, p.line_hair))
-                .corner_radius(CornerRadius::same(14))
+                .corner_radius(CornerRadius::same(metrics::SETTINGS_CARD_RADIUS))
                 .inner_margin(Margin::symmetric(18, 16))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width().min(600.0));
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("ビジュアライザー")
-                                .size(14.5)
-                                .strong()
-                                .color(p.text_primary),
-                        );
+                        paint_section_title(ui, "ビジュアライザー", 15.0, p);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let label = if self.settings.visualizer_enabled { "有効" } else { "無効" };
                             if settings_chip(ui, label, self.settings.visualizer_enabled, p).clicked() {
@@ -1586,18 +1663,13 @@ impl LunarApp {
                 Frame::new()
                     .fill(p.card_bg)
                     .stroke(Stroke::new(1.0_f32, p.line_hair))
-                    .corner_radius(CornerRadius::same(14))
+                    .corner_radius(CornerRadius::same(metrics::SETTINGS_CARD_RADIUS))
                     .inner_margin(Margin::symmetric(18, 16))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width().min(600.0));
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new("オーディオディスクキャッシュ")
-                                        .size(14.5)
-                                        .strong()
-                                        .color(p.text_primary),
-                                );
+                                paint_section_title(ui, "オーディオディスクキャッシュ", 15.0, p);
                                 ui.add_space(4.0);
                                 ui.label(
                                     RichText::new(format!(
@@ -1626,7 +1698,7 @@ impl LunarApp {
         snap: &PlaybackSnapshot,
     ) {
         let resp = egui::TopBottomPanel::bottom("player_bar")
-            .exact_height(72.0)
+            .exact_height(metrics::PLAYERBAR_HEIGHT)
             .frame(
                 Frame::new()
                     .fill(p.playerbar_bg)
@@ -1634,7 +1706,6 @@ impl LunarApp {
             )
             .show(ctx, |ui| {
                 // 3-column balanced layout matching #miniPlayer
-                let bar_rect = ui.max_rect();
                 let dur = snap.duration_secs.max(1.0);
                 let display_pos = self
                     .seek_drag_secs
@@ -1643,7 +1714,8 @@ impl LunarApp {
 
                 ui.horizontal_centered(|ui| {
                     let total_w = ui.available_width();
-                    let side_w = ((total_w - 280.0) * 0.5).max(160.0);
+                    let center_w = 240.0;
+                    let side_w = ((total_w - center_w) * 0.5).max(160.0);
 
                     // Left column: artwork + title/artist + time (click to expand)
                     let left_resp = ui
@@ -1653,7 +1725,7 @@ impl LunarApp {
                             |ui| {
                                 let art_tex = self.artwork.current_art_tex().cloned();
                                 paint_thumb_box(ui, art_tex.as_ref(), Vec2::splat(46.0), 10.0, p);
-                                ui.add_space(10.0);
+                                ui.add_space(12.0);
 
                                 ui.vertical(|ui| {
                                     ui.set_max_width((side_w - 64.0).max(80.0));
@@ -1698,7 +1770,7 @@ impl LunarApp {
                                         );
                                         ui.label(
                                             RichText::new("曲を選んで再生")
-                                                .size(11.5)
+                                                .size(12.0)
                                                 .color(p.text_sub),
                                         );
                                     }
@@ -1711,15 +1783,16 @@ impl LunarApp {
                         self.view_mode = PlayerViewMode::Expanded;
                     }
 
-                    // Center column: Shuffle, Prev, 44x44 Play/Pause, Next, Repeat
+                    // Center column: Shuffle, Prev, 46x46 Play/Pause, Next, Repeat
                     ui.allocate_ui_with_layout(
-                        Vec2::new(260.0, 50.0),
+                        Vec2::new(center_w, 50.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.add_space(16.0);
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.add_space(4.0);
                             if icon_button(
                                 ui,
-                                Vec2::splat(34.0),
+                                Vec2::splat(38.0),
                                 self.queue.shuffle,
                                 "シャッフル",
                                 p,
@@ -1731,59 +1804,44 @@ impl LunarApp {
                             }
 
                             let has_queue = !self.queue.items.is_empty();
-                            let prev_resp = icon_button(
+                            if icon_button(
                                 ui,
-                                Vec2::splat(36.0),
+                                Vec2::splat(38.0),
                                 false,
                                 "前へ",
                                 p,
                                 paint_prev_icon,
-                            );
-                            if prev_resp.clicked() && has_queue {
+                            )
+                            .clicked()
+                                && has_queue
+                            {
                                 self.play_prev_track();
                             }
 
-                            // 44x44 circular Play/Pause button (.mini-play)
-                            let (play_rect, play_resp) =
-                                ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
-                            let play_bg = if snap.current_track.is_some() {
-                                if play_resp.hovered() {
-                                    p.accent
-                                } else {
-                                    p.play_btn_bg
-                                }
-                            } else {
-                                p.card_bg
-                            };
-                            let play_fg = if snap.current_track.is_some() {
-                                if play_resp.hovered() {
-                                    p.button_text_on_accent
-                                } else {
-                                    p.play_btn_fg
-                                }
-                            } else {
-                                p.text_sub
-                            };
-                            ui.painter().circle_filled(play_rect.center(), 22.0, play_bg);
-                            let icon_r = play_rect.shrink(11.0);
-                            if matches!(snap.status, PlaybackStatus::Playing) {
-                                paint_pause_icon(ui.painter(), icon_r, play_fg);
-                            } else {
-                                paint_play_icon(ui.painter(), icon_r, play_fg);
-                            }
-                            if play_resp.clicked() && snap.current_track.is_some() {
+                            if play_circle_button(
+                                ui,
+                                metrics::MINI_PLAY_SIZE,
+                                matches!(snap.status, PlaybackStatus::Playing),
+                                snap.current_track.is_some(),
+                                p,
+                            )
+                            .clicked()
+                                && snap.current_track.is_some()
+                            {
                                 self.engine.play_or_pause();
                             }
 
-                            let next_resp = icon_button(
+                            if icon_button(
                                 ui,
-                                Vec2::splat(36.0),
+                                Vec2::splat(38.0),
                                 false,
                                 "次へ",
                                 p,
                                 paint_next_icon,
-                            );
-                            if next_resp.clicked() && has_queue {
+                            )
+                            .clicked()
+                                && has_queue
+                            {
                                 self.play_next_track();
                             }
 
@@ -1794,7 +1852,7 @@ impl LunarApp {
                                 RepeatMode::All => "リピート: 全曲",
                                 RepeatMode::One => "リピート: 1曲",
                             };
-                            if icon_button(ui, Vec2::splat(34.0), rep_active, rep_tip, p, |pt, r, c| {
+                            if icon_button(ui, Vec2::splat(38.0), rep_active, rep_tip, p, |pt, r, c| {
                                 paint_repeat_icon(pt, r, c, rep_one);
                             })
                             .clicked()
@@ -1807,9 +1865,10 @@ impl LunarApp {
 
                     // Right column: Expand, Volume slider, Mute, Queue icon
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         if icon_button(
                             ui,
-                            Vec2::splat(30.0),
+                            Vec2::splat(38.0),
                             false,
                             "拡大プレイヤーを開く",
                             p,
@@ -1821,12 +1880,7 @@ impl LunarApp {
                         }
 
                         let mut vol = snap.volume * 100.0;
-                        let vol_resp = ui.add_sized(
-                            Vec2::new(86.0, 16.0),
-                            egui::Slider::new(&mut vol, 0.0..=100.0)
-                                .show_value(false)
-                                .trailing_fill(true),
-                        );
+                        let vol_resp = paint_slim_slider(ui, &mut vol, 0.0..=100.0, 92.0, p);
                         if vol_resp.changed() {
                             let v = vol / 100.0;
                             self.engine.set_volume(v);
@@ -1839,7 +1893,7 @@ impl LunarApp {
                         let muted = snap.muted;
                         if icon_button(
                             ui,
-                            Vec2::splat(32.0),
+                            Vec2::splat(36.0),
                             muted,
                             if muted { "ミュート解除" } else { "ミュート" },
                             p,
@@ -1852,7 +1906,7 @@ impl LunarApp {
 
                         if icon_button(
                             ui,
-                            Vec2::splat(32.0),
+                            Vec2::splat(38.0),
                             self.show_queue,
                             "キュー",
                             p,
@@ -1864,8 +1918,6 @@ impl LunarApp {
                         }
                     });
                 });
-
-                let _ = bar_rect;
             });
 
         // Top-edge 1px hairline border + interactive thin seek line (.mini-seek)
@@ -1906,7 +1958,7 @@ impl LunarApp {
                     Pos2::new(r.left(), r.top()),
                     Pos2::new(r.right(), r.top() + line_h),
                 );
-                ui.painter().rect_filled(track_rect, 0.0, p.line_hair);
+                ui.painter().rect_filled(track_rect, 0.0, p.mini_seek_track);
                 if snap.current_track.is_some() {
                     if let AbLoopState::Active(a, b) = self.ab_loop {
                         let af = (a / dur).clamp(0.0, 1.0) as f32;
@@ -1919,11 +1971,18 @@ impl LunarApp {
                     }
                 }
                 if snap.current_track.is_some() && frac > 0.0 {
+                    let head_x = r.left() + r.width() * frac as f32;
                     let fill_rect = Rect::from_min_max(
                         track_rect.left_top(),
-                        Pos2::new(r.left() + r.width() * frac as f32, track_rect.bottom()),
+                        Pos2::new(head_x, track_rect.bottom()),
                     );
                     ui.painter().rect_filled(fill_rect, 0.0, p.accent);
+                    // Glowing tip dot (#miniSeekFill::after)
+                    let cy = track_rect.center().y;
+                    ui.painter()
+                        .circle_filled(Pos2::new(head_x, cy), 5.5, p.accent_with_alpha(85));
+                    ui.painter()
+                        .circle_filled(Pos2::new(head_x, cy), 3.5, p.thumb_fill);
                 }
             });
     }
@@ -1938,12 +1997,12 @@ impl LunarApp {
             .frame(
                 Frame::new()
                     .fill(Color32::TRANSPARENT)
-                    .inner_margin(Margin::symmetric(36, 28)),
+                    .inner_margin(Margin::symmetric(44, 32)),
             )
             .show(ctx, |ui| {
                 let avail = ui.available_size();
-                let left_w = (avail.x * 0.44).clamp(240.0, 520.0);
-                let art_side = (left_w - 24.0).min(avail.y - 40.0).max(180.0);
+                let left_w = (avail.x * 0.42).clamp(280.0, 560.0);
+                let art_side = left_w.min(avail.y - 32.0).max(200.0);
 
                 ui.horizontal_centered(|ui| {
                     // Left column: Art stage with bass-reactive radial glow
@@ -1955,30 +2014,55 @@ impl LunarApp {
                         },
                     );
 
-                    ui.add_space(28.0);
+                    ui.add_space(40.0);
 
                     // Right column: Status + Title/Artist/Album + Seek + Controls + Action Row
                     ui.vertical(|ui| {
-                        ui.set_max_width((avail.x - left_w - 36.0).max(280.0));
+                        ui.set_max_width((avail.x - left_w - 48.0).max(280.0));
                         ui.add_space(((avail.y - 360.0) * 0.42).max(12.0));
 
-                        // Now label row with collapse button
+                        // .now-label row with 38x38 circular glass close button
                         ui.horizontal(|ui| {
-                            if icon_button(
-                                ui,
-                                Vec2::splat(30.0),
-                                false,
-                                "閉じる (Esc)",
-                                p,
-                                paint_collapse_icon,
-                            )
-                            .clicked()
-                            {
+                            let (close_rect, close_resp) =
+                                ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
+                            let close_bg = if close_resp.hovered() {
+                                p.card_hover_bg
+                            } else {
+                                p.card_bg
+                            };
+                            ui.painter().circle_filled(close_rect.center(), 19.0, close_bg);
+                            ui.painter().circle_stroke(
+                                close_rect.center(),
+                                18.5,
+                                Stroke::new(1.0_f32, p.line_hair),
+                            );
+                            paint_collapse_icon(
+                                ui.painter(),
+                                close_rect.shrink(9.5),
+                                if close_resp.hovered() {
+                                    p.text_primary
+                                } else {
+                                    p.text_sub
+                                },
+                            );
+                            if close_resp.on_hover_text("閉じる (Esc)").clicked() {
                                 self.view_mode = PlayerViewMode::Browse;
                             }
-                            ui.add_space(6.0);
-                            let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            ui.painter().circle_filled(dot_rect.center(), 4.0, p.accent);
+
+                            ui.add_space(8.0);
+                            let (dot_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            let is_playing = matches!(snap.status, PlaybackStatus::Playing);
+                            if is_playing {
+                                ui.painter().circle_filled(
+                                    dot_rect.center(),
+                                    6.5,
+                                    p.accent_with_alpha(90),
+                                );
+                                ui.painter().circle_filled(dot_rect.center(), 3.5, p.accent);
+                            } else {
+                                ui.painter().circle_filled(dot_rect.center(), 3.5, p.dot_idle);
+                            }
                             ui.add_space(4.0);
                             let status_txt = match &snap.status {
                                 PlaybackStatus::Loading => "読み込み中...",
@@ -1987,7 +2071,7 @@ impl LunarApp {
                                 PlaybackStatus::Error(e) => e.as_str(),
                                 _ => "曲を選んでください",
                             };
-                            ui.label(RichText::new(status_txt).size(12.5).color(p.text_sub));
+                            ui.label(RichText::new(status_txt).size(11.5).color(p.text_sub));
                         });
                         ui.add_space(10.0);
 
@@ -1995,35 +2079,36 @@ impl LunarApp {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(&track.title)
-                                        .size(26.0)
+                                        .size(34.0)
                                         .strong()
                                         .color(p.text_primary),
                                 )
                                 .wrap(),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
                             ui.label(
                                 RichText::new(track.artists_display())
-                                    .size(15.0)
-                                    .color(p.text_sub),
+                                    .size(17.0)
+                                    .color(p.text_primary),
                             );
                             if let Some(ref alb) = track.album {
-                                ui.label(RichText::new(alb).size(13.0).color(p.text_sub));
+                                ui.add_space(2.0);
+                                ui.label(RichText::new(alb).size(13.5).color(p.text_sub));
                             }
                         } else {
                             ui.label(
                                 RichText::new("選曲待ち")
-                                    .size(26.0)
+                                    .size(34.0)
                                     .strong()
                                     .color(p.text_sub),
                             );
                         }
 
-                        ui.add_space(20.0);
+                        ui.add_space(22.0);
                         self.render_expanded_seek_row(ui, p, snap, ui.available_width());
-                        ui.add_space(16.0);
+                        ui.add_space(24.0);
                         self.render_player_controls_pill(ui, p, snap, true);
-                        ui.add_space(16.0);
+                        ui.add_space(24.0);
                         self.render_player_action_row(ui, p, snap, false);
                     });
                 });
@@ -2044,18 +2129,18 @@ impl LunarApp {
             )
             .show(ctx, |ui| {
                 let avail = ui.available_size();
-                let art_side = (avail.y * 0.42).clamp(160.0, 440.0);
+                let art_side = (avail.y * 0.42).clamp(180.0, 460.0);
 
                 ui.vertical_centered(|ui| {
-                    ui.add_space(((avail.y - art_side - 260.0) * 0.45).max(8.0));
+                    ui.add_space(((avail.y - art_side - 280.0) * 0.45).max(8.0));
 
                     self.paint_artwork_stage(ui, art_side, p);
-                    ui.add_space(18.0);
+                    ui.add_space(20.0);
 
                     if let Some(ref track) = snap.current_track {
                         ui.label(
                             RichText::new(&track.title)
-                                .size(28.0)
+                                .size(34.0)
                                 .strong()
                                 .color(p.text_primary),
                         );
@@ -2064,25 +2149,25 @@ impl LunarApp {
                             Some(alb) => format!("{}  •  {}", track.artists_display(), alb),
                             None => track.artists_display(),
                         };
-                        ui.label(RichText::new(sub).size(15.0).color(p.text_sub));
+                        ui.label(RichText::new(sub).size(15.5).color(p.text_sub));
                     } else {
                         ui.label(
                             RichText::new("選曲待ち")
-                                .size(26.0)
+                                .size(34.0)
                                 .strong()
                                 .color(p.text_sub),
                         );
                     }
 
-                    ui.add_space(16.0);
-                    let content_w = avail.x.min(680.0);
+                    ui.add_space(18.0);
+                    let content_w = avail.x.min(720.0);
                     self.render_expanded_seek_row(ui, p, snap, content_w);
-                    ui.add_space(14.0);
-                    ui.allocate_ui(Vec2::new(350.0, 66.0), |ui| {
+                    ui.add_space(18.0);
+                    ui.allocate_ui(Vec2::new(414.0, 60.0), |ui| {
                         self.render_player_controls_pill(ui, p, snap, true);
                     });
-                    ui.add_space(14.0);
-                    ui.allocate_ui(Vec2::new(260.0, 38.0), |ui| {
+                    ui.add_space(18.0);
+                    ui.allocate_ui(Vec2::new(340.0, 40.0), |ui| {
                         self.render_player_action_row(ui, p, snap, true);
                     });
                 });
@@ -2124,7 +2209,8 @@ impl LunarApp {
         // Inner ring triangles
         for seg in 0..segs {
             let next = (seg + 1) % segs;
-            mesh.indices.extend_from_slice(&[0, 1 + seg as u32, 1 + next as u32]);
+            mesh.indices
+                .extend_from_slice(&[0, 1 + seg as u32, 1 + next as u32]);
         }
         // Outer ring quads
         for ring in 1..rings {
@@ -2141,25 +2227,35 @@ impl LunarApp {
         }
         ui.painter().add(egui::Shape::mesh(mesh));
 
-        let cr = CornerRadius::same(18);
+        // .art-frame frosted glass container (24px radius, 10px pad)
+        let frame_cr = CornerRadius::same(metrics::ART_FRAME_RADIUS);
+        ui.painter().rect_filled(rect, frame_cr, p.card_bg);
+        ui.painter().rect_stroke(
+            rect,
+            frame_cr,
+            Stroke::new(1.0_f32, p.line_hair),
+            StrokeKind::Inside,
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.left() + 20.0, rect.top() + 1.0),
+                Pos2::new(rect.right() - 20.0, rect.top() + 1.0),
+            ],
+            Stroke::new(1.0_f32, p.inner_highlight),
+        );
+
+        let inner_rect = rect.shrink(metrics::ART_FRAME_PAD);
+        let inner_cr = CornerRadius::same(metrics::ART_INNER_RADIUS);
         if let Some(tex) = self.artwork.current_art_tex() {
-            ui.painter().image(
-                tex.id(),
-                rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
+            ui.put(
+                inner_rect,
+                egui::Image::new((tex.id(), inner_rect.size())).corner_radius(inner_cr),
             );
-            ui.painter()
-                .rect_stroke(rect, cr, Stroke::new(1.0_f32, p.line_hair), StrokeKind::Inside);
         } else {
-            ui.painter().rect_filled(rect, cr, p.card_bg);
-            ui.painter()
-                .rect_stroke(rect, cr, Stroke::new(1.0_f32, p.line_hair), StrokeKind::Inside);
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "♪",
-                egui::FontId::proportional(side * 0.28),
+            ui.painter().rect_filled(inner_rect, inner_cr, p.card_bg);
+            paint_art_placeholder_icon(
+                ui.painter(),
+                Rect::from_center_size(inner_rect.center(), Vec2::splat(84.0)),
                 p.text_sub,
             );
         }
@@ -2208,14 +2304,14 @@ impl LunarApp {
                     }
                 }
 
-                let track_h = if resp.hovered() || resp.dragged() { 6.0 } else { 4.0 };
+                let track_h = 3.0_f32;
                 let cy = hit_rect.center().y;
                 let track_rect = Rect::from_min_max(
                     Pos2::new(hit_rect.left(), cy - track_h * 0.5),
                     Pos2::new(hit_rect.right(), cy + track_h * 0.5),
                 );
                 ui.painter()
-                    .rect_filled(track_rect, CornerRadius::same(3), p.line_hair);
+                    .rect_filled(track_rect, CornerRadius::same(2), p.seek_track);
 
                 if snap.current_track.is_some() {
                     if let AbLoopState::Active(a, b) = self.ab_loop {
@@ -2226,7 +2322,7 @@ impl LunarApp {
                             Pos2::new(hit_rect.left() + hit_rect.width() * bf, track_rect.bottom()),
                         );
                         ui.painter()
-                            .rect_filled(ab_rect, CornerRadius::same(3), p.accent_with_alpha(120));
+                            .rect_filled(ab_rect, CornerRadius::same(2), p.accent_with_alpha(120));
                     }
                     let fill_x = hit_rect.left() + hit_rect.width() * frac as f32;
                     let fill_rect = Rect::from_min_max(
@@ -2234,11 +2330,16 @@ impl LunarApp {
                         Pos2::new(fill_x, track_rect.bottom()),
                     );
                     ui.painter()
-                        .rect_filled(fill_rect, CornerRadius::same(3), p.accent);
-                    if resp.hovered() || resp.dragged() {
-                        ui.painter()
-                            .circle_filled(Pos2::new(fill_x, cy), 6.0, p.accent);
-                    }
+                        .rect_filled(fill_rect, CornerRadius::same(2), p.accent);
+                    let thumb_r = if resp.hovered() || resp.dragged() {
+                        7.8
+                    } else {
+                        6.5
+                    };
+                    ui.painter()
+                        .circle_filled(Pos2::new(fill_x, cy), thumb_r + 3.0, p.accent_with_alpha(64));
+                    ui.painter()
+                        .circle_filled(Pos2::new(fill_x, cy), thumb_r, p.thumb_fill);
                 }
 
                 ui.label(
@@ -2257,116 +2358,106 @@ impl LunarApp {
         snap: &PlaybackSnapshot,
         with_volume: bool,
     ) {
-        Frame::new()
-            .fill(p.card_bg)
-            .stroke(Stroke::new(1.0_f32, p.line_hair))
-            .corner_radius(CornerRadius::same(28))
-            .inner_margin(Margin::symmetric(16, 8))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if icon_button(
-                        ui,
-                        Vec2::splat(36.0),
-                        self.queue.shuffle,
-                        "シャッフル",
-                        p,
-                        paint_shuffle_icon,
-                    )
-                    .clicked()
-                    {
-                        self.queue.shuffle = !self.queue.shuffle;
-                    }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if icon_button(
+                ui,
+                Vec2::splat(metrics::GHOST_BTN_SIZE),
+                self.queue.shuffle,
+                "シャッフル",
+                p,
+                paint_shuffle_icon,
+            )
+            .clicked()
+            {
+                self.queue.shuffle = !self.queue.shuffle;
+            }
 
-                    let has_queue = !self.queue.items.is_empty();
-                    if icon_button(ui, Vec2::splat(38.0), false, "前へ", p, paint_prev_icon)
-                        .clicked()
-                        && has_queue
-                    {
-                        self.play_prev_track();
-                    }
+            let has_queue = !self.queue.items.is_empty();
+            if icon_button(
+                ui,
+                Vec2::splat(metrics::GHOST_BTN_SIZE),
+                false,
+                "前へ",
+                p,
+                paint_prev_icon,
+            )
+            .clicked()
+                && has_queue
+            {
+                self.play_prev_track();
+            }
 
-                    let (play_rect, play_resp) =
-                        ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
-                    let play_bg = if snap.current_track.is_some() {
-                        if play_resp.hovered() {
-                            p.accent
-                        } else {
-                            p.play_btn_bg
-                        }
-                    } else {
-                        p.card_bg
-                    };
-                    let play_fg = if snap.current_track.is_some() {
-                        if play_resp.hovered() {
-                            p.button_text_on_accent
-                        } else {
-                            p.play_btn_fg
-                        }
-                    } else {
-                        p.text_sub
-                    };
-                    ui.painter().circle_filled(play_rect.center(), 24.0, play_bg);
-                    let icon_r = play_rect.shrink(12.0);
-                    if matches!(snap.status, PlaybackStatus::Playing) {
-                        paint_pause_icon(ui.painter(), icon_r, play_fg);
-                    } else {
-                        paint_play_icon(ui.painter(), icon_r, play_fg);
-                    }
-                    if play_resp.clicked() && snap.current_track.is_some() {
-                        self.engine.play_or_pause();
-                    }
+            if play_circle_button(
+                ui,
+                metrics::EXPANDED_PLAY_SIZE,
+                matches!(snap.status, PlaybackStatus::Playing),
+                snap.current_track.is_some(),
+                p,
+            )
+            .clicked()
+                && snap.current_track.is_some()
+            {
+                self.engine.play_or_pause();
+            }
 
-                    if icon_button(ui, Vec2::splat(38.0), false, "次へ", p, paint_next_icon)
-                        .clicked()
-                        && has_queue
-                    {
-                        self.play_next_track();
-                    }
+            if icon_button(
+                ui,
+                Vec2::splat(metrics::GHOST_BTN_SIZE),
+                false,
+                "次へ",
+                p,
+                paint_next_icon,
+            )
+            .clicked()
+                && has_queue
+            {
+                self.play_next_track();
+            }
 
-                    let rep_active = self.queue.repeat != RepeatMode::Off;
-                    let rep_one = self.queue.repeat == RepeatMode::One;
-                    if icon_button(ui, Vec2::splat(36.0), rep_active, "リピート", p, |pt, r, c| {
-                        paint_repeat_icon(pt, r, c, rep_one);
-                    })
-                    .clicked()
-                    {
-                        self.queue.repeat = self.queue.repeat.next();
-                        self.sync_prefetch();
-                    }
+            let rep_active = self.queue.repeat != RepeatMode::Off;
+            let rep_one = self.queue.repeat == RepeatMode::One;
+            if icon_button(
+                ui,
+                Vec2::splat(metrics::GHOST_BTN_SIZE),
+                rep_active,
+                "リピート",
+                p,
+                |pt, r, c| paint_repeat_icon(pt, r, c, rep_one),
+            )
+            .clicked()
+            {
+                self.queue.repeat = self.queue.repeat.next();
+                self.sync_prefetch();
+            }
 
-                    if with_volume {
-                        ui.add_space(8.0);
-                        let muted = snap.muted;
-                        if icon_button(
-                            ui,
-                            Vec2::splat(32.0),
-                            muted,
-                            if muted { "ミュート解除" } else { "ミュート" },
-                            p,
-                            |pt, r, c| paint_volume_icon(pt, r, c, muted),
-                        )
-                        .clicked()
-                        {
-                            self.engine.toggle_mute();
-                        }
-                        let mut vol = snap.volume * 100.0;
-                        let vol_resp = ui.add_sized(
-                            Vec2::new(86.0, 16.0),
-                            egui::Slider::new(&mut vol, 0.0..=100.0)
-                                .show_value(false)
-                                .trailing_fill(true),
-                        );
-                        if vol_resp.changed() {
-                            let v = vol / 100.0;
-                            self.engine.set_volume(v);
-                            self.settings.volume = v;
-                        }
-                        if vol_resp.drag_stopped() {
-                            self.save_settings();
-                        }
-                    }
-                });
-            });
+            if with_volume {
+                ui.add_space(4.0);
+                let muted = snap.muted;
+                if icon_button(
+                    ui,
+                    Vec2::splat(34.0),
+                    muted,
+                    if muted { "ミュート解除" } else { "ミュート" },
+                    p,
+                    |pt, r, c| paint_volume_icon(pt, r, c, muted),
+                )
+                .clicked()
+                {
+                    self.engine.toggle_mute();
+                }
+                let mut vol = snap.volume * 100.0;
+                let vol_resp = paint_slim_slider(ui, &mut vol, 0.0..=100.0, 104.0, p);
+                if vol_resp.changed() {
+                    let v = vol / 100.0;
+                    self.engine.set_volume(v);
+                    self.settings.volume = v;
+                }
+                if vol_resp.drag_stopped() {
+                    self.save_settings();
+                }
+            }
+        });
     }
 
     fn render_player_action_row(
@@ -2377,22 +2468,26 @@ impl LunarApp {
         is_theater: bool,
     ) {
         ui.horizontal_wrapped(|ui| {
-            if icon_button(
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+            let h = metrics::VIEW_ACTION_BTN_HEIGHT;
+
+            if glass_pill_button(
                 ui,
-                Vec2::splat(34.0),
+                h,
                 self.show_queue,
                 "キュー",
                 p,
-                paint_queue_icon,
+                None,
+                Some(&paint_queue_icon),
             )
             .clicked()
             {
                 self.show_queue = !self.show_queue;
             }
 
-            if icon_button(
+            if glass_pill_button(
                 ui,
-                Vec2::splat(34.0),
+                h,
                 is_theater,
                 if is_theater {
                     "シアターモードを終了 (T / Esc)"
@@ -2400,7 +2495,8 @@ impl LunarApp {
                     "シアターモード (T)"
                 },
                 p,
-                paint_theater_icon,
+                None,
+                Some(&paint_theater_icon),
             )
             .clicked()
             {
@@ -2412,18 +2508,24 @@ impl LunarApp {
             }
 
             let pitch_on = self.settings.pitch_semitones != 0;
+            let pitch_label = if pitch_on {
+                Some(format!("{:+}", self.settings.pitch_semitones))
+            } else {
+                None
+            };
             let pitch_tip = if pitch_on {
                 format!("音程（キー変更）: {:+}半音", self.settings.pitch_semitones)
             } else {
                 "音程（キー変更）".to_string()
             };
-            if icon_button(
+            if glass_pill_button(
                 ui,
-                Vec2::splat(34.0),
+                h,
                 pitch_on,
                 &pitch_tip,
                 p,
-                paint_pitch_icon,
+                pitch_label.as_deref(),
+                Some(&paint_pitch_icon),
             )
             .clicked()
             {
@@ -2432,22 +2534,30 @@ impl LunarApp {
             }
 
             let ab_on = self.ab_loop != AbLoopState::Off;
+            let ab_label = match self.ab_loop {
+                AbLoopState::Off => None,
+                AbLoopState::SettingA(_) => Some("A".to_string()),
+                AbLoopState::Active(_, _) => Some("A-B".to_string()),
+            };
             let ab_tip = match self.ab_loop {
                 AbLoopState::Off => "A-Bリピート".to_string(),
-                AbLoopState::SettingA(a) => format!("A={}（もう一度押してBを設定）", format_duration(a as u64)),
+                AbLoopState::SettingA(a) => {
+                    format!("A={}（もう一度押してBを設定）", format_duration(a as u64))
+                }
                 AbLoopState::Active(a, b) => format!(
                     "A-Bリピート: {} - {}（クリックで解除）",
                     format_duration(a as u64),
                     format_duration(b as u64)
                 ),
             };
-            if icon_button(
+            if glass_pill_button(
                 ui,
-                Vec2::splat(34.0),
+                h,
                 ab_on,
                 &ab_tip,
                 p,
-                paint_ab_loop_icon,
+                ab_label.as_deref(),
+                Some(&paint_ab_loop_icon),
             )
             .clicked()
                 && snap.current_track.is_some()
@@ -2461,14 +2571,29 @@ impl LunarApp {
             } else {
                 format!("{:.2}x", speed)
             };
-            if settings_chip(ui, &speed_label, (speed - 1.0).abs() > 0.05, p)
-                .on_hover_text("再生速度を切り替え")
-                .clicked()
+            if glass_pill_button(
+                ui,
+                h,
+                (speed - 1.0).abs() > 0.05,
+                "再生速度を切り替え",
+                p,
+                Some(&speed_label),
+                None,
+            )
+            .clicked()
             {
                 self.cycle_playback_speed();
             }
 
             let sleep_on = self.sleep_timer != SleepTimer::Off;
+            let sleep_label = match self.sleep_timer {
+                SleepTimer::Off => None,
+                SleepTimer::EndOfTrack => Some("曲末".to_string()),
+                SleepTimer::Deadline(dl) => {
+                    let rem = dl.saturating_duration_since(Instant::now()).as_secs();
+                    Some(format!("{}:{:02}", rem / 60, rem % 60))
+                }
+            };
             let sleep_tip = match self.sleep_timer {
                 SleepTimer::Off => "スリープタイマー".to_string(),
                 SleepTimer::EndOfTrack => "スリープ: この曲の終了後".to_string(),
@@ -2477,13 +2602,14 @@ impl LunarApp {
                     format!("スリープ: 残り {}:{:02}", rem / 60, rem % 60)
                 }
             };
-            if icon_button(
+            if glass_pill_button(
                 ui,
-                Vec2::splat(34.0),
+                h,
                 sleep_on,
                 &sleep_tip,
                 p,
-                paint_sleep_icon,
+                sleep_label.as_deref(),
+                Some(&paint_sleep_icon),
             )
             .clicked()
             {
@@ -2502,10 +2628,10 @@ impl LunarApp {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(
                 Frame::new()
-                    .fill(p.sidebar_bg)
+                    .fill(p.modal_bg)
                     .stroke(Stroke::new(1.0_f32, p.line_hair))
-                    .corner_radius(CornerRadius::same(16))
-                    .inner_margin(Margin::symmetric(20, 16)),
+                    .corner_radius(CornerRadius::same(metrics::MODAL_RADIUS))
+                    .inner_margin(Margin::symmetric(22, 20)),
             )
             .show(ctx, |ui| {
                 ui.set_min_width(300.0);
@@ -2567,10 +2693,10 @@ impl LunarApp {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .frame(
                 Frame::new()
-                    .fill(p.sidebar_bg)
+                    .fill(p.modal_bg)
                     .stroke(Stroke::new(1.0_f32, p.line_hair))
-                    .corner_radius(CornerRadius::same(16))
-                    .inner_margin(Margin::symmetric(20, 16)),
+                    .corner_radius(CornerRadius::same(metrics::MODAL_RADIUS))
+                    .inner_margin(Margin::symmetric(22, 20)),
             )
             .show(ctx, |ui| {
                 ui.set_min_width(280.0);
@@ -2626,18 +2752,22 @@ fn settings_chip(
     p: &ThemePalette,
 ) -> egui::Response {
     ui.add(
-        egui::Button::new(RichText::new(label).size(12.5).color(if selected {
-            p.button_text_on_accent
-        } else {
-            p.text_primary
-        }))
-        .fill(if selected { p.accent } else { p.card_bg })
-        .stroke(Stroke::new(
-            1.0_f32,
-            if selected { p.accent } else { p.line_hair },
-        ))
-        .corner_radius(CornerRadius::same(12))
-        .min_size(Vec2::new(48.0, 28.0)),
+        egui::Button::new(RichText::new(label).size(12.5).color(p.text_primary))
+            .fill(if selected {
+                p.accent_with_alpha(72)
+            } else {
+                p.card_bg
+            })
+            .stroke(Stroke::new(
+                1.0_f32,
+                if selected {
+                    p.accent_with_alpha(178)
+                } else {
+                    p.line_hair
+                },
+            ))
+            .corner_radius(CornerRadius::same(16))
+            .min_size(Vec2::new(48.0, 28.0)),
     )
 }
 
@@ -2649,26 +2779,38 @@ fn nav_item_button(
     paint_icon: impl FnOnce(&egui::Painter, Rect, Color32),
 ) -> egui::Response {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::click());
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(width, metrics::NAV_ITEM_HEIGHT), Sense::click());
     let hovered = resp.hovered();
+    let cr = CornerRadius::same(metrics::NAV_ITEM_RADIUS);
 
-    let bg = if active {
-        p.accent_with_alpha(58)
-    } else if hovered {
-        p.card_hover_bg
-    } else {
-        Color32::TRANSPARENT
-    };
-    if bg != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
-    }
     if active {
+        // Horizontal accent gradient matching .nav-item.active
+        let mut mesh = egui::epaint::Mesh::default();
+        let c_left = p.accent_with_alpha(76);
+        let c_right = p.accent_with_alpha(30);
+        let idx = mesh.vertices.len() as u32;
+        mesh.vertices.push(egui::epaint::Vertex { pos: rect.left_top(), uv: Pos2::ZERO, color: c_left });
+        mesh.vertices.push(egui::epaint::Vertex { pos: rect.right_top(), uv: Pos2::ZERO, color: c_right });
+        mesh.vertices.push(egui::epaint::Vertex { pos: rect.right_bottom(), uv: Pos2::ZERO, color: c_right });
+        mesh.vertices.push(egui::epaint::Vertex { pos: rect.left_bottom(), uv: Pos2::ZERO, color: c_left });
+        mesh.indices.extend_from_slice(&[idx, idx + 1, idx + 2, idx, idx + 2, idx + 3]);
+        ui.painter().add(egui::Shape::mesh(mesh));
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(12),
-            Stroke::new(1.0_f32, p.accent_with_alpha(105)),
+            cr,
+            Stroke::new(1.0_f32, p.accent_with_alpha(102)),
             StrokeKind::Inside,
         );
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.left() + 10.0, rect.top() + 1.0),
+                Pos2::new(rect.right() - 10.0, rect.top() + 1.0),
+            ],
+            Stroke::new(1.0_f32, p.inner_highlight),
+        );
+    } else if hovered {
+        ui.painter().rect_filled(rect, cr, p.card_hover_bg);
     }
 
     let fg = if active || hovered {
@@ -2677,13 +2819,13 @@ fn nav_item_button(
         p.text_sub
     };
     let icon_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + 14.0, rect.center().y - 10.0),
-        Vec2::splat(20.0),
+        Pos2::new(rect.left() + 13.0, rect.center().y - 10.5),
+        Vec2::splat(21.0),
     );
     paint_icon(ui.painter(), icon_rect, fg);
 
     ui.painter().text(
-        Pos2::new(rect.left() + 46.0, rect.center().y),
+        Pos2::new(rect.left() + 47.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(14.0),
@@ -2693,34 +2835,38 @@ fn nav_item_button(
     resp
 }
 
+fn paint_section_title(ui: &mut egui::Ui, text: &str, size: f32, p: &ThemePalette) {
+    ui.horizontal(|ui| {
+        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(18.0, 14.0), Sense::hover());
+        let bar = Rect::from_center_size(bar_rect.center(), Vec2::new(18.0, 3.0));
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(2), p.accent);
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(text)
+                .size(size)
+                .strong()
+                .color(p.text_primary),
+        );
+    });
+}
+
 fn paint_thumb_box(
     ui: &mut egui::Ui,
     tex: Option<&TextureHandle>,
     size: Vec2,
     radius: f32,
     p: &ThemePalette,
-) {
+) -> Rect {
     let (rect, _resp) = ui.allocate_exact_size(size, Sense::hover());
     let cr = CornerRadius::same(radius.round() as u8);
     if let Some(t) = tex {
-        ui.painter().image(
-            t.id(),
-            rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
-        ui.painter()
-            .rect_stroke(rect, cr, Stroke::new(1.0_f32, p.line_hair), StrokeKind::Inside);
+        ui.put(rect, egui::Image::new((t.id(), size)).corner_radius(cr));
     } else {
         ui.painter().rect_filled(rect, cr, p.card_bg);
         ui.painter()
             .rect_stroke(rect, cr, Stroke::new(1.0_f32, p.line_hair), StrokeKind::Inside);
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "♪",
-            egui::FontId::proportional(size.y * 0.42),
-            p.text_sub,
-        );
+        paint_music_note_icon(ui.painter(), rect.shrink(size.y * 0.22), p.text_sub);
     }
+    rect
 }

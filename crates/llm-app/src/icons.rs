@@ -1,46 +1,48 @@
 use std::f32::consts::{PI, TAU};
+use std::ops::RangeInclusive;
 
 use egui::epaint::{Mesh, PathShape, Vertex};
-use egui::{Color32, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 use crate::theme::ThemePalette;
 
-/// Paints the Lunar brand crescent + play triangle icon.
+/// Paints the Lunar brand crescent + play triangle icon (fallback when PNG asset is unavailable).
 pub fn paint_lunar_brand_icon(painter: &egui::Painter, rect: Rect) {
     let center = rect.center();
     let r = rect.width().min(rect.height()) * 0.44;
-
-    // Outer crescent approximated as an arc polygon
-    let mut pts = Vec::with_capacity(40);
-    // Outer arc from -55 deg to +235 deg (around left side)
-    let steps = 20;
-    let a_start = -55.0_f32.to_radians();
-    let a_end = 55.0_f32.to_radians();
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
-        let angle = a_end + (TAU - (a_end - a_start)) * t;
-        pts.push(Pos2::new(
-            center.x + r * angle.cos(),
-            center.y + r * angle.sin(),
-        ));
-    }
-    // Inner cutout arc (shifted slightly right, smaller radius)
     let inner_center = Pos2::new(center.x + r * 0.28, center.y);
     let inner_r = r * 0.78;
+    let steps = 24usize;
+    let a_start = 52.0_f32.to_radians();
+    let a_end = 308.0_f32.to_radians();
+    let crescent_color = Color32::from_rgb(168, 95, 168);
+
+    let mut mesh = Mesh::default();
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
-        let angle = (-65.0_f32).to_radians() + (130.0_f32).to_radians() * t;
-        pts.push(Pos2::new(
+        let angle = a_start + (a_end - a_start) * t;
+        let outer_p = Pos2::new(center.x + r * angle.cos(), center.y + r * angle.sin());
+        let inner_p = Pos2::new(
             inner_center.x + inner_r * angle.cos(),
             inner_center.y + inner_r * angle.sin(),
-        ));
+        );
+        mesh.vertices.push(Vertex {
+            pos: outer_p,
+            uv: Pos2::ZERO,
+            color: crescent_color,
+        });
+        mesh.vertices.push(Vertex {
+            pos: inner_p,
+            uv: Pos2::ZERO,
+            color: crescent_color,
+        });
     }
-    let crescent_color = Color32::from_rgb(168, 95, 168);
-    painter.add(PathShape::convex_polygon(
-        pts,
-        crescent_color,
-        Stroke::new(1.0_f32, Color32::from_rgb(208, 108, 146)),
-    ));
+    for i in 0..steps {
+        let b = (i * 2) as u32;
+        mesh.indices
+            .extend_from_slice(&[b, b + 1, b + 2, b + 1, b + 3, b + 2]);
+    }
+    painter.add(egui::Shape::mesh(mesh));
 
     // Small play triangle nestled in the crescent opening
     let p0 = Pos2::new(center.x + r * 0.14, center.y - r * 0.34);
@@ -252,12 +254,15 @@ pub fn paint_repeat_icon(painter: &egui::Painter, rect: Rect, color: Color32, on
     ));
 
     if one_mode {
+        let badge_r = (s * 0.22).max(5.5);
+        let badge_c = Pos2::new(rect.right() - badge_r * 0.4, rect.top() + badge_r * 0.4);
+        painter.circle_filled(badge_c, badge_r, color);
         painter.text(
-            rect.center(),
+            badge_c,
             egui::Align2::CENTER_CENTER,
             "1",
-            egui::FontId::proportional(s * 0.34),
-            color,
+            egui::FontId::proportional((badge_r * 1.45).max(8.0)),
+            Color32::from_rgb(20, 16, 29),
         );
     }
 }
@@ -544,4 +549,298 @@ pub fn paint_sleep_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.circle_stroke(c, r, Stroke::new(sw, color));
     painter.line_segment([c, Pos2::new(c.x, c.y - r * 0.55)], Stroke::new(sw, color));
     painter.line_segment([c, Pos2::new(c.x + r * 0.45, c.y + r * 0.25)], Stroke::new(sw, color));
+}
+
+/// Disc outline placeholder matching `#artPlaceholder` SVG in `index.html`.
+pub fn paint_art_placeholder_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height());
+    let ring_col = Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        ((color.a() as f32) * 0.55) as u8,
+    );
+    let dot_col = Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        ((color.a() as f32) * 0.70) as u8,
+    );
+    painter.circle_stroke(c, s * 0.30, Stroke::new((s * 0.022).max(1.8), ring_col));
+    painter.circle_filled(c, (s * 0.038).max(3.0), dot_col);
+}
+
+/// Crisp vector eighth-note icon for small thumbnail placeholders.
+pub fn paint_music_note_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    let sw = (w * 0.11).max(1.4);
+    let head = Pos2::new(rect.left() + w * 0.38, rect.top() + h * 0.70);
+    painter.circle_filled(head, (w * 0.15).max(2.5), color);
+    let stem_x = head.x + (w * 0.11).max(1.8);
+    let top_y = rect.top() + h * 0.22;
+    painter.line_segment(
+        [Pos2::new(stem_x, head.y), Pos2::new(stem_x, top_y)],
+        Stroke::new(sw, color),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(stem_x, top_y),
+            Pos2::new(rect.left() + w * 0.72, rect.top() + h * 0.32),
+        ],
+        Stroke::new(sw * 1.25, color),
+    );
+}
+
+/// Sharp monochrome `+` cross icon.
+pub fn paint_plus_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let arm = rect.width().min(rect.height()) * 0.30;
+    let sw = (rect.width().min(rect.height()) * 0.11).max(1.5);
+    painter.line_segment(
+        [Pos2::new(c.x - arm, c.y), Pos2::new(c.x + arm, c.y)],
+        Stroke::new(sw, color),
+    );
+    painter.line_segment(
+        [Pos2::new(c.x, c.y - arm), Pos2::new(c.x, c.y + arm)],
+        Stroke::new(sw, color),
+    );
+}
+
+/// Sharp "Play Next" icon (two queue lines + small forward play triangle).
+pub fn paint_play_next_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let s = rect.width().min(rect.height());
+    let sw = (s * 0.10).max(1.4);
+    let l = rect.left() + s * 0.14;
+    let y1 = rect.top() + s * 0.30;
+    let y2 = rect.top() + s * 0.52;
+    let y3 = rect.top() + s * 0.74;
+    painter.line_segment([Pos2::new(l, y1), Pos2::new(l + s * 0.42, y1)], Stroke::new(sw, color));
+    painter.line_segment([Pos2::new(l, y2), Pos2::new(l + s * 0.42, y2)], Stroke::new(sw, color));
+    painter.line_segment([Pos2::new(l, y3), Pos2::new(l + s * 0.28, y3)], Stroke::new(sw, color));
+
+    let tx = rect.left() + s * 0.62;
+    let ty = rect.top() + s * 0.58;
+    let ts = s * 0.22;
+    painter.add(PathShape::convex_polygon(
+        vec![
+            Pos2::new(tx, ty - ts * 0.75),
+            Pos2::new(tx + ts, ty),
+            Pos2::new(tx, ty + ts * 0.75),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+/// 3-bar equalizer indicator matching `.eq` / `.q-eq` in `LunarMusic/renderer/style.css`.
+pub fn paint_eq_bars(
+    painter: &egui::Painter,
+    rect: Rect,
+    color: Color32,
+    playing: bool,
+    time_secs: f64,
+) {
+    let bar_w = 3.0_f32;
+    let gap = 2.5_f32;
+    let max_h = rect.height().min(14.0);
+    let total_w = bar_w * 3.0 + gap * 2.0;
+    let start_x = rect.center().x - total_w * 0.5;
+    let bottom_y = rect.center().y + max_h * 0.5;
+    let phases = [0.0_f64, 0.18, 0.36];
+
+    for (i, phase) in phases.iter().enumerate() {
+        let scale = if playing {
+            let s = ((time_secs + phase) * 5.2).sin() * 0.5 + 0.5;
+            0.36 + 0.64 * (s as f32)
+        } else {
+            0.36
+        };
+        let h = (max_h * scale).max(3.0);
+        let x = start_x + (bar_w + gap) * i as f32;
+        let bar_rect = Rect::from_min_max(Pos2::new(x, bottom_y - h), Pos2::new(x + bar_w, bottom_y));
+        painter.rect_filled(bar_rect, CornerRadius::same(1), color);
+    }
+}
+
+/// Translucent `.glass-btn` pill button matching `LunarMusic/renderer/style.css`.
+pub fn glass_pill_button(
+    ui: &mut Ui,
+    height: f32,
+    active: bool,
+    tooltip: &str,
+    p: &ThemePalette,
+    label_opt: Option<&str>,
+    paint_icon_opt: Option<&dyn Fn(&egui::Painter, Rect, Color32)>,
+) -> Response {
+    let icon_sz = if height >= 36.0 { 18.0 } else { 15.0 };
+    let pad_x = if label_opt.is_some() { 14.0 } else { 10.0 };
+    let gap = if label_opt.is_some() && paint_icon_opt.is_some() {
+        6.0
+    } else {
+        0.0
+    };
+    let font_size = if height >= 36.0 { 13.5 } else { 12.5 };
+
+    let text_galley = label_opt.map(|txt| {
+        ui.painter().layout_no_wrap(
+            txt.to_string(),
+            egui::FontId::proportional(font_size),
+            p.text_primary,
+        )
+    });
+    let text_w = text_galley.as_ref().map(|g| g.size().x).unwrap_or(0.0);
+    let icon_w = if paint_icon_opt.is_some() { icon_sz } else { 0.0 };
+    let total_w = (pad_x * 2.0 + icon_w + gap + text_w).max(height);
+
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, height), Sense::click());
+    let hovered = resp.hovered();
+    let radius = (height * 0.5).round() as u8;
+    let cr = CornerRadius::same(radius);
+
+    let bg = if active {
+        p.accent_with_alpha(51)
+    } else if hovered {
+        p.card_hover_bg
+    } else {
+        p.card_bg
+    };
+    let border_col = if active {
+        p.accent_with_alpha(153)
+    } else {
+        p.line_hair
+    };
+
+    ui.painter().rect_filled(rect, cr, bg);
+    ui.painter()
+        .rect_stroke(rect, cr, Stroke::new(1.0_f32, border_col), StrokeKind::Inside);
+
+    // Subtle 1px top inner highlight
+    let inset_x = (height * 0.35).min(12.0);
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left() + inset_x, rect.top() + 1.0),
+            Pos2::new(rect.right() - inset_x, rect.top() + 1.0),
+        ],
+        Stroke::new(1.0_f32, p.inner_highlight),
+    );
+
+    let fg = if active { p.accent } else { p.text_primary };
+    let content_w = icon_w + gap + text_w;
+    let mut cursor_x = rect.center().x - content_w * 0.5;
+
+    if let Some(paint_icon) = paint_icon_opt {
+        let icon_rect = Rect::from_min_size(
+            Pos2::new(cursor_x, rect.center().y - icon_sz * 0.5),
+            Vec2::splat(icon_sz),
+        );
+        paint_icon(ui.painter(), icon_rect, fg);
+        cursor_x += icon_sz + gap;
+    }
+
+    if let Some(galley) = text_galley {
+        let text_pos = Pos2::new(cursor_x, rect.center().y - galley.size().y * 0.5);
+        ui.painter().galley(text_pos, galley, fg);
+    }
+
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp
+    }
+}
+
+/// Circular `.play-btn` / `.mini-play` button matching `LunarMusic/renderer/style.css`.
+pub fn play_circle_button(
+    ui: &mut Ui,
+    diameter: f32,
+    playing: bool,
+    enabled: bool,
+    p: &ThemePalette,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
+    let hovered = enabled && resp.hovered();
+    let bg = if !enabled {
+        p.card_bg
+    } else if hovered {
+        p.play_btn_hover_bg
+    } else {
+        p.play_btn_bg
+    };
+    let border = if enabled { p.play_btn_border } else { p.line_hair };
+    let fg = if enabled { p.play_btn_fg } else { p.text_sub };
+
+    let r = diameter * 0.5;
+    ui.painter().circle_filled(rect.center(), r, bg);
+    ui.painter()
+        .circle_stroke(rect.center(), r - 0.5, Stroke::new(1.0_f32, border));
+
+    let icon_r = rect.shrink(diameter * 0.28);
+    if playing {
+        paint_pause_icon(ui.painter(), icon_r, fg);
+    } else {
+        paint_play_icon(ui.painter(), icon_r, fg);
+    }
+    resp
+}
+
+/// Slim custom slider matching `#volume` / `#barVolume` in `LunarMusic/renderer/style.css`.
+pub fn paint_slim_slider(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    width: f32,
+    p: &ThemePalette,
+) -> Response {
+    let (hit_rect, mut resp) =
+        ui.allocate_exact_size(Vec2::new(width, 18.0), Sense::click_and_drag());
+    let min = *range.start();
+    let max = *range.end();
+    let span = (max - min).max(f32::EPSILON);
+
+    if resp.dragged() || resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let frac = ((pos.x - hit_rect.left()) / hit_rect.width().max(1.0)).clamp(0.0, 1.0);
+            let next = min + frac * span;
+            if (next - *value).abs() > f32::EPSILON {
+                *value = next;
+                resp.mark_changed();
+            }
+        }
+    }
+
+    let frac = ((*value - min) / span).clamp(0.0, 1.0);
+    let cy = hit_rect.center().y;
+    let track_rect = Rect::from_min_max(
+        Pos2::new(hit_rect.left(), cy - 1.5),
+        Pos2::new(hit_rect.right(), cy + 1.5),
+    );
+    ui.painter()
+        .rect_filled(track_rect, CornerRadius::same(2), p.volume_track);
+
+    let thumb_x = hit_rect.left() + hit_rect.width() * frac;
+    if frac > 0.0 {
+        let fill_rect = Rect::from_min_max(
+            track_rect.left_top(),
+            Pos2::new(thumb_x, track_rect.bottom()),
+        );
+        ui.painter()
+            .rect_filled(fill_rect, CornerRadius::same(2), p.accent);
+    }
+
+    let thumb_r = if resp.hovered() || resp.dragged() {
+        6.2
+    } else {
+        5.5
+    };
+    ui.painter()
+        .circle_filled(Pos2::new(thumb_x, cy), thumb_r, p.thumb_fill);
+    ui.painter().circle_stroke(
+        Pos2::new(thumb_x, cy),
+        thumb_r,
+        Stroke::new(0.8_f32, p.line_hair),
+    );
+
+    resp
 }

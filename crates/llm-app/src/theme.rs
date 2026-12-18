@@ -9,6 +9,30 @@ use llm_core::ThemeMode;
 
 pub const DEFAULT_ACCENT: Color32 = Color32::from_rgb(167, 139, 250);
 
+/// Layout & geometry metrics ported directly from `LunarMusic/renderer/style.css`.
+pub mod metrics {
+    pub const SIDEBAR_WIDTH: f32 = 228.0;
+    pub const TOPBAR_HEIGHT: f32 = 48.0;
+    pub const PLAYERBAR_HEIGHT: f32 = 72.0;
+    pub const SIDEPANEL_WIDTH: f32 = 384.0;
+    pub const NAV_ITEM_HEIGHT: f32 = 44.0;
+    pub const NAV_ITEM_RADIUS: u8 = 12;
+    pub const SEARCH_PILL_MAX_W: f32 = 460.0;
+    pub const SEARCH_PILL_HEIGHT: f32 = 32.0;
+    pub const GLASS_BTN_HEIGHT: f32 = 32.0;
+    pub const VIEW_ACTION_BTN_HEIGHT: f32 = 38.0;
+    pub const MINI_PLAY_SIZE: f32 = 46.0;
+    pub const EXPANDED_PLAY_SIZE: f32 = 58.0;
+    pub const GHOST_BTN_SIZE: f32 = 44.0;
+    pub const ART_FRAME_PAD: f32 = 10.0;
+    pub const ART_FRAME_RADIUS: u8 = 24;
+    pub const ART_INNER_RADIUS: u8 = 16;
+    pub const SEARCH_ROW_RADIUS: u8 = 15;
+    pub const QUEUE_ROW_RADIUS: u8 = 16;
+    pub const SETTINGS_CARD_RADIUS: u8 = 20;
+    pub const MODAL_RADIUS: u8 = 22;
+}
+
 /// Resolved Lunar Music color palette for Dark / Light / Lightweight modes.
 #[derive(Debug, Clone)]
 pub struct ThemePalette {
@@ -20,15 +44,24 @@ pub struct ThemePalette {
     pub topbar_bg: Color32,
     pub playerbar_bg: Color32,
     pub sidepanel_bg: Color32,
+    pub modal_bg: Color32,
     pub card_bg: Color32,
     pub card_hover_bg: Color32,
     pub glass_input_bg: Color32,
+    pub glass_input_focus_bg: Color32,
+    pub inner_highlight: Color32,
+    pub seek_track: Color32,
+    pub mini_seek_track: Color32,
+    pub volume_track: Color32,
+    pub thumb_fill: Color32,
     pub text_primary: Color32,
     pub text_sub: Color32,
     pub line_hair: Color32,
-    pub button_text_on_accent: Color32,
     pub play_btn_bg: Color32,
+    pub play_btn_hover_bg: Color32,
+    pub play_btn_border: Color32,
     pub play_btn_fg: Color32,
+    pub dot_idle: Color32,
     pub error_text: Color32,
     pub veil_top: Color32,
     pub veil_mid: Color32,
@@ -37,31 +70,46 @@ pub struct ThemePalette {
 
 impl ThemePalette {
     pub fn from_mode(mode: ThemeMode, lightweight: bool, accent: Color32) -> Self {
+        let play_btn_bg = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 41);
+        let play_btn_hover_bg =
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 66);
+        let play_btn_border =
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 97);
+
         match mode {
             ThemeMode::Dark => Self {
                 mode,
                 lightweight,
                 accent,
-                base_bg: Color32::from_rgb(13, 12, 19),
-                sidebar_bg: if lightweight {
-                    Color32::from_rgb(14, 13, 21)
-                } else {
-                    Color32::from_rgba_unmultiplied(10, 9, 16, 164)
-                },
-                topbar_bg: if lightweight {
+                base_bg: if lightweight {
                     Color32::from_rgb(16, 15, 24)
                 } else {
-                    Color32::from_rgba_unmultiplied(13, 12, 20, 140)
+                    Color32::from_rgb(13, 12, 19)
+                },
+                sidebar_bg: if lightweight {
+                    Color32::from_rgb(20, 19, 30)
+                } else {
+                    Color32::from_rgba_unmultiplied(10, 9, 16, 163)
+                },
+                topbar_bg: if lightweight {
+                    Color32::from_rgb(20, 19, 30)
+                } else {
+                    Color32::from_rgba_unmultiplied(13, 12, 20, 138)
                 },
                 playerbar_bg: if lightweight {
-                    Color32::from_rgb(14, 13, 21)
+                    Color32::from_rgb(22, 21, 34)
                 } else {
-                    Color32::from_rgba_unmultiplied(13, 12, 20, 188)
+                    Color32::from_rgba_unmultiplied(13, 12, 20, 184)
                 },
                 sidepanel_bg: if lightweight {
-                    Color32::from_rgb(17, 16, 26)
+                    Color32::from_rgb(21, 20, 32)
                 } else {
-                    Color32::from_rgba_unmultiplied(13, 12, 20, 224)
+                    Color32::from_rgba_unmultiplied(13, 12, 20, 230)
+                },
+                modal_bg: if lightweight {
+                    Color32::from_rgb(25, 24, 39)
+                } else {
+                    Color32::from_rgba_unmultiplied(20, 18, 32, 245)
                 },
                 card_bg: if lightweight {
                     Color32::from_rgb(24, 22, 36)
@@ -71,19 +119,31 @@ impl ThemePalette {
                 card_hover_bg: if lightweight {
                     Color32::from_rgb(35, 32, 52)
                 } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 28)
                 },
                 glass_input_bg: if lightweight {
                     Color32::from_rgb(26, 24, 38)
                 } else {
                     Color32::from_rgba_unmultiplied(255, 255, 255, 18)
                 },
+                glass_input_focus_bg: if lightweight {
+                    Color32::from_rgb(35, 32, 52)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+                },
+                inner_highlight: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+                seek_track: Color32::from_rgba_unmultiplied(255, 255, 255, 41),
+                mini_seek_track: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+                volume_track: Color32::from_rgba_unmultiplied(255, 255, 255, 46),
+                thumb_fill: Color32::WHITE,
                 text_primary: Color32::from_rgb(246, 243, 255),
                 text_sub: Color32::from_rgba_unmultiplied(246, 243, 255, 158),
                 line_hair: Color32::from_rgba_unmultiplied(255, 255, 255, 36),
-                button_text_on_accent: Color32::from_rgb(13, 12, 19),
-                play_btn_bg: Color32::from_rgb(246, 243, 255),
-                play_btn_fg: Color32::from_rgb(13, 12, 19),
+                play_btn_bg,
+                play_btn_hover_bg,
+                play_btn_border,
+                play_btn_fg: Color32::from_rgb(246, 243, 255),
+                dot_idle: Color32::from_rgb(111, 106, 128),
                 error_text: Color32::from_rgb(248, 113, 113),
                 veil_top: Color32::from_rgba_unmultiplied(10, 9, 15, 102),
                 veil_mid: Color32::from_rgba_unmultiplied(10, 9, 15, 163),
@@ -93,52 +153,73 @@ impl ThemePalette {
                 mode,
                 lightweight,
                 accent,
-                base_bg: Color32::from_rgb(243, 241, 249),
-                sidebar_bg: if lightweight {
-                    Color32::from_rgb(236, 233, 245)
+                base_bg: if lightweight {
+                    Color32::from_rgb(242, 240, 248)
                 } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 152)
+                    Color32::from_rgb(239, 237, 246)
+                },
+                sidebar_bg: if lightweight {
+                    Color32::from_rgb(246, 244, 251)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 133)
                 },
                 topbar_bg: if lightweight {
-                    Color32::from_rgb(240, 238, 248)
+                    Color32::from_rgb(246, 244, 251)
                 } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 146)
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 128)
                 },
                 playerbar_bg: if lightweight {
-                    Color32::from_rgb(236, 233, 245)
+                    Color32::from_rgb(243, 241, 250)
                 } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 192)
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 158)
                 },
                 sidepanel_bg: if lightweight {
                     Color32::from_rgb(247, 245, 252)
                 } else {
                     Color32::from_rgba_unmultiplied(250, 249, 253, 235)
                 },
+                modal_bg: if lightweight {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 247)
+                },
                 card_bg: if lightweight {
                     Color32::from_rgb(232, 229, 242)
                 } else {
-                    Color32::from_rgba_unmultiplied(34, 30, 46, 14)
+                    Color32::from_rgba_unmultiplied(34, 30, 46, 13)
                 },
                 card_hover_bg: if lightweight {
                     Color32::from_rgb(220, 216, 234)
                 } else {
-                    Color32::from_rgba_unmultiplied(34, 30, 46, 24)
+                    Color32::from_rgba_unmultiplied(34, 30, 46, 18)
                 },
                 glass_input_bg: if lightweight {
                     Color32::from_rgb(234, 231, 244)
                 } else {
-                    Color32::from_rgba_unmultiplied(34, 30, 46, 14)
+                    Color32::from_rgba_unmultiplied(34, 30, 46, 13)
                 },
+                glass_input_focus_bg: if lightweight {
+                    Color32::from_rgb(226, 222, 238)
+                } else {
+                    Color32::from_rgba_unmultiplied(34, 30, 46, 18)
+                },
+                inner_highlight: Color32::from_rgba_unmultiplied(255, 255, 255, 160),
+                seek_track: Color32::from_rgba_unmultiplied(34, 30, 46, 41),
+                mini_seek_track: Color32::from_rgba_unmultiplied(34, 30, 46, 31),
+                volume_track: Color32::from_rgba_unmultiplied(34, 30, 46, 51),
+                thumb_fill: Color32::WHITE,
                 text_primary: Color32::from_rgb(34, 30, 46),
-                text_sub: Color32::from_rgba_unmultiplied(34, 30, 46, 162),
+                text_sub: Color32::from_rgba_unmultiplied(34, 30, 46, 158),
                 line_hair: Color32::from_rgba_unmultiplied(34, 30, 46, 36),
-                button_text_on_accent: Color32::from_rgb(255, 255, 255),
-                play_btn_bg: Color32::from_rgb(34, 30, 46),
-                play_btn_fg: Color32::from_rgb(255, 255, 255),
+                play_btn_bg,
+                play_btn_hover_bg,
+                play_btn_border,
+                play_btn_fg: Color32::from_rgb(34, 30, 46),
+                dot_idle: Color32::from_rgb(138, 132, 156),
                 error_text: Color32::from_rgb(198, 40, 40),
-                veil_top: Color32::from_rgba_unmultiplied(247, 245, 252, 150),
-                veil_mid: Color32::from_rgba_unmultiplied(244, 242, 250, 180),
-                veil_bot: Color32::from_rgba_unmultiplied(238, 235, 247, 215),
+                veil_top: Color32::from_rgba_unmultiplied(255, 255, 255, 56),
+                veil_mid: Color32::from_rgba_unmultiplied(255, 255, 255, 115),
+                veil_bot: Color32::from_rgba_unmultiplied(247, 245, 252, 199),
             },
         }
     }
@@ -200,11 +281,11 @@ fn build_ambient_gradient_image(mode: ThemeMode, accent: Color32) -> ColorImage 
             0.12_f32,
         ),
         ThemeMode::Light => (
-            [246.0, 244.0, 251.0],
-            [237.0, 234.0, 246.0],
-            [229.0, 224.0, 242.0],
-            0.15_f32,
-            0.09_f32,
+            [248.0, 246.0, 252.0], // #f8f6fc
+            [239.0, 237.0, 246.0], // #efedf6
+            [231.0, 227.0, 240.0], // #e7e3f0
+            0.22_f32,
+            0.14_f32,
         ),
     };
 
@@ -379,7 +460,7 @@ pub fn paint_ambient_backdrop(
     };
     let star_scale = match p.mode {
         ThemeMode::Dark => 1.0_f32,
-        ThemeMode::Light => 0.35_f32,
+        ThemeMode::Light => 0.16_f32,
     };
     for _ in 0..56 {
         let r = if next_rand() < 0.85 { 0.9 } else { 1.4 };
