@@ -1,5 +1,6 @@
 mod artwork;
 mod fonts;
+mod icons;
 mod theme;
 mod ui;
 
