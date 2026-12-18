@@ -551,6 +551,120 @@ pub fn paint_sleep_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.line_segment([c, Pos2::new(c.x + r * 0.45, c.y + r * 0.25)], Stroke::new(sw, color));
 }
 
+/// House icon matching `#homeBtn` SVG in `index.html`.
+pub fn paint_home_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    let roof = vec![
+        Pos2::new(rect.left() + w * 0.50, rect.top() + h * 0.14),
+        Pos2::new(rect.left() + w * 0.88, rect.top() + h * 0.48),
+        Pos2::new(rect.left() + w * 0.76, rect.top() + h * 0.48),
+        Pos2::new(rect.left() + w * 0.76, rect.top() + h * 0.84),
+        Pos2::new(rect.left() + w * 0.58, rect.top() + h * 0.84),
+        Pos2::new(rect.left() + w * 0.58, rect.top() + h * 0.60),
+        Pos2::new(rect.left() + w * 0.42, rect.top() + h * 0.60),
+        Pos2::new(rect.left() + w * 0.42, rect.top() + h * 0.84),
+        Pos2::new(rect.left() + w * 0.24, rect.top() + h * 0.84),
+        Pos2::new(rect.left() + w * 0.24, rect.top() + h * 0.48),
+        Pos2::new(rect.left() + w * 0.12, rect.top() + h * 0.48),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        vec![roof[0], roof[1], roof[10]],
+        color,
+        Stroke::NONE,
+    ));
+    painter.rect_filled(
+        Rect::from_min_max(roof[9], Pos2::new(roof[7].x, roof[7].y)),
+        CornerRadius::same(1),
+        color,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(roof[4].x, roof[2].y),
+            Pos2::new(roof[3].x, roof[3].y),
+        ),
+        CornerRadius::same(1),
+        color,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(roof[9].x, roof[9].y),
+            Pos2::new(roof[2].x, roof[6].y),
+        ),
+        CornerRadius::ZERO,
+        color,
+    );
+}
+
+/// 3 vertical bars matching `#statsBtn` SVG in `index.html`.
+pub fn paint_stats_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    let bar_w = (w * 0.15).max(2.0);
+    let bottom = rect.top() + h * 0.80;
+    let specs = [(0.24, 0.46), (0.50, 0.22), (0.76, 0.58)];
+    for (x_frac, top_frac) in specs {
+        let cx = rect.left() + w * x_frac;
+        let r = Rect::from_min_max(
+            Pos2::new(cx - bar_w * 0.5, rect.top() + h * top_frac),
+            Pos2::new(cx + bar_w * 0.5, bottom),
+        );
+        painter.rect_filled(r, CornerRadius::same(1), color);
+    }
+}
+
+/// Sharp 3-line lyrics / caption icon.
+pub fn paint_lyrics_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    let sw = (w * 0.10).max(1.5);
+    let l = rect.left() + w * 0.16;
+    let lines = [(0.28, 0.68), (0.50, 0.52), (0.72, 0.60)];
+    for (y_frac, len_frac) in lines {
+        let y = rect.top() + h * y_frac;
+        painter.line_segment(
+            [Pos2::new(l, y), Pos2::new(l + w * len_frac, y)],
+            Stroke::new(sw, color),
+        );
+    }
+}
+
+/// Left triangle navigation arrow matching `#navBack` in `index.html`.
+pub fn paint_back_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    let pts = vec![
+        Pos2::new(rect.left() + w * 0.30, rect.top() + h * 0.50),
+        Pos2::new(rect.left() + w * 0.66, rect.top() + h * 0.22),
+        Pos2::new(rect.left() + w * 0.66, rect.top() + h * 0.78),
+    ];
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
+/// Right triangle navigation arrow matching `#navForward` in `index.html`.
+pub fn paint_forward_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    let pts = vec![
+        Pos2::new(rect.left() + w * 0.70, rect.top() + h * 0.50),
+        Pos2::new(rect.left() + w * 0.34, rect.top() + h * 0.22),
+        Pos2::new(rect.left() + w * 0.34, rect.top() + h * 0.78),
+    ];
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
+/// Minimalist person silhouette for artist avatar fallback.
+pub fn paint_artist_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height());
+    painter.circle_filled(Pos2::new(c.x, rect.top() + s * 0.36), s * 0.16, color);
+    let shoulders = Rect::from_center_size(
+        Pos2::new(c.x, rect.top() + s * 0.72),
+        Vec2::new(s * 0.52, s * 0.26),
+    );
+    painter.rect_filled(shoulders, CornerRadius::same((s * 0.13) as u8), color);
+}
+
 /// Disc outline placeholder matching `#artPlaceholder` SVG in `index.html`.
 pub fn paint_art_placeholder_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     let c = rect.center();

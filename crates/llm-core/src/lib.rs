@@ -6,7 +6,11 @@ pub struct Track {
     pub id: String,
     pub title: String,
     pub artists: Vec<String>,
+    #[serde(default)]
+    pub artist_id: Option<String>,
     pub album: Option<String>,
+    #[serde(default)]
+    pub album_id: Option<String>,
     pub duration_secs: Option<u64>,
     pub thumbnail_url: Option<String>,
 }
@@ -366,6 +370,37 @@ impl QueueState {
         self.current_index = None;
     }
 
+    /// Replaces the entire queue with `tracks`, optionally shuffling, and jumps to `start_idx`.
+    pub fn replace_with_tracks(
+        &mut self,
+        mut tracks: Vec<Track>,
+        start_idx: usize,
+        shuffle: bool,
+    ) -> Option<&Track> {
+        if tracks.is_empty() {
+            self.clear_all();
+            return None;
+        }
+        self.shuffle = shuffle;
+        if shuffle && tracks.len() > 1 {
+            // Keep requested start track first when start_idx is valid, or shuffle all.
+            if start_idx < tracks.len() && start_idx > 0 {
+                tracks.swap(0, start_idx);
+            }
+            for i in (1..tracks.len()).rev() {
+                let j = self.next_rand_usize(i + 1);
+                tracks.swap(i, j);
+            }
+            self.items = tracks;
+            self.current_index = Some(0);
+        } else {
+            let idx = start_idx.min(tracks.len() - 1);
+            self.items = tracks;
+            self.current_index = Some(idx);
+        }
+        self.current()
+    }
+
     /// Advances to the next track according to `repeat` and `shuffle`.
     pub fn advance_next(&mut self) -> Option<&Track> {
         let len = self.items.len();
@@ -495,6 +530,330 @@ pub fn format_duration(secs: u64) -> String {
     }
 }
 
+/// Search category filter matching YouTube Music / Lunar Music.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchFilter {
+    #[default]
+    All,
+    Tracks,
+    Videos,
+    Albums,
+    Artists,
+    Playlists,
+}
+
+impl SearchFilter {
+    pub fn all_variants() -> &'static [Self] {
+        &[
+            Self::All,
+            Self::Tracks,
+            Self::Videos,
+            Self::Albums,
+            Self::Artists,
+            Self::Playlists,
+        ]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "すべて",
+            Self::Tracks => "曲",
+            Self::Videos => "ビデオ",
+            Self::Albums => "アルバム",
+            Self::Artists => "アーティスト",
+            Self::Playlists => "プレイリスト",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistSummary {
+    pub id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub subscriber_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumSummary {
+    pub id: String,
+    pub name: String,
+    pub artists: Vec<String>,
+    pub artist_id: Option<String>,
+    pub year: Option<u16>,
+    pub cover_url: Option<String>,
+    pub album_type: String,
+}
+
+impl AlbumSummary {
+    pub fn artists_display(&self) -> String {
+        if self.artists.is_empty() {
+            "Unknown Artist".to_string()
+        } else {
+            self.artists.join(", ")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistSummary {
+    pub id: String,
+    pub name: String,
+    pub author: Option<String>,
+    pub track_count: Option<u64>,
+    pub thumbnail_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchResultItem {
+    Track(Track),
+    Album(AlbumSummary),
+    Artist(ArtistSummary),
+    Playlist(PlaylistSummary),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchResults {
+    pub filter: SearchFilter,
+    pub top_result: Option<SearchResultItem>,
+    pub items: Vec<SearchResultItem>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HomeFeed {
+    pub quick_picks: Vec<Track>,
+    pub trending_tracks: Vec<Track>,
+    pub new_albums: Vec<AlbumSummary>,
+    pub top_artists: Vec<ArtistSummary>,
+    pub chart_playlists: Vec<PlaylistSummary>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ArtistDetail {
+    pub id: String,
+    pub name: String,
+    pub header_image_url: Option<String>,
+    pub description: Option<String>,
+    pub subscriber_count: Option<u64>,
+    pub tracks: Vec<Track>,
+    pub albums: Vec<AlbumSummary>,
+    pub playlists: Vec<PlaylistSummary>,
+    pub similar_artists: Vec<ArtistSummary>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AlbumDetail {
+    pub id: String,
+    pub name: String,
+    pub artists: Vec<String>,
+    pub artist_id: Option<String>,
+    pub year: Option<u16>,
+    pub cover_url: Option<String>,
+    pub description: Option<String>,
+    pub album_type: String,
+    pub tracks: Vec<Track>,
+}
+
+impl AlbumDetail {
+    pub fn artists_display(&self) -> String {
+        if self.artists.is_empty() {
+            "Unknown Artist".to_string()
+        } else {
+            self.artists.join(", ")
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlaylistDetail {
+    pub id: String,
+    pub name: String,
+    pub author: Option<String>,
+    pub description: Option<String>,
+    pub track_count: Option<u64>,
+    pub thumbnail_url: Option<String>,
+    pub tracks: Vec<Track>,
+}
+
+/// A single timestamped lyric line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LyricLine {
+    pub time_secs: f64,
+    pub text: String,
+}
+
+/// Synced and/or plain lyrics payload.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LyricsData {
+    pub synced: Vec<LyricLine>,
+    pub plain: Vec<String>,
+    pub source: Option<String>,
+}
+
+/// Parses LRC formatted synced lyrics (`[mm:ss.xx]` or `[mm:ss.xxx]`).
+pub fn parse_lrc(raw: &str) -> Vec<LyricLine> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let mut rest = line.trim();
+        if rest.is_empty() {
+            continue;
+        }
+        let mut timestamps = Vec::new();
+        while rest.starts_with('[') {
+            let Some(close) = rest.find(']') else {
+                break;
+            };
+            let tag = &rest[1..close];
+            if let Some(secs) = parse_lrc_timestamp(tag) {
+                timestamps.push(secs);
+                rest = rest[close + 1..].trim_start();
+            } else {
+                // Metadata tag like [ar:Artist] or [ti:Title]
+                if timestamps.is_empty() {
+                    rest = "";
+                }
+                break;
+            }
+        }
+        if timestamps.is_empty() {
+            continue;
+        }
+        let text = if rest.is_empty() {
+            "♪".to_string()
+        } else {
+            rest.to_string()
+        };
+        for time_secs in timestamps {
+            out.push(LyricLine {
+                time_secs,
+                text: text.clone(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.time_secs.total_cmp(&b.time_secs));
+    out
+}
+
+fn parse_lrc_timestamp(tag: &str) -> Option<f64> {
+    let (min_str, sec_str) = tag.split_once(':')?;
+    let mins: f64 = min_str.trim().parse().ok()?;
+    let secs: f64 = sec_str.trim().parse().ok()?;
+    if mins < 0.0 || secs < 0.0 {
+        return None;
+    }
+    Some(mins * 60.0 + secs)
+}
+
+/// Returns the active lyric line index for `pos_secs` and per-track `offset_ms`.
+///
+/// Clicking a lyric line seeks to `line.time_secs + offset_secs`, so the active
+/// line at `pos_secs` is the last line with `line.time_secs <= pos_secs - offset_secs`.
+pub fn compute_active_lyric_index(
+    lines: &[LyricLine],
+    pos_secs: f64,
+    offset_ms: i64,
+) -> Option<usize> {
+    if lines.is_empty() {
+        return None;
+    }
+    let effective = pos_secs - (offset_ms as f64 / 1000.0);
+    let mut active = None;
+    for (i, line) in lines.iter().enumerate() {
+        if line.time_secs <= effective + 0.05 {
+            active = Some(i);
+        } else {
+            break;
+        }
+    }
+    active
+}
+
+/// Time range filter for local listening statistics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StatsRange {
+    Days7,
+    #[default]
+    Days30,
+    Days365,
+    All,
+}
+
+impl StatsRange {
+    pub fn all_variants() -> &'static [Self] {
+        &[Self::Days7, Self::Days30, Self::Days365, Self::All]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Days7 => "今週",
+            Self::Days30 => "今月",
+            Self::Days365 => "今年",
+            Self::All => "全期間",
+        }
+    }
+
+    pub fn cutoff_epoch_secs(self, now_secs: i64) -> Option<i64> {
+        match self {
+            Self::Days7 => Some(now_secs - 7 * 86_400),
+            Self::Days30 => Some(now_secs - 30 * 86_400),
+            Self::Days365 => Some(now_secs - 365 * 86_400),
+            Self::All => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopTrackStat {
+    pub video_id: String,
+    pub title: String,
+    pub artist: String,
+    pub thumbnail_url: Option<String>,
+    pub plays: u64,
+    pub total_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopArtistStat {
+    pub artist_name: String,
+    pub artist_id: Option<String>,
+    pub avatar_url: Option<String>,
+    pub plays: u64,
+    pub total_secs: u64,
+    pub track_count: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ListeningStats {
+    pub range: StatsRange,
+    pub total_plays: u64,
+    pub total_secs: u64,
+    pub unique_tracks: u64,
+    pub unique_artists: u64,
+    pub streak_days: u64,
+    pub peak_hour: Option<usize>,
+    pub hourly_secs: [u64; 24],
+    pub weekday_secs: [u64; 7],
+    pub top_tracks: Vec<TopTrackStat>,
+    pub top_artists: Vec<TopArtistStat>,
+}
+
+/// Formats listening duration in Japanese matching `LunarMusic` (`stats-page.js`).
+pub fn format_listening_duration(secs: u64) -> String {
+    if secs < 60 {
+        return format!("{}秒", secs);
+    }
+    let total_min = secs / 60;
+    let h = total_min / 60;
+    let m = total_min % 60;
+    if h == 0 {
+        format!("{}分", m)
+    } else if m > 0 {
+        format!("{}時間 {}分", h, m)
+    } else {
+        format!("{}時間", h)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,7 +870,9 @@ mod tests {
             id: id.to_string(),
             title: format!("Title {}", id),
             artists: vec!["Artist".to_string()],
+            artist_id: None,
             album: None,
+            album_id: None,
             duration_secs: Some(180),
             thumbnail_url: None,
         }
@@ -582,5 +943,36 @@ mod tests {
         q.enqueue_end(dummy_track("d"));
         q.clear_upcoming();
         assert_eq!(q.items.len(), 1);
+    }
+
+    #[test]
+    fn parse_lrc_and_compute_active_line() {
+        let raw = "[ti:Song]\n[00:10.50]First line\n[00:20.00][00:35.00]Repeated chorus\n";
+        let lines = parse_lrc(raw);
+        assert_eq!(lines.len(), 3);
+        assert!((lines[0].time_secs - 10.5).abs() < 1e-6);
+        assert_eq!(lines[0].text, "First line");
+        assert!((lines[1].time_secs - 20.0).abs() < 1e-6);
+        assert!((lines[2].time_secs - 35.0).abs() < 1e-6);
+
+        assert_eq!(compute_active_lyric_index(&lines, 5.0, 0), None);
+        assert_eq!(compute_active_lyric_index(&lines, 12.0, 0), Some(0));
+        // +2500ms offset delays lyrics by 2.5s -> at 12.0s, effective = 9.5s (<10.5)
+        assert_eq!(compute_active_lyric_index(&lines, 12.0, 2500), None);
+        assert_eq!(compute_active_lyric_index(&lines, 21.0, 0), Some(1));
+    }
+
+    #[test]
+    fn listening_duration_formatting_and_replace_queue() {
+        assert_eq!(format_listening_duration(45), "45秒");
+        assert_eq!(format_listening_duration(125), "2分");
+        assert_eq!(format_listening_duration(3600), "1時間");
+        assert_eq!(format_listening_duration(3720), "1時間 2分");
+
+        let mut q = QueueState::new();
+        let tracks = vec![dummy_track("1"), dummy_track("2"), dummy_track("3")];
+        let cur = q.replace_with_tracks(tracks, 1, false).unwrap();
+        assert_eq!(cur.id, "2");
+        assert_eq!(q.current_index, Some(1));
     }
 }

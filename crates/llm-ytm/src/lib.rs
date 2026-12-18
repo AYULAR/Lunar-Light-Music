@@ -1,9 +1,18 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::process::Command;
+use std::time::Duration;
 
-use llm_core::{AudioSourceResolver, ResolvedAudioStream, Track};
+use llm_core::{
+    parse_lrc, AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, AudioSourceResolver,
+    HomeFeed, LyricsData, PlaylistDetail, PlaylistSummary, ResolvedAudioStream, SearchFilter,
+    SearchResultItem, SearchResults, Track,
+};
 use rustypipe::client::RustyPipe;
+use rustypipe::model::richtext::ToPlaintext;
+use rustypipe::model::{
+    AlbumItem, AlbumType, ArtistItem, MusicItem, MusicPlaylistItem, Thumbnail, TrackItem,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -139,6 +148,95 @@ impl AudioSourceResolver for YtDlpResolver {
 #[derive(Clone)]
 pub struct YtmClient {
     rp: RustyPipe,
+    http: reqwest::Client,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LrcLibResponse {
+    synced_lyrics: Option<String>,
+    plain_lyrics: Option<String>,
+}
+
+fn best_thumbnail(thumbs: &[Thumbnail]) -> Option<String> {
+    thumbs
+        .iter()
+        .max_by_key(|t| t.width)
+        .map(|t| t.url.clone())
+}
+
+fn album_type_label(t: AlbumType) -> String {
+    match t {
+        AlbumType::Single => "シングル".to_string(),
+        AlbumType::Ep => "EP".to_string(),
+        AlbumType::Album => "アルバム".to_string(),
+        AlbumType::Audiobook => "オーディオブック".to_string(),
+        AlbumType::Show => "番組".to_string(),
+        _ => "アルバム".to_string(),
+    }
+}
+
+fn convert_track(item: TrackItem) -> Track {
+    let thumbnail_url = best_thumbnail(&item.cover);
+    let artist_id = item
+        .artist_id
+        .or_else(|| item.artists.iter().find_map(|a| a.id.clone()));
+    let album_id = item.album.as_ref().map(|a| a.id.clone());
+    Track {
+        id: item.id,
+        title: item.name,
+        artists: item.artists.into_iter().map(|a| a.name).collect(),
+        artist_id,
+        album: item.album.map(|a| a.name),
+        album_id,
+        duration_secs: item.duration.map(|d| d as u64),
+        thumbnail_url,
+    }
+}
+
+fn convert_album(item: AlbumItem) -> AlbumSummary {
+    let cover_url = best_thumbnail(&item.cover);
+    let artist_id = item
+        .artist_id
+        .or_else(|| item.artists.iter().find_map(|a| a.id.clone()));
+    AlbumSummary {
+        id: item.id,
+        name: item.name,
+        artists: item.artists.into_iter().map(|a| a.name).collect(),
+        artist_id,
+        year: item.year,
+        cover_url,
+        album_type: album_type_label(item.album_type),
+    }
+}
+
+fn convert_artist(item: ArtistItem) -> ArtistSummary {
+    ArtistSummary {
+        id: item.id,
+        name: item.name,
+        avatar_url: best_thumbnail(&item.avatar),
+        subscriber_count: item.subscriber_count,
+    }
+}
+
+fn convert_playlist(item: MusicPlaylistItem) -> PlaylistSummary {
+    PlaylistSummary {
+        id: item.id,
+        name: item.name,
+        author: item.channel.map(|c| c.name),
+        track_count: item.track_count,
+        thumbnail_url: best_thumbnail(&item.thumbnail),
+    }
+}
+
+fn convert_music_item(item: MusicItem) -> Option<SearchResultItem> {
+    match item {
+        MusicItem::Track(t) => Some(SearchResultItem::Track(convert_track(t))),
+        MusicItem::Album(a) => Some(SearchResultItem::Album(convert_album(a))),
+        MusicItem::Artist(a) => Some(SearchResultItem::Artist(convert_artist(a))),
+        MusicItem::Playlist(p) => Some(SearchResultItem::Playlist(convert_playlist(p))),
+        MusicItem::User(_) => None,
+    }
 }
 
 impl YtmClient {
@@ -151,7 +249,12 @@ impl YtmClient {
             .storage_dir(&storage_dir)
             .build()
             .map_err(|e| format!("Failed to build RustyPipe client: {}", e))?;
-        Ok(Self { rp })
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(6))
+            .user_agent("LunarLightMusic/0.1 (unofficial desktop client)")
+            .build()
+            .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+        Ok(Self { rp, http })
     }
 
     /// Searches YouTube Music tracks for the given query string.
@@ -168,27 +271,409 @@ impl YtmClient {
             .await
             .map_err(|e| format!("YouTube Music search failed: {}", e))?;
 
-        let tracks = res
-            .items
-            .items
-            .into_iter()
-            .map(|item| {
-                let thumbnail_url = item
-                    .cover
-                    .iter()
-                    .max_by_key(|t| t.width)
-                    .map(|t| t.url.clone());
-                Track {
-                    id: item.id,
-                    title: item.name,
-                    artists: item.artists.into_iter().map(|a| a.name).collect(),
-                    album: item.album.map(|a| a.name),
-                    duration_secs: item.duration.map(|d| d as u64),
-                    thumbnail_url,
-                }
-            })
-            .collect();
+        Ok(res.items.items.into_iter().map(convert_track).collect())
+    }
 
-        Ok(tracks)
+    /// Searches YouTube Music with a category filter (`All`, `Tracks`, `Videos`, `Albums`, `Artists`, `Playlists`).
+    pub async fn search_filtered(
+        &self,
+        query: &str,
+        filter: SearchFilter,
+    ) -> Result<SearchResults, String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(SearchResults {
+                filter,
+                top_result: None,
+                items: Vec::new(),
+            });
+        }
+
+        let q = self.rp.query();
+        match filter {
+            SearchFilter::All => {
+                let res = q
+                    .music_search_main(trimmed)
+                    .await
+                    .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+                let mut converted: Vec<SearchResultItem> = res
+                    .items
+                    .items
+                    .into_iter()
+                    .filter_map(convert_music_item)
+                    .collect();
+                let top_result = if !converted.is_empty() {
+                    Some(converted.remove(0))
+                } else {
+                    None
+                };
+                Ok(SearchResults {
+                    filter,
+                    top_result,
+                    items: converted,
+                })
+            }
+            SearchFilter::Tracks => {
+                let res = q
+                    .music_search_tracks(trimmed)
+                    .await
+                    .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+                Ok(SearchResults {
+                    filter,
+                    top_result: None,
+                    items: res
+                        .items
+                        .items
+                        .into_iter()
+                        .map(|t| SearchResultItem::Track(convert_track(t)))
+                        .collect(),
+                })
+            }
+            SearchFilter::Videos => {
+                let res = q
+                    .music_search_videos(trimmed)
+                    .await
+                    .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+                Ok(SearchResults {
+                    filter,
+                    top_result: None,
+                    items: res
+                        .items
+                        .items
+                        .into_iter()
+                        .map(|t| SearchResultItem::Track(convert_track(t)))
+                        .collect(),
+                })
+            }
+            SearchFilter::Albums => {
+                let res = q
+                    .music_search_albums(trimmed)
+                    .await
+                    .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+                Ok(SearchResults {
+                    filter,
+                    top_result: None,
+                    items: res
+                        .items
+                        .items
+                        .into_iter()
+                        .map(|a| SearchResultItem::Album(convert_album(a)))
+                        .collect(),
+                })
+            }
+            SearchFilter::Artists => {
+                let res = q
+                    .music_search_artists(trimmed)
+                    .await
+                    .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+                Ok(SearchResults {
+                    filter,
+                    top_result: None,
+                    items: res
+                        .items
+                        .items
+                        .into_iter()
+                        .map(|a| SearchResultItem::Artist(convert_artist(a)))
+                        .collect(),
+                })
+            }
+            SearchFilter::Playlists => {
+                let res = q
+                    .music_search_playlists(trimmed, false)
+                    .await
+                    .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+                Ok(SearchResults {
+                    filter,
+                    top_result: None,
+                    items: res
+                        .items
+                        .items
+                        .into_iter()
+                        .map(|p| SearchResultItem::Playlist(convert_playlist(p)))
+                        .collect(),
+                })
+            }
+        }
+    }
+
+    /// Fetches the Home explore feed (Quick Picks, New Albums, Top Artists, Trending Tracks).
+    pub async fn fetch_home_feed(&self) -> Result<HomeFeed, String> {
+        let q_charts = self.rp.query();
+        let q_albums = self.rp.query();
+        let q_videos = self.rp.query();
+        let (charts_res, albums_res, videos_res) = tokio::join!(
+            q_charts.music_charts(None),
+            q_albums.music_new_albums(),
+            q_videos.music_new_videos(),
+        );
+
+        let mut feed = HomeFeed::default();
+        let mut any_ok = false;
+
+        if let Ok(charts) = charts_res {
+            any_ok = true;
+            for t in charts.top_tracks {
+                feed.quick_picks.push(convert_track(t));
+            }
+            for t in charts.trending_tracks {
+                feed.trending_tracks.push(convert_track(t));
+            }
+            feed.top_artists = charts
+                .artists
+                .into_iter()
+                .take(12)
+                .map(convert_artist)
+                .collect();
+            feed.chart_playlists = charts
+                .playlists
+                .into_iter()
+                .take(12)
+                .map(convert_playlist)
+                .collect();
+        }
+
+        if let Ok(albums) = albums_res {
+            any_ok = true;
+            feed.new_albums = albums.into_iter().take(16).map(convert_album).collect();
+        }
+
+        if let Ok(videos) = videos_res {
+            any_ok = true;
+            let mut seen: HashSet<String> =
+                feed.quick_picks.iter().map(|t| t.id.clone()).collect();
+            for v in videos {
+                let tr = convert_track(v);
+                if seen.insert(tr.id.clone()) && feed.quick_picks.len() < 12 {
+                    feed.quick_picks.push(tr.clone());
+                }
+                if feed.trending_tracks.len() < 20 {
+                    feed.trending_tracks.push(tr);
+                }
+            }
+        }
+
+        feed.quick_picks.truncate(12);
+
+        if !any_ok {
+            return Err("ホームフィードの取得に失敗しました".to_string());
+        }
+        Ok(feed)
+    }
+
+    /// Fetches full artist detail page data.
+    pub async fn fetch_artist_detail(&self, artist_id: &str) -> Result<ArtistDetail, String> {
+        let a = self
+            .rp
+            .query()
+            .music_artist(artist_id, false)
+            .await
+            .map_err(|e| format!("Failed to load artist {}: {}", artist_id, e))?;
+        Ok(ArtistDetail {
+            id: a.id,
+            name: a.name,
+            header_image_url: best_thumbnail(&a.header_image),
+            description: a.description,
+            subscriber_count: a.subscriber_count,
+            tracks: a.tracks.into_iter().map(convert_track).collect(),
+            albums: a.albums.into_iter().map(convert_album).collect(),
+            playlists: a.playlists.into_iter().map(convert_playlist).collect(),
+            similar_artists: a.similar_artists.into_iter().map(convert_artist).collect(),
+        })
+    }
+
+    /// Fetches full album detail page data.
+    pub async fn fetch_album_detail(&self, album_id: &str) -> Result<AlbumDetail, String> {
+        let a = self
+            .rp
+            .query()
+            .music_album(album_id)
+            .await
+            .map_err(|e| format!("Failed to load album {}: {}", album_id, e))?;
+        let cover_url = best_thumbnail(&a.cover);
+        let artist_id = a
+            .artist_id
+            .or_else(|| a.artists.iter().find_map(|ar| ar.id.clone()));
+        let album_name = a.name.clone();
+        let album_id_val = a.id.clone();
+        let mut tracks: Vec<Track> = a.tracks.into_iter().map(convert_track).collect();
+        for t in &mut tracks {
+            if t.thumbnail_url.is_none() {
+                t.thumbnail_url = cover_url.clone();
+            }
+            if t.album.is_none() {
+                t.album = Some(album_name.clone());
+            }
+            if t.album_id.is_none() {
+                t.album_id = Some(album_id_val.clone());
+            }
+        }
+        Ok(AlbumDetail {
+            id: a.id,
+            name: a.name,
+            artists: a.artists.into_iter().map(|ar| ar.name).collect(),
+            artist_id,
+            year: a.year,
+            cover_url,
+            description: a.description.map(|r| r.to_plaintext()),
+            album_type: album_type_label(a.album_type),
+            tracks,
+        })
+    }
+
+    /// Fetches full playlist detail page data.
+    pub async fn fetch_playlist_detail(&self, playlist_id: &str) -> Result<PlaylistDetail, String> {
+        let p = self
+            .rp
+            .query()
+            .music_playlist(playlist_id)
+            .await
+            .map_err(|e| format!("Failed to load playlist {}: {}", playlist_id, e))?;
+        Ok(PlaylistDetail {
+            id: p.id,
+            name: p.name,
+            author: p.channel.map(|c| c.name),
+            description: p.description.map(|r| r.to_plaintext()),
+            track_count: p.track_count,
+            thumbnail_url: best_thumbnail(&p.thumbnail),
+            tracks: p.tracks.items.into_iter().map(convert_track).collect(),
+        })
+    }
+
+    /// Resolves an artist's profile avatar URL (never falls back to a track cover).
+    pub async fn resolve_artist_avatar(
+        &self,
+        artist_name: &str,
+        artist_id: Option<&str>,
+    ) -> Option<(Option<String>, String)> {
+        if let Ok(res) = self.rp.query().music_search_artists(artist_name).await {
+            let items = res.items.items;
+            let exact = artist_id
+                .and_then(|id| items.iter().find(|a| a.id == id))
+                .or_else(|| {
+                    items
+                        .iter()
+                        .find(|a| a.name.eq_ignore_ascii_case(artist_name))
+                })
+                .or_else(|| items.first());
+            if let Some(a) = exact {
+                if let Some(url) = best_thumbnail(&a.avatar) {
+                    return Some((Some(a.id.clone()), url));
+                }
+            }
+        }
+        if let Some(id) = artist_id {
+            if let Ok(detail) = self.rp.query().music_artist(id, false).await {
+                if let Some(url) = best_thumbnail(&detail.header_image) {
+                    return Some((Some(detail.id), url));
+                }
+            }
+        }
+        None
+    }
+
+    /// Fetches synced lyrics from LRCLIB, falling back to YouTube Music plain lyrics.
+    pub async fn fetch_lyrics(
+        &self,
+        video_id: &str,
+        title: &str,
+        artist: &str,
+        duration_secs: Option<u64>,
+    ) -> Result<LyricsData, String> {
+        let mut data = LyricsData::default();
+
+        // 1. Try LRCLIB exact match
+        let mut params = vec![("track_name", title.to_string())];
+        if !artist.trim().is_empty() {
+            params.push(("artist_name", artist.to_string()));
+        }
+        if let Some(d) = duration_secs.filter(|&d| d > 0) {
+            params.push(("duration", d.to_string()));
+        }
+
+        if let Ok(resp) = self
+            .http
+            .get("https://lrclib.net/api/get")
+            .query(&params)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(lrc) = resp.json::<LrcLibResponse>().await {
+                    Self::apply_lrclib(&mut data, lrc);
+                }
+            }
+        }
+
+        // 2. If exact match returned nothing, try LRCLIB search
+        if data.synced.is_empty() && data.plain.is_empty() && !title.trim().is_empty() {
+            let search_q = if artist.trim().is_empty() {
+                title.to_string()
+            } else {
+                format!("{} {}", title, artist)
+            };
+            if let Ok(resp) = self
+                .http
+                .get("https://lrclib.net/api/search")
+                .query(&[("q", search_q)])
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(list) = resp.json::<Vec<LrcLibResponse>>().await {
+                        if let Some(best) = list
+                            .into_iter()
+                            .find(|r| r.synced_lyrics.as_ref().is_some_and(|s| !s.is_empty()))
+                        {
+                            Self::apply_lrclib(&mut data, best);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback to YouTube Music plain lyrics if needed
+        if data.synced.is_empty() && data.plain.is_empty() {
+            if let Ok(details) = self.rp.query().music_details(video_id).await {
+                if let Some(lyrics_id) = details.lyrics_id {
+                    if let Ok(ytm_lyrics) = self.rp.query().music_lyrics(lyrics_id).await {
+                        let lines: Vec<String> = ytm_lyrics
+                            .body
+                            .lines()
+                            .map(|l| l.trim().to_string())
+                            .filter(|l| !l.is_empty())
+                            .collect();
+                        if !lines.is_empty() {
+                            data.plain = lines;
+                            data.source = Some("YouTube Music".to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(data)
+    }
+
+    fn apply_lrclib(data: &mut LyricsData, lrc: LrcLibResponse) {
+        if let Some(synced_raw) = lrc.synced_lyrics {
+            let parsed = parse_lrc(&synced_raw);
+            if !parsed.is_empty() {
+                data.synced = parsed;
+                data.source = Some("LRCLIB".to_string());
+            }
+        }
+        if let Some(plain_raw) = lrc.plain_lyrics {
+            let lines: Vec<String> = plain_raw
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            if !lines.is_empty() {
+                data.plain = lines;
+                if data.source.is_none() {
+                    data.source = Some("LRCLIB".to_string());
+                }
+            }
+        }
     }
 }

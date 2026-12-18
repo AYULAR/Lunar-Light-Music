@@ -3,13 +3,16 @@ mod fonts;
 mod icons;
 mod theme;
 mod ui;
+mod views_explore;
+mod views_lyrics;
+mod views_stats;
 mod visualizer;
 
 use std::sync::Arc;
 
 use egui::Vec2;
 use llm_audio::AudioEngine;
-use llm_storage::{DiskLruCache, ImageDiskCache, SettingsStore};
+use llm_storage::{DiskLruCache, ImageDiskCache, SettingsStore, SqliteStore};
 use llm_ytm::{YtDlpResolver, YtmClient};
 use ui::LunarApp;
 
@@ -21,6 +24,7 @@ fn main() -> eframe::Result<()> {
 
     let rt_handle = rt.handle().clone();
     let settings_store = SettingsStore::new_default().ok();
+    let sqlite_store = SqliteStore::new_default().ok().map(Arc::new);
     let initial_settings = settings_store
         .as_ref()
         .map(|s| s.load())
@@ -66,6 +70,7 @@ fn main() -> eframe::Result<()> {
                 audio_cache,
                 image_cache,
                 settings_store,
+                sqlite_store,
                 initial_settings,
             )))
         }),

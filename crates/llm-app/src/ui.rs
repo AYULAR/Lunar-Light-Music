@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -8,35 +8,66 @@ use egui::{
 };
 use llm_audio::{compute_effective_crossfade_sec, should_trigger_crossfade, AudioEngine};
 use llm_core::{
-    format_duration, AppSettings, PlaybackSnapshot, PlaybackStatus, QueueState, RepeatMode,
-    ThemeMode, Track, VizColorMode, VizStyle,
+    format_duration, AlbumDetail, AppSettings, ArtistDetail, ListeningStats, PlaybackSnapshot,
+    PlaybackStatus, PlaylistDetail, QueueState, RepeatMode, SearchFilter, StatsRange, ThemeMode,
+    Track, VizColorMode, VizStyle,
 };
-use llm_storage::{DiskLruCache, ImageDiskCache, SettingsStore};
+use llm_storage::{DiskLruCache, ImageDiskCache, SettingsStore, SqliteStore};
 use llm_ytm::YtmClient;
 use tokio::runtime::Handle;
 
 use crate::artwork::ArtworkManager;
 use crate::icons::{
     glass_pill_button, icon_button, paint_ab_loop_icon, paint_art_placeholder_icon,
-    paint_close_icon, paint_collapse_icon, paint_eq_bars, paint_expand_icon,
-    paint_lunar_brand_icon, paint_moon_phase_disc, paint_music_note_icon, paint_next_icon,
-    paint_pitch_icon, paint_play_icon, paint_play_next_icon, paint_plus_icon,
-    paint_prev_icon, paint_queue_icon, paint_repeat_icon, paint_search_icon,
-    paint_settings_icon, paint_shuffle_icon, paint_sleep_icon, paint_slim_slider,
-    paint_theater_icon, paint_volume_icon, play_circle_button,
+    paint_back_icon, paint_close_icon, paint_collapse_icon, paint_eq_bars, paint_expand_icon,
+    paint_forward_icon, paint_home_icon, paint_lunar_brand_icon, paint_lyrics_icon,
+    paint_moon_phase_disc, paint_music_note_icon, paint_next_icon, paint_pitch_icon,
+    paint_prev_icon, paint_queue_icon,
+    paint_repeat_icon, paint_search_icon, paint_settings_icon, paint_shuffle_icon,
+    paint_sleep_icon, paint_slim_slider, paint_stats_icon, paint_theater_icon, paint_volume_icon,
+    play_circle_button,
 };
 use crate::theme::{
     apply_egui_visuals, compute_lunar_phase, metrics, paint_ambient_backdrop,
     AmbientBackdropCache, ThemePalette,
 };
+use crate::views_explore::{
+    render_album_detail_view, render_artist_detail_view, render_home_view,
+    render_playlist_detail_view, render_search_view, DetailState, ExploreAction, HomeFeedState,
+    SearchResultsState,
+};
+use crate::views_lyrics::{
+    render_lyrics_panel_body, LyricsPanelAction, LyricsPanelContext, LyricsState,
+};
+use crate::views_stats::{render_stats_view, StatsAction};
 use crate::visualizer::{VisualizerState, VIZ_PRESETS};
 
 const SPEED_STEPS: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 0.5];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ActiveView {
+    Home,
     Search,
+    Stats,
     Settings,
+    ArtistDetail(String),
+    AlbumDetail(String),
+    PlaylistDetail(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidePanelTab {
+    Queue,
+    Lyrics,
+}
+
+#[derive(Debug, Clone)]
+struct PlaySession {
+    track: Track,
+    listened_secs: f64,
+    last_tick: Instant,
+    db_row_id: Option<i64>,
+    last_flushed_secs: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,28 +91,24 @@ enum SleepTimer {
     EndOfTrack,
 }
 
-enum SearchState {
-    Idle,
-    Loading,
-    Results(Vec<Track>),
-    Error(String),
-}
-
 pub struct LunarApp {
     rt: Handle,
     ytm: YtmClient,
     engine: AudioEngine,
     audio_cache: Option<Arc<DiskLruCache>>,
     settings_store: Option<SettingsStore>,
+    sqlite_store: Option<Arc<SqliteStore>>,
     settings: AppSettings,
     artwork: ArtworkManager,
     bg_cache: AmbientBackdropCache,
     viz_state: VisualizerState,
     active_view: ActiveView,
+    nav_back: Vec<ActiveView>,
+    nav_forward: Vec<ActiveView>,
     view_mode: PlayerViewMode,
     fullscreen: bool,
     queue: QueueState,
-    show_queue: bool,
+    side_panel: Option<SidePanelTab>,
     drag_queue_idx: Option<usize>,
     last_prefetched_id: Option<String>,
     last_art_track_id: Option<String>,
@@ -91,8 +118,26 @@ pub struct LunarApp {
     show_pitch_modal: bool,
     show_sleep_modal: bool,
     query: String,
-    search_state: Arc<Mutex<SearchState>>,
+    search_filter: SearchFilter,
+    search_results: Arc<Mutex<SearchResultsState>>,
     search_seq: Arc<AtomicU64>,
+    home_feed: Arc<Mutex<HomeFeedState>>,
+    home_loaded: bool,
+    artist_detail: Arc<Mutex<DetailState<ArtistDetail>>>,
+    album_detail: Arc<Mutex<DetailState<AlbumDetail>>>,
+    playlist_detail: Arc<Mutex<DetailState<PlaylistDetail>>>,
+    lyrics_state: Arc<Mutex<LyricsState>>,
+    lyrics_track_id: Option<String>,
+    lyrics_offset_ms: i64,
+    lyrics_last_active_idx: Option<usize>,
+    lyrics_manual_scroll_at: Option<Instant>,
+    lyrics_force_scroll: bool,
+    stats_range: StatsRange,
+    stats_data: Option<ListeningStats>,
+    stats_confirm_clear: bool,
+    avatars_resolving: bool,
+    stats_dirty: Arc<AtomicBool>,
+    play_session: Option<PlaySession>,
     verify_query: Option<String>,
     verify_phase2: bool,
     verify_phase2_triggered: bool,
@@ -101,6 +146,8 @@ pub struct LunarApp {
     verify_theater: bool,
     verify_phase3_triggered: bool,
     verify_phase3_reported: bool,
+    verify_phase4_view: Option<String>,
+    verify_phase4_triggered: bool,
     seek_drag_secs: Option<f64>,
     fonts_configured: bool,
     last_visuals_sig: Option<(ThemeMode, bool, Color32)>,
@@ -108,6 +155,7 @@ pub struct LunarApp {
 }
 
 impl LunarApp {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         rt: Handle,
         ytm: YtmClient,
@@ -115,6 +163,7 @@ impl LunarApp {
         audio_cache: Option<Arc<DiskLruCache>>,
         image_cache: Arc<ImageDiskCache>,
         settings_store: Option<SettingsStore>,
+        sqlite_store: Option<Arc<SqliteStore>>,
         settings: AppSettings,
     ) -> Self {
         let verify_query = std::env::var("LLM_VERIFY_QUERY")
@@ -124,22 +173,34 @@ impl LunarApp {
         let verify_phase2 = std::env::var("LLM_VERIFY_PHASE2").ok().as_deref() == Some("1");
         let verify_phase3 = std::env::var("LLM_VERIFY_PHASE3").ok().as_deref() == Some("1");
         let verify_theater = std::env::var("LLM_VERIFY_THEATER").ok().as_deref() == Some("1");
+        let verify_phase4_view = std::env::var("LLM_VERIFY_VIEW")
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
         let artwork = ArtworkManager::new(rt.clone(), image_cache);
+        let initial_view = if verify_query.is_some() {
+            ActiveView::Search
+        } else {
+            ActiveView::Home
+        };
         Self {
             rt,
             ytm,
             engine,
             audio_cache,
             settings_store,
+            sqlite_store,
             settings,
             artwork,
             bg_cache: AmbientBackdropCache::default(),
             viz_state: VisualizerState::default(),
-            active_view: ActiveView::Search,
+            active_view: initial_view,
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
             view_mode: PlayerViewMode::Browse,
             fullscreen: false,
             queue: QueueState::new(),
-            show_queue: false,
+            side_panel: None,
             drag_queue_idx: None,
             last_prefetched_id: None,
             last_art_track_id: None,
@@ -149,8 +210,26 @@ impl LunarApp {
             show_pitch_modal: false,
             show_sleep_modal: false,
             query: String::new(),
-            search_state: Arc::new(Mutex::new(SearchState::Idle)),
+            search_filter: SearchFilter::All,
+            search_results: Arc::new(Mutex::new(SearchResultsState::Idle)),
             search_seq: Arc::new(AtomicU64::new(0)),
+            home_feed: Arc::new(Mutex::new(HomeFeedState::Loading)),
+            home_loaded: false,
+            artist_detail: Arc::new(Mutex::new(DetailState::Loading)),
+            album_detail: Arc::new(Mutex::new(DetailState::Loading)),
+            playlist_detail: Arc::new(Mutex::new(DetailState::Loading)),
+            lyrics_state: Arc::new(Mutex::new(LyricsState::Idle)),
+            lyrics_track_id: None,
+            lyrics_offset_ms: 0,
+            lyrics_last_active_idx: None,
+            lyrics_manual_scroll_at: None,
+            lyrics_force_scroll: false,
+            stats_range: StatsRange::Days30,
+            stats_data: None,
+            stats_confirm_clear: false,
+            avatars_resolving: false,
+            stats_dirty: Arc::new(AtomicBool::new(false)),
+            play_session: None,
             verify_query,
             verify_phase2,
             verify_phase2_triggered: false,
@@ -159,6 +238,8 @@ impl LunarApp {
             verify_theater,
             verify_phase3_triggered: false,
             verify_phase3_reported: false,
+            verify_phase4_view,
+            verify_phase4_triggered: false,
             seek_drag_secs: None,
             fonts_configured: false,
             last_visuals_sig: None,
@@ -241,27 +322,146 @@ impl LunarApp {
         self.save_settings();
     }
 
+    fn navigate_to(&mut self, next: ActiveView) {
+        if self.active_view != next {
+            let prev = std::mem::replace(&mut self.active_view, next.clone());
+            self.nav_back.push(prev);
+            self.nav_forward.clear();
+        }
+        self.view_mode = PlayerViewMode::Browse;
+        if self.active_view == ActiveView::Stats {
+            self.refresh_stats(None);
+        }
+    }
+
+    fn go_back(&mut self, ctx: &egui::Context) {
+        if let Some(prev) = self.nav_back.pop() {
+            let cur = std::mem::replace(&mut self.active_view, prev.clone());
+            self.nav_forward.push(cur);
+            self.view_mode = PlayerViewMode::Browse;
+            self.on_view_activated(ctx);
+        }
+    }
+
+    fn go_forward(&mut self, ctx: &egui::Context) {
+        if let Some(next) = self.nav_forward.pop() {
+            let cur = std::mem::replace(&mut self.active_view, next.clone());
+            self.nav_back.push(cur);
+            self.view_mode = PlayerViewMode::Browse;
+            self.on_view_activated(ctx);
+        }
+    }
+
+    fn on_view_activated(&mut self, ctx: &egui::Context) {
+        match self.active_view.clone() {
+            ActiveView::Stats => self.refresh_stats(Some(ctx)),
+            ActiveView::ArtistDetail(id) => self.load_artist_detail(id, ctx),
+            ActiveView::AlbumDetail(id) => self.load_album_detail(id, ctx),
+            ActiveView::PlaylistDetail(id) => self.load_playlist_detail(id, ctx),
+            ActiveView::Home if !self.home_loaded => self.trigger_home_feed(ctx),
+            _ => {}
+        }
+    }
+
+    fn trigger_home_feed(&mut self, ctx: &egui::Context) {
+        self.home_loaded = true;
+        *self.home_feed.lock().unwrap() = HomeFeedState::Loading;
+        let ytm = self.ytm.clone();
+        let state_arc = Arc::clone(&self.home_feed);
+        let ctx_clone = ctx.clone();
+        let sqlite = self.sqlite_store.clone();
+        self.rt.spawn(async move {
+            let res = ytm.fetch_home_feed().await;
+            if let Ok(ref feed) = res {
+                if let Some(ref db) = sqlite {
+                    for ar in &feed.top_artists {
+                        if let Some(ref url) = ar.avatar_url {
+                            let _ = db.put_artist_avatar(&ar.name, Some(&ar.id), url);
+                        }
+                    }
+                }
+            }
+            *state_arc.lock().unwrap() = match res {
+                Ok(feed) => HomeFeedState::Loaded(feed),
+                Err(e) => HomeFeedState::Error(e),
+            };
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn load_artist_detail(&mut self, artist_id: String, ctx: &egui::Context) {
+        *self.artist_detail.lock().unwrap() = DetailState::Loading;
+        let ytm = self.ytm.clone();
+        let state_arc = Arc::clone(&self.artist_detail);
+        let ctx_clone = ctx.clone();
+        let sqlite = self.sqlite_store.clone();
+        self.rt.spawn(async move {
+            let res = ytm.fetch_artist_detail(&artist_id).await;
+            if let Ok(ref detail) = res {
+                if let (Some(ref db), Some(ref url)) = (&sqlite, &detail.header_image_url) {
+                    let _ = db.put_artist_avatar(&detail.name, Some(&detail.id), url);
+                }
+            }
+            *state_arc.lock().unwrap() = match res {
+                Ok(d) => DetailState::Loaded(d),
+                Err(e) => DetailState::Error(e),
+            };
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn load_album_detail(&mut self, album_id: String, ctx: &egui::Context) {
+        *self.album_detail.lock().unwrap() = DetailState::Loading;
+        let ytm = self.ytm.clone();
+        let state_arc = Arc::clone(&self.album_detail);
+        let ctx_clone = ctx.clone();
+        self.rt.spawn(async move {
+            let res = ytm.fetch_album_detail(&album_id).await;
+            *state_arc.lock().unwrap() = match res {
+                Ok(d) => DetailState::Loaded(d),
+                Err(e) => DetailState::Error(e),
+            };
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn load_playlist_detail(&mut self, playlist_id: String, ctx: &egui::Context) {
+        *self.playlist_detail.lock().unwrap() = DetailState::Loading;
+        let ytm = self.ytm.clone();
+        let state_arc = Arc::clone(&self.playlist_detail);
+        let ctx_clone = ctx.clone();
+        self.rt.spawn(async move {
+            let res = ytm.fetch_playlist_detail(&playlist_id).await;
+            *state_arc.lock().unwrap() = match res {
+                Ok(d) => DetailState::Loaded(d),
+                Err(e) => DetailState::Error(e),
+            };
+            ctx_clone.request_repaint();
+        });
+    }
+
     fn trigger_search(&mut self, ctx: &egui::Context) {
         let query = self.query.trim().to_string();
         if query.is_empty() {
             return;
         }
-        self.active_view = ActiveView::Search;
+        self.navigate_to(ActiveView::Search);
+        let filter = self.search_filter;
         let seq = self.search_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        *self.search_state.lock().unwrap() = SearchState::Loading;
+        *self.search_results.lock().unwrap() = SearchResultsState::Loading;
         let ytm = self.ytm.clone();
-        let state_arc = Arc::clone(&self.search_state);
+        let state_arc = Arc::clone(&self.search_results);
         let seq_arc = Arc::clone(&self.search_seq);
         let ctx_clone = ctx.clone();
         let verify_mode = std::env::var_os("LLM_VERIFY_QUERY").is_some();
 
         self.rt.spawn(async move {
-            let res = ytm.search_tracks(&query).await;
+            let res = ytm.search_filtered(&query, filter).await;
             if verify_mode {
                 match &res {
-                    Ok(tracks) => {
-                        let first = tracks.first().map(|t| t.title.as_str()).unwrap_or("");
-                        eprintln!("[verify] search_ok count={} first={:?}", tracks.len(), first);
+                    Ok(sr) => {
+                        let count = sr.items.len() + usize::from(sr.top_result.is_some());
+                        eprintln!("[verify] search_ok count={} filter={:?}", count, sr.filter);
                     }
                     Err(e) => {
                         eprintln!("[verify] search_err {}", e);
@@ -271,12 +471,219 @@ impl LunarApp {
             if seq_arc.load(Ordering::SeqCst) == seq {
                 let mut st = state_arc.lock().unwrap();
                 *st = match res {
-                    Ok(tracks) => SearchState::Results(tracks),
-                    Err(e) => SearchState::Error(e),
+                    Ok(sr) => SearchResultsState::Loaded(sr),
+                    Err(e) => SearchResultsState::Error(e),
                 };
             }
             ctx_clone.request_repaint();
         });
+    }
+
+    fn fetch_lyrics_for_track(&mut self, track: &Track, ctx: &egui::Context, force_refresh: bool) {
+        let vid = track.id.clone();
+        self.lyrics_track_id = Some(vid.clone());
+        self.lyrics_last_active_idx = None;
+        self.lyrics_manual_scroll_at = None;
+        self.lyrics_force_scroll = true;
+        self.lyrics_offset_ms = self
+            .sqlite_store
+            .as_ref()
+            .map(|db| db.get_lyrics_offset_ms(&vid))
+            .unwrap_or(0);
+
+        if !force_refresh {
+            if let Some(ref db) = self.sqlite_store {
+                if let Some(cached) = db.get_cached_lyrics(&vid) {
+                    *self.lyrics_state.lock().unwrap() = LyricsState::Loaded(cached);
+                    return;
+                }
+            }
+        }
+
+        *self.lyrics_state.lock().unwrap() = LyricsState::Loading;
+        let title = track.title.clone();
+        let artist = track.artists.first().cloned().unwrap_or_default();
+        let duration = track.duration_secs;
+        let ytm = self.ytm.clone();
+        let sqlite = self.sqlite_store.clone();
+        let state_arc = Arc::clone(&self.lyrics_state);
+        let ctx_clone = ctx.clone();
+
+        self.rt.spawn(async move {
+            let res = ytm.fetch_lyrics(&vid, &title, &artist, duration).await;
+            if let Ok(ref data) = res {
+                if (!data.synced.is_empty() || !data.plain.is_empty()) && sqlite.is_some() {
+                    let _ = sqlite.as_ref().unwrap().put_cached_lyrics(&vid, data);
+                }
+            }
+            *state_arc.lock().unwrap() = match res {
+                Ok(data) => LyricsState::Loaded(data),
+                Err(e) => LyricsState::Error(e),
+            };
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn toggle_side_panel(&mut self, tab: SidePanelTab, snap: &PlaybackSnapshot, ctx: &egui::Context) {
+        if self.side_panel == Some(tab) {
+            self.side_panel = None;
+        } else {
+            self.side_panel = Some(tab);
+            if tab == SidePanelTab::Lyrics {
+                if let Some(ref track) = snap.current_track {
+                    if self.lyrics_track_id.as_deref() != Some(track.id.as_str()) {
+                        self.fetch_lyrics_for_track(track, ctx, false);
+                    }
+                }
+            }
+        }
+    }
+
+    fn refresh_stats(&mut self, ctx: Option<&egui::Context>) {
+        let Some(ref db) = self.sqlite_store else {
+            return;
+        };
+        if let Ok(stats) = db.query_stats(self.stats_range) {
+            let missing: Vec<(String, Option<String>)> = stats
+                .top_artists
+                .iter()
+                .filter(|a| a.avatar_url.is_none())
+                .map(|a| (a.artist_name.clone(), a.artist_id.clone()))
+                .collect();
+            self.stats_data = Some(stats);
+            if !missing.is_empty() && !self.avatars_resolving {
+                self.avatars_resolving = true;
+                let ytm = self.ytm.clone();
+                let db_arc = Arc::clone(db);
+                let dirty = Arc::clone(&self.stats_dirty);
+                let ctx_opt = ctx.cloned();
+                self.rt.spawn(async move {
+                    let mut updated = false;
+                    for (name, aid) in missing {
+                        if let Some((resolved_id, url)) =
+                            ytm.resolve_artist_avatar(&name, aid.as_deref()).await
+                        {
+                            if db_arc
+                                .put_artist_avatar(
+                                    &name,
+                                    resolved_id.as_deref().or(aid.as_deref()),
+                                    &url,
+                                )
+                                .is_ok()
+                            {
+                                updated = true;
+                            }
+                        }
+                    }
+                    if updated {
+                        dirty.store(true, Ordering::SeqCst);
+                        if let Some(c) = ctx_opt {
+                            c.request_repaint();
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    fn tick_play_session(&mut self, snap: &PlaybackSnapshot) {
+        let Some(ref db) = self.sqlite_store else {
+            return;
+        };
+        let is_playing = matches!(snap.status, PlaybackStatus::Playing);
+        let cur_track = snap.current_track.as_ref();
+
+        // Check if track changed -> flush & reset session
+        let track_changed = match (&self.play_session, cur_track) {
+            (Some(sess), Some(tr)) => sess.track.id != tr.id,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if track_changed {
+            if let Some(sess) = self.play_session.take() {
+                if let Some(row_id) = sess.db_row_id {
+                    let secs = sess.listened_secs.round() as u64;
+                    if secs > sess.last_flushed_secs {
+                        let _ = db.update_play_duration(row_id, secs);
+                    }
+                }
+            }
+        }
+
+        if let Some(tr) = cur_track {
+            let now = Instant::now();
+            if self.play_session.is_none() {
+                self.play_session = Some(PlaySession {
+                    track: tr.clone(),
+                    listened_secs: 0.0,
+                    last_tick: now,
+                    db_row_id: None,
+                    last_flushed_secs: 0,
+                });
+            }
+            if let Some(ref mut sess) = self.play_session {
+                let dt = now.duration_since(sess.last_tick).as_secs_f64();
+                sess.last_tick = now;
+                if is_playing && dt < 2.0 {
+                    sess.listened_secs += dt;
+                }
+                let secs_u64 = sess.listened_secs.floor() as u64;
+                if sess.db_row_id.is_none() && secs_u64 >= 10 {
+                    if let Ok(row_id) = db.record_play(&sess.track, secs_u64) {
+                        sess.db_row_id = Some(row_id);
+                        sess.last_flushed_secs = secs_u64;
+                    }
+                } else if let Some(row_id) = sess.db_row_id {
+                    if secs_u64 >= sess.last_flushed_secs + 10 {
+                        let _ = db.update_play_duration(row_id, secs_u64);
+                        sess.last_flushed_secs = secs_u64;
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_explore_action(&mut self, action: ExploreAction, ctx: &egui::Context) {
+        match action {
+            ExploreAction::None => {}
+            ExploreAction::PlayTrack(tr) => self.play_track_now(tr),
+            ExploreAction::PlayNext(tr) => self.play_next_in_queue(tr),
+            ExploreAction::AddToQueue(tr) => self.enqueue_track(tr),
+            ExploreAction::PlayTrackList {
+                tracks,
+                start_idx,
+                shuffle,
+            } => {
+                if let Some(first) = self
+                    .queue
+                    .replace_with_tracks(tracks, start_idx, shuffle)
+                    .cloned()
+                {
+                    self.seek_drag_secs = None;
+                    self.engine.play_track(first);
+                    self.sync_prefetch();
+                }
+            }
+            ExploreAction::ChangeSearchFilter(f) => {
+                self.search_filter = f;
+                self.trigger_search(ctx);
+            }
+            ExploreAction::OpenArtist(id) => {
+                self.navigate_to(ActiveView::ArtistDetail(id.clone()));
+                self.load_artist_detail(id, ctx);
+            }
+            ExploreAction::OpenAlbum(id) => {
+                self.navigate_to(ActiveView::AlbumDetail(id.clone()));
+                self.load_album_detail(id, ctx);
+            }
+            ExploreAction::OpenPlaylist(id) => {
+                self.navigate_to(ActiveView::PlaylistDetail(id.clone()));
+                self.load_playlist_detail(id, ctx);
+            }
+            ExploreAction::RetryHome => {
+                self.trigger_home_feed(ctx);
+            }
+        }
     }
 
     fn play_track_now(&mut self, track: Track) {
@@ -330,6 +737,9 @@ impl eframe::App for LunarApp {
         if !self.fonts_configured {
             crate::fonts::configure_japanese_fonts(ctx);
             self.fonts_configured = true;
+            if !self.home_loaded {
+                self.trigger_home_feed(ctx);
+            }
             if let Some(q) = self.verify_query.take() {
                 self.query = q;
                 self.trigger_search(ctx);
@@ -403,6 +813,13 @@ impl eframe::App for LunarApp {
             }
         }
 
+        // Track listening duration for local SQLite stats
+        self.tick_play_session(&snap);
+        if self.stats_dirty.swap(false, Ordering::SeqCst) {
+            self.avatars_resolving = false;
+            self.refresh_stats(Some(ctx));
+        }
+
         // Trigger 1-shot artwork download, dominant accent extraction & backdrop blur on track change
         let cur_id = snap.current_track.as_ref().map(|t| t.id.as_str());
         if cur_id != self.last_art_track_id.as_deref() {
@@ -412,6 +829,11 @@ impl eframe::App for LunarApp {
             if let Some(ref track) = snap.current_track {
                 self.artwork
                     .set_current_track(&track.id, track.thumbnail_url.as_deref(), ctx);
+                if self.side_panel == Some(SidePanelTab::Lyrics) {
+                    self.fetch_lyrics_for_track(track, ctx, false);
+                } else {
+                    self.lyrics_track_id = None;
+                }
             }
             self.sync_prefetch();
         }
@@ -419,8 +841,17 @@ impl eframe::App for LunarApp {
         // Phase 2 automated verification hook
         if self.verify_phase2 && !self.verify_phase2_triggered {
             let two_tracks = {
-                let st = self.search_state.lock().unwrap();
-                if let SearchState::Results(ref tracks) = *st {
+                let st = self.search_results.lock().unwrap();
+                if let SearchResultsState::Loaded(ref sr) = *st {
+                    let mut tracks: Vec<Track> = Vec::new();
+                    if let Some(llm_core::SearchResultItem::Track(ref t)) = sr.top_result {
+                        tracks.push(t.clone());
+                    }
+                    for item in &sr.items {
+                        if let llm_core::SearchResultItem::Track(ref t) = item {
+                            tracks.push(t.clone());
+                        }
+                    }
                     if tracks.len() >= 2 {
                         Some((tracks[0].clone(), tracks[1].clone()))
                     } else {
@@ -432,7 +863,7 @@ impl eframe::App for LunarApp {
             };
             if let Some((t1, t2)) = two_tracks {
                 self.verify_phase2_triggered = true;
-                self.show_queue = true;
+                self.side_panel = Some(SidePanelTab::Queue);
                 self.play_track_now(t1);
                 self.play_next_in_queue(t2);
                 eprintln!(
@@ -460,9 +891,15 @@ impl eframe::App for LunarApp {
         // Phase 3 automated verification hook
         if self.verify_phase3 && !self.verify_phase3_triggered {
             let first_track = {
-                let st = self.search_state.lock().unwrap();
-                if let SearchState::Results(ref tracks) = *st {
-                    tracks.first().cloned()
+                let st = self.search_results.lock().unwrap();
+                if let SearchResultsState::Loaded(ref sr) = *st {
+                    sr.top_result
+                        .iter()
+                        .chain(sr.items.iter())
+                        .find_map(|item| match item {
+                            llm_core::SearchResultItem::Track(t) => Some(t.clone()),
+                            _ => None,
+                        })
                 } else {
                     None
                 }
@@ -490,6 +927,58 @@ impl eframe::App for LunarApp {
                     self.viz_state.bass_level(),
                     snap.underrun_count
                 );
+            }
+        }
+
+        // Phase 4 automated verification hook
+        if !self.verify_phase4_triggered {
+            if let Some(ref vmode) = self.verify_phase4_view.clone() {
+                match vmode.as_str() {
+                    "home" => {
+                        if let HomeFeedState::Loaded(ref feed) = *self.home_feed.lock().unwrap() {
+                            self.verify_phase4_triggered = true;
+                            eprintln!(
+                                "[verify] phase4_home quick_picks={} albums={} artists={}",
+                                feed.quick_picks.len(),
+                                feed.new_albums.len(),
+                                feed.top_artists.len()
+                            );
+                        }
+                    }
+                    "lyrics" => {
+                        let first_track = {
+                            let st = self.search_results.lock().unwrap();
+                            if let SearchResultsState::Loaded(ref sr) = *st {
+                                sr.top_result
+                                    .iter()
+                                    .chain(sr.items.iter())
+                                    .find_map(|item| match item {
+                                        llm_core::SearchResultItem::Track(t) => Some(t.clone()),
+                                        _ => None,
+                                    })
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(t1) = first_track {
+                            self.verify_phase4_triggered = true;
+                            self.side_panel = Some(SidePanelTab::Lyrics);
+                            self.play_track_now(t1.clone());
+                            self.fetch_lyrics_for_track(&t1, ctx, false);
+                        }
+                    }
+                    "stats" => {
+                        self.verify_phase4_triggered = true;
+                        self.navigate_to(ActiveView::Stats);
+                        eprintln!(
+                            "[verify] phase4_stats plays={}",
+                            self.stats_data.as_ref().map(|s| s.total_plays).unwrap_or(0)
+                        );
+                    }
+                    _ => {
+                        self.verify_phase4_triggered = true;
+                    }
+                }
             }
         }
 
@@ -599,25 +1088,25 @@ impl eframe::App for LunarApp {
 
         match self.view_mode {
             PlayerViewMode::Theater => {
-                if self.show_queue {
-                    self.render_queue_panel(ctx, &palette);
+                if self.side_panel.is_some() {
+                    self.render_side_panel(ctx, &palette, &snap);
                 }
                 self.render_theater_player(ctx, &palette, &snap);
             }
             PlayerViewMode::Expanded => {
                 self.render_sidebar(ctx, &palette);
-                self.render_top_bar(ctx, &palette);
-                if self.show_queue {
-                    self.render_queue_panel(ctx, &palette);
+                self.render_top_bar(ctx, &palette, &snap);
+                if self.side_panel.is_some() {
+                    self.render_side_panel(ctx, &palette, &snap);
                 }
                 self.render_expanded_player(ctx, &palette, &snap);
             }
             PlayerViewMode::Browse => {
                 self.render_sidebar(ctx, &palette);
                 self.render_player_bar(ctx, &palette, &snap);
-                self.render_top_bar(ctx, &palette);
-                if self.show_queue {
-                    self.render_queue_panel(ctx, &palette);
+                self.render_top_bar(ctx, &palette, &snap);
+                if self.side_panel.is_some() {
+                    self.render_side_panel(ctx, &palette, &snap);
                 }
                 self.render_main_content(ctx, &palette, &snap);
             }
@@ -670,6 +1159,22 @@ impl LunarApp {
                 // Nav items (.nav-item: 44px height, 12px radius)
                 if nav_item_button(
                     ui,
+                    "Home",
+                    self.view_mode == PlayerViewMode::Browse && self.active_view == ActiveView::Home,
+                    p,
+                    paint_home_icon,
+                )
+                .clicked()
+                {
+                    self.navigate_to(ActiveView::Home);
+                    if !self.home_loaded {
+                        self.trigger_home_feed(ctx);
+                    }
+                }
+                ui.add_space(4.0);
+
+                if nav_item_button(
+                    ui,
                     "Search",
                     self.view_mode == PlayerViewMode::Browse && self.active_view == ActiveView::Search,
                     p,
@@ -677,8 +1182,20 @@ impl LunarApp {
                 )
                 .clicked()
                 {
-                    self.active_view = ActiveView::Search;
-                    self.view_mode = PlayerViewMode::Browse;
+                    self.navigate_to(ActiveView::Search);
+                }
+                ui.add_space(4.0);
+
+                if nav_item_button(
+                    ui,
+                    "Stats",
+                    self.view_mode == PlayerViewMode::Browse && self.active_view == ActiveView::Stats,
+                    p,
+                    paint_stats_icon,
+                )
+                .clicked()
+                {
+                    self.navigate_to(ActiveView::Stats);
                 }
                 ui.add_space(4.0);
 
@@ -691,8 +1208,7 @@ impl LunarApp {
                 )
                 .clicked()
                 {
-                    self.active_view = ActiveView::Settings;
-                    self.view_mode = PlayerViewMode::Browse;
+                    self.navigate_to(ActiveView::Settings);
                 }
 
                 // Bottom footer: Lunar phase + Unofficial client
@@ -740,7 +1256,7 @@ impl LunarApp {
         );
     }
 
-    fn render_top_bar(&mut self, ctx: &egui::Context, p: &ThemePalette) {
+    fn render_top_bar(&mut self, ctx: &egui::Context, p: &ThemePalette, snap: &PlaybackSnapshot) {
         let resp = egui::TopBottomPanel::top("top_bar")
             .exact_height(metrics::TOPBAR_HEIGHT)
             .frame(
@@ -751,10 +1267,44 @@ impl LunarApp {
             .show(ctx, |ui| {
                 let mut submit_search = false;
                 ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+
+                    let can_back = !self.nav_back.is_empty();
+                    let can_fwd = !self.nav_forward.is_empty();
+                    ui.add_enabled_ui(can_back, |ui| {
+                        if icon_button(
+                            ui,
+                            Vec2::splat(30.0),
+                            false,
+                            "戻る",
+                            p,
+                            paint_back_icon,
+                        )
+                        .clicked()
+                        {
+                            self.go_back(ctx);
+                        }
+                    });
+                    ui.add_enabled_ui(can_fwd, |ui| {
+                        if icon_button(
+                            ui,
+                            Vec2::splat(30.0),
+                            false,
+                            "進む",
+                            p,
+                            paint_forward_icon,
+                        )
+                        .clicked()
+                        {
+                            self.go_forward(ctx);
+                        }
+                    });
+                    ui.add_space(4.0);
+
                     let avail = ui.available_width();
-                    let input_w = (avail - 140.0)
+                    let input_w = (avail - 210.0)
                         .min(metrics::SEARCH_PILL_MAX_W)
-                        .max(180.0);
+                        .max(160.0);
 
                     let search_id = ui.make_persistent_id("top_search_input");
                     let has_focus = ctx.memory(|m| m.has_focus(search_id));
@@ -804,6 +1354,7 @@ impl LunarApp {
                     );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         let q_count = self.queue.items.len();
                         let q_label = if q_count > 0 {
                             format!("キュー ({})", q_count)
@@ -813,7 +1364,7 @@ impl LunarApp {
                         if glass_pill_button(
                             ui,
                             metrics::GLASS_BTN_HEIGHT,
-                            self.show_queue,
+                            self.side_panel == Some(SidePanelTab::Queue),
                             "キューを表示",
                             p,
                             Some(&q_label),
@@ -821,7 +1372,21 @@ impl LunarApp {
                         )
                         .clicked()
                         {
-                            self.show_queue = !self.show_queue;
+                            self.toggle_side_panel(SidePanelTab::Queue, snap, ctx);
+                        }
+
+                        if glass_pill_button(
+                            ui,
+                            metrics::GLASS_BTN_HEIGHT,
+                            self.side_panel == Some(SidePanelTab::Lyrics),
+                            "歌詞を表示",
+                            p,
+                            Some("歌詞"),
+                            Some(&paint_lyrics_icon),
+                        )
+                        .clicked()
+                        {
+                            self.toggle_side_panel(SidePanelTab::Lyrics, snap, ctx);
                         }
                     });
                 });
@@ -843,11 +1408,14 @@ impl LunarApp {
         );
     }
 
-    fn render_queue_panel(&mut self, ctx: &egui::Context, p: &ThemePalette) {
+    fn render_side_panel(&mut self, ctx: &egui::Context, p: &ThemePalette, snap: &PlaybackSnapshot) {
+        let Some(active_tab) = self.side_panel else {
+            return;
+        };
         let panel_w = (ctx.screen_rect().width() * 0.88).min(metrics::SIDEPANEL_WIDTH);
-        let snap_playing = matches!(self.engine.snapshot().status, PlaybackStatus::Playing);
+        let snap_playing = matches!(snap.status, PlaybackStatus::Playing);
         let time_secs = ctx.input(|i| i.time);
-        let resp = egui::SidePanel::right("queue_panel")
+        let resp = egui::SidePanel::right("side_panel")
             .exact_width(panel_w)
             .resizable(false)
             .frame(
@@ -856,6 +1424,83 @@ impl LunarApp {
                     .inner_margin(Margin::symmetric(16, 14)),
             )
             .show(ctx, |ui| {
+                if active_tab == SidePanelTab::Lyrics {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Lyrics")
+                                .size(16.0)
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_button(
+                                ui,
+                                Vec2::splat(30.0),
+                                false,
+                                "閉じる",
+                                p,
+                                paint_close_icon,
+                            )
+                            .clicked()
+                            {
+                                self.side_panel = None;
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+
+                    let track_id = snap.current_track.as_ref().map(|t| t.id.as_str());
+                    let lyrics_action = {
+                        let state_guard = self.lyrics_state.lock().unwrap();
+                        render_lyrics_panel_body(
+                            ui,
+                            p,
+                            LyricsPanelContext {
+                                track_id,
+                                pos_secs: snap.position_secs,
+                                duration_secs: snap.duration_secs,
+                                offset_ms: self.lyrics_offset_ms,
+                                state: &state_guard,
+                                last_active_idx: &mut self.lyrics_last_active_idx,
+                                manual_scroll_at: &mut self.lyrics_manual_scroll_at,
+                                force_scroll: &mut self.lyrics_force_scroll,
+                            },
+                        )
+                    };
+
+                    match lyrics_action {
+                        LyricsPanelAction::None => {}
+                        LyricsPanelAction::SeekTo(target) => {
+                            self.seek_and_check_ab(target);
+                        }
+                        LyricsPanelAction::AdjustOffsetMs(delta) => {
+                            self.lyrics_offset_ms =
+                                (self.lyrics_offset_ms + delta).clamp(-5000, 5000);
+                            if let (Some(ref db), Some(ref tr)) =
+                                (&self.sqlite_store, &snap.current_track)
+                            {
+                                let _ = db.set_lyrics_offset_ms(&tr.id, self.lyrics_offset_ms);
+                            }
+                            self.lyrics_force_scroll = true;
+                        }
+                        LyricsPanelAction::ResetOffset => {
+                            self.lyrics_offset_ms = 0;
+                            if let (Some(ref db), Some(ref tr)) =
+                                (&self.sqlite_store, &snap.current_track)
+                            {
+                                let _ = db.set_lyrics_offset_ms(&tr.id, 0);
+                            }
+                            self.lyrics_force_scroll = true;
+                        }
+                        LyricsPanelAction::Retry => {
+                            if let Some(ref tr) = snap.current_track {
+                                self.fetch_lyrics_for_track(tr, ctx, true);
+                            }
+                        }
+                    }
+                    return;
+                }
+
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("キュー ({})", self.queue.items.len()))
@@ -874,7 +1519,7 @@ impl LunarApp {
                         )
                         .clicked()
                         {
-                            self.show_queue = false;
+                            self.side_panel = None;
                         }
                         if glass_pill_button(
                             ui,
@@ -1105,12 +1750,10 @@ impl LunarApp {
         p: &ThemePalette,
         snap: &PlaybackSnapshot,
     ) {
-        let mut action_play: Option<Track> = None;
-        let mut action_play_next: Option<Track> = None;
-        let mut action_enqueue: Option<Track> = None;
-
-        let time_secs = ctx.input(|i| i.time);
         let snap_playing = matches!(snap.status, PlaybackStatus::Playing);
+        let current_track_id = snap.current_track.as_ref().map(|t| t.id.clone());
+        let mut explore_action = ExploreAction::None;
+        let mut stats_action = StatsAction::None;
 
         egui::CentralPanel::default()
             .frame(
@@ -1122,256 +1765,108 @@ impl LunarApp {
                 ActiveView::Settings => {
                     self.render_settings_view(ui, p);
                 }
+                ActiveView::Home => {
+                    let st = self.home_feed.lock().unwrap();
+                    explore_action = render_home_view(
+                        ui,
+                        ctx,
+                        p,
+                        &mut self.artwork,
+                        &st,
+                        current_track_id.as_deref(),
+                        snap_playing,
+                    );
+                }
                 ActiveView::Search => {
-                    let tracks_opt: Option<Result<Vec<Track>, String>> = {
-                        let st = self.search_state.lock().unwrap();
-                        match &*st {
-                            SearchState::Idle => {
-                                ui.centered_and_justified(|ui| {
-                                    ui.label(
-                                        RichText::new(
-                                            "上の検索バーから曲・アーティスト・アルバムを検索してください",
-                                        )
-                                        .size(14.5)
-                                        .color(p.text_sub),
-                                    );
-                                });
-                                None
-                            }
-                            SearchState::Loading => {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.add_space(8.0);
-                                    ui.label(
-                                        RichText::new("検索中...").size(14.0).color(p.text_sub),
-                                    );
-                                });
-                                None
-                            }
-                            SearchState::Error(err) => Some(Err(err.clone())),
-                            SearchState::Results(tracks) => Some(Ok(tracks.clone())),
-                        }
-                    };
-
-                    let Some(res) = tracks_opt else {
-                        return;
-                    };
-
-                    match res {
-                        Err(err) => {
-                            ui.label(
-                                RichText::new(format!("検索エラー: {}", err))
-                                    .size(14.0)
-                                    .color(p.error_text),
-                            );
-                        }
-                        Ok(tracks) if tracks.is_empty() => {
-                            ui.label(
-                                RichText::new("検索結果が見つかりませんでした。")
-                                    .size(14.0)
-                                    .color(p.text_sub),
-                            );
-                        }
-                        Ok(tracks) => {
-                            ui.horizontal(|ui| {
-                                paint_section_title(ui, "検索結果", 20.0, p);
-                                ui.add_space(10.0);
-                                ui.label(
-                                    RichText::new(format!("{} 件", tracks.len()))
-                                        .size(12.5)
-                                        .color(p.text_sub),
-                                );
-                            });
-                            ui.add_space(14.0);
-
-                            let playing_id = snap.current_track.as_ref().map(|t| t.id.as_str());
-
-                            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                                for (idx, track) in tracks.iter().enumerate() {
-                                    let is_active = playing_id == Some(track.id.as_str());
-                                    let row_fill = if is_active {
-                                        p.accent_with_alpha(41)
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    };
-                                    let row_stroke = if is_active {
-                                        Stroke::new(1.0_f32, p.accent_with_alpha(115))
-                                    } else {
-                                        Stroke::NONE
-                                    };
-
-                                    let thumb = track
-                                        .thumbnail_url
-                                        .as_deref()
-                                        .and_then(|u| self.artwork.thumbnail(u, ctx));
-
-                                    let resp = Frame::new()
-                                        .fill(row_fill)
-                                        .stroke(row_stroke)
-                                        .corner_radius(CornerRadius::same(metrics::SEARCH_ROW_RADIUS))
-                                        .inner_margin(Margin::symmetric(12, 8))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                if is_active {
-                                                    let (eq_rect, _) = ui.allocate_exact_size(
-                                                        Vec2::new(26.0, 14.0),
-                                                        Sense::hover(),
-                                                    );
-                                                    paint_eq_bars(
-                                                        ui.painter(),
-                                                        eq_rect,
-                                                        p.accent,
-                                                        snap_playing,
-                                                        time_secs,
-                                                    );
-                                                } else {
-                                                    ui.allocate_ui_with_layout(
-                                                        Vec2::new(26.0, 14.0),
-                                                        Layout::right_to_left(Align::Center),
-                                                        |ui| {
-                                                            ui.label(
-                                                                RichText::new(format!("{:>2}", idx + 1))
-                                                                    .size(12.5)
-                                                                    .color(p.text_sub),
-                                                            );
-                                                        },
-                                                    );
-                                                }
-                                                ui.add_space(10.0);
-
-                                                let thumb_rect = paint_thumb_box(
-                                                    ui,
-                                                    thumb.as_ref(),
-                                                    Vec2::splat(48.0),
-                                                    10.0,
-                                                    p,
-                                                );
-                                                if ui.rect_contains_pointer(thumb_rect) {
-                                                    ui.painter().rect_filled(
-                                                        thumb_rect,
-                                                        CornerRadius::same(10),
-                                                        Color32::from_rgba_unmultiplied(8, 8, 12, 132),
-                                                    );
-                                                    paint_play_icon(
-                                                        ui.painter(),
-                                                        thumb_rect.shrink(15.0),
-                                                        Color32::WHITE,
-                                                    );
-                                                }
-                                                ui.add_space(12.0);
-
-                                                ui.vertical(|ui| {
-                                                    ui.set_max_width(
-                                                        (ui.available_width() - 180.0).max(140.0),
-                                                    );
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(&track.title)
-                                                                .size(15.0)
-                                                                .strong()
-                                                                .color(if is_active {
-                                                                    p.accent
-                                                                } else {
-                                                                    p.text_primary
-                                                                }),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                    let sub = match &track.album {
-                                                        Some(alb) => format!(
-                                                            "{}  •  {}",
-                                                            track.artists_display(),
-                                                            alb
-                                                        ),
-                                                        None => track.artists_display(),
-                                                    };
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(sub)
-                                                                .size(12.5)
-                                                                .color(p.text_sub),
-                                                        )
-                                                        .truncate(),
-                                                    );
-                                                });
-
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        if icon_button(
-                                                            ui,
-                                                            Vec2::splat(32.0),
-                                                            false,
-                                                            "キュー末尾に追加",
-                                                            p,
-                                                            paint_plus_icon,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            action_enqueue = Some(track.clone());
-                                                        }
-
-                                                        if icon_button(
-                                                            ui,
-                                                            Vec2::splat(32.0),
-                                                            false,
-                                                            "次に再生",
-                                                            p,
-                                                            paint_play_next_icon,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            action_play_next = Some(track.clone());
-                                                        }
-
-                                                        ui.add_space(10.0);
-                                                        let dur_str = track
-                                                            .duration_secs
-                                                            .map(format_duration)
-                                                            .unwrap_or_else(|| "--:--".to_string());
-                                                        ui.label(
-                                                            RichText::new(dur_str)
-                                                                .size(12.5)
-                                                                .color(p.text_sub),
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                        })
-                                        .response
-                                        .interact(Sense::click());
-
-                                    if resp.hovered() && !is_active {
-                                        let cr = CornerRadius::same(metrics::SEARCH_ROW_RADIUS);
-                                        ui.painter().rect_filled(resp.rect, cr, p.card_bg);
-                                        ui.painter().rect_stroke(
-                                            resp.rect,
-                                            cr,
-                                            Stroke::new(1.0_f32, p.line_hair),
-                                            StrokeKind::Inside,
-                                        );
-                                    }
-
-                                    if resp.clicked() {
-                                        action_play = Some(track.clone());
-                                    }
-                                    ui.add_space(5.0);
-                                }
-                            });
-                        }
-                    }
+                    let st = self.search_results.lock().unwrap();
+                    explore_action = render_search_view(
+                        ui,
+                        ctx,
+                        p,
+                        &mut self.artwork,
+                        &self.query,
+                        self.search_filter,
+                        &st,
+                        current_track_id.as_deref(),
+                        snap_playing,
+                    );
+                }
+                ActiveView::Stats => {
+                    stats_action = render_stats_view(
+                        ui,
+                        ctx,
+                        p,
+                        &mut self.artwork,
+                        self.stats_data.as_ref(),
+                        self.stats_range,
+                        &mut self.stats_confirm_clear,
+                    );
+                }
+                ActiveView::ArtistDetail(_) => {
+                    let st = self.artist_detail.lock().unwrap();
+                    explore_action = render_artist_detail_view(
+                        ui,
+                        ctx,
+                        p,
+                        &mut self.artwork,
+                        &st,
+                        current_track_id.as_deref(),
+                        snap_playing,
+                    );
+                }
+                ActiveView::AlbumDetail(_) => {
+                    let st = self.album_detail.lock().unwrap();
+                    explore_action = render_album_detail_view(
+                        ui,
+                        ctx,
+                        p,
+                        &mut self.artwork,
+                        &st,
+                        current_track_id.as_deref(),
+                        snap_playing,
+                    );
+                }
+                ActiveView::PlaylistDetail(_) => {
+                    let st = self.playlist_detail.lock().unwrap();
+                    explore_action = render_playlist_detail_view(
+                        ui,
+                        ctx,
+                        p,
+                        &mut self.artwork,
+                        &st,
+                        current_track_id.as_deref(),
+                        snap_playing,
+                    );
                 }
             });
 
-        if let Some(track) = action_play {
-            self.play_track_now(track);
-        }
-        if let Some(track) = action_play_next {
-            self.play_next_in_queue(track);
-        }
-        if let Some(track) = action_enqueue {
-            self.enqueue_track(track);
+        self.apply_explore_action(explore_action, ctx);
+
+        match stats_action {
+            StatsAction::None => {}
+            StatsAction::ChangeRange(range) => {
+                self.stats_range = range;
+                self.refresh_stats(Some(ctx));
+            }
+            StatsAction::ClearStats => {
+                if let Some(ref db) = self.sqlite_store {
+                    let _ = db.clear_stats();
+                    self.refresh_stats(Some(ctx));
+                }
+            }
+            StatsAction::PlayTrack(tr) => {
+                self.play_track_now(tr);
+            }
+            StatsAction::OpenArtist { name, artist_id } => {
+                if let Some(id) = artist_id {
+                    self.navigate_to(ActiveView::ArtistDetail(id.clone()));
+                    self.load_artist_detail(id, ctx);
+                } else {
+                    self.query = name;
+                    self.search_filter = SearchFilter::Artists;
+                    self.trigger_search(ctx);
+                }
+            }
         }
     }
 
@@ -1907,14 +2402,27 @@ impl LunarApp {
                         if icon_button(
                             ui,
                             Vec2::splat(38.0),
-                            self.show_queue,
+                            self.side_panel == Some(SidePanelTab::Queue),
                             "キュー",
                             p,
                             paint_queue_icon,
                         )
                         .clicked()
                         {
-                            self.show_queue = !self.show_queue;
+                            self.toggle_side_panel(SidePanelTab::Queue, snap, ctx);
+                        }
+
+                        if icon_button(
+                            ui,
+                            Vec2::splat(38.0),
+                            self.side_panel == Some(SidePanelTab::Lyrics),
+                            "歌詞",
+                            p,
+                            paint_lyrics_icon,
+                        )
+                        .clicked()
+                        {
+                            self.toggle_side_panel(SidePanelTab::Lyrics, snap, ctx);
                         }
                     });
                 });
@@ -2474,7 +2982,7 @@ impl LunarApp {
             if glass_pill_button(
                 ui,
                 h,
-                self.show_queue,
+                self.side_panel == Some(SidePanelTab::Queue),
                 "キュー",
                 p,
                 None,
@@ -2482,7 +2990,21 @@ impl LunarApp {
             )
             .clicked()
             {
-                self.show_queue = !self.show_queue;
+                self.toggle_side_panel(SidePanelTab::Queue, snap, ui.ctx());
+            }
+
+            if glass_pill_button(
+                ui,
+                h,
+                self.side_panel == Some(SidePanelTab::Lyrics),
+                "歌詞",
+                p,
+                None,
+                Some(&paint_lyrics_icon),
+            )
+            .clicked()
+            {
+                self.toggle_side_panel(SidePanelTab::Lyrics, snap, ui.ctx());
             }
 
             if glass_pill_button(
