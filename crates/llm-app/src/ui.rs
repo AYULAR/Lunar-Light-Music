@@ -9,12 +9,14 @@ use egui::{
 };
 use llm_api::{
     ApiCommand, ApiSearchFn, ApiServerController, ApiSnapshot, DiscordRpcClient, LastfmController,
+    UpdateController, UpdateStatus,
 };
 use llm_audio::{compute_effective_crossfade_sec, should_trigger_crossfade, AudioEngine};
 use llm_core::{
-    format_duration, is_valid_video_id, AlbumDetail, AppSettings, ArtistDetail, DownloadState,
+    assign_key_binding, display_key_label, effective_key_bindings, format_duration,
+    is_valid_video_id, reset_key_binding, AlbumDetail, AppSettings, ArtistDetail, DownloadState,
     ListeningStats, PlaybackSnapshot, PlaybackStatus, PlaylistDetail, QueueState, RepeatMode,
-    SearchFilter, StatsRange, ThemeMode, Track, VizColorMode, VizStyle,
+    SearchFilter, StatsRange, ThemeMode, Track, VizColorMode, VizStyle, KEY_ACTION_DEFS,
 };
 use llm_storage::{DiskLruCache, ImageDiskCache, SettingsStore, SqliteStore};
 use llm_ytm::cookies::{
@@ -130,6 +132,13 @@ pub struct LunarApp {
     crossfade_triggered: bool,
     show_pitch_modal: bool,
     show_sleep_modal: bool,
+    show_shortcuts_modal: bool,
+    show_key_settings_modal: bool,
+    capturing_key_action: Option<String>,
+    key_settings_status: String,
+    updater: UpdateController,
+    update_banner_dismissed: bool,
+    focus_search_next_frame: bool,
     query: String,
     search_filter: SearchFilter,
     search_results: Arc<Mutex<SearchResultsState>>,
@@ -243,6 +252,16 @@ impl LunarApp {
         } else {
             LibraryState::Unauthenticated
         };
+        let mut settings = settings;
+        if std::env::var("LLM_VERIFY_LIGHTWEIGHT").ok().as_deref() == Some("1") {
+            settings.lightweight_mode = true;
+        }
+        let show_shortcuts_modal = verify_phase4_view.as_deref() == Some("shortcuts");
+        let show_key_settings_modal = verify_phase4_view.as_deref() == Some("keysettings");
+        let updater = UpdateController::new(env!("CARGO_PKG_VERSION").to_string());
+        if settings.auto_check_updates && std::env::var_os("LLM_DISABLE_UPDATE_CHECK").is_none() {
+            updater.check_now(&rt);
+        }
         let api_port_input = settings.api_port.to_string();
         Self {
             rt,
@@ -270,6 +289,13 @@ impl LunarApp {
             crossfade_triggered: false,
             show_pitch_modal: false,
             show_sleep_modal: false,
+            show_shortcuts_modal,
+            show_key_settings_modal,
+            capturing_key_action: None,
+            key_settings_status: "「変更」を押してキーを押すと、そのキーに割り当てます。".to_string(),
+            updater,
+            update_banner_dismissed: false,
+            focus_search_next_frame: false,
             query: String::new(),
             search_filter: SearchFilter::All,
             search_results: Arc::new(Mutex::new(SearchResultsState::Idle)),
@@ -1100,7 +1126,7 @@ impl eframe::App for LunarApp {
         );
 
         // Paint real-time FFT visualizer onto LayerId::background() BEFORE panels render
-        if self.settings.visualizer_enabled {
+        if self.settings.visualizer_enabled && !self.settings.lightweight_mode {
             let screen = ctx.screen_rect();
             let viz_rect = match self.view_mode {
                 PlayerViewMode::Theater => screen,
@@ -1131,47 +1157,74 @@ impl eframe::App for LunarApp {
             );
         }
 
-        // Adaptive repaint cadence (~60fps for live visualizer, slower in lightweight mode)
+        // Adaptive repaint cadence (30fps in Expanded/Theater, 15fps in Browse, 3fps in Lightweight)
         if matches!(
             snap.status,
             PlaybackStatus::Loading | PlaybackStatus::Playing
         ) {
             let interval_ms = if self.settings.lightweight_mode {
-                140
+                333
             } else if self.settings.visualizer_enabled {
-                16
+                if matches!(
+                    self.view_mode,
+                    PlayerViewMode::Expanded | PlayerViewMode::Theater
+                ) {
+                    33
+                } else {
+                    66
+                }
             } else {
-                80
+                250
             };
             ctx.request_repaint_after(Duration::from_millis(interval_ms));
         }
 
-        // Global keyboard shortcuts when not typing in search box
-        if !ctx.wants_keyboard_input() {
-            let (space, t_key, f11, esc) = ctx.input(|i| {
+        // Global keyboard shortcuts & keybinding capture
+        if let Some(action_id) = self.capturing_key_action.clone() {
+            if let Some(desc) = capture_pressed_key_descriptors(ctx).into_iter().next() {
+                if desc == "Escape" {
+                    self.capturing_key_action = None;
+                    self.key_settings_status = "キャンセルしました".to_string();
+                } else {
+                    assign_key_binding(&mut self.settings.key_bindings, &action_id, &desc);
+                    self.save_settings();
+                    self.capturing_key_action = None;
+                    let action_label = KEY_ACTION_DEFS
+                        .iter()
+                        .find(|a| a.id == action_id)
+                        .map(|a| a.label)
+                        .unwrap_or(&action_id);
+                    self.key_settings_status = format!(
+                        "{} に {} を割り当てました",
+                        action_label,
+                        display_key_label(&desc)
+                    );
+                }
+            }
+        } else if !ctx.wants_keyboard_input() {
+            let (ctrl_k, f11, esc) = ctx.input(|i| {
                 (
-                    i.key_pressed(Key::Space),
-                    i.key_pressed(Key::T),
+                    (i.modifiers.ctrl || i.modifiers.mac_cmd) && i.key_pressed(Key::K),
                     i.key_pressed(Key::F11),
                     i.key_pressed(Key::Escape),
                 )
             });
-            if space {
-                self.engine.play_or_pause();
-            }
-            if t_key {
-                self.view_mode = if self.view_mode == PlayerViewMode::Theater {
-                    PlayerViewMode::Expanded
-                } else {
-                    PlayerViewMode::Theater
-                };
+            if ctrl_k {
+                self.view_mode = PlayerViewMode::Browse;
+                self.focus_search_next_frame = true;
             }
             if f11 {
                 self.fullscreen = !self.fullscreen;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
             }
             if esc {
-                if self.show_pitch_modal || self.show_sleep_modal {
+                if self.show_key_settings_modal
+                    || self.show_shortcuts_modal
+                    || self.show_pitch_modal
+                    || self.show_sleep_modal
+                {
+                    self.show_key_settings_modal = false;
+                    self.show_shortcuts_modal = false;
                     self.show_pitch_modal = false;
                     self.show_sleep_modal = false;
                 } else if self.fullscreen {
@@ -1181,6 +1234,68 @@ impl eframe::App for LunarApp {
                     self.view_mode = PlayerViewMode::Expanded;
                 } else if self.view_mode == PlayerViewMode::Expanded {
                     self.view_mode = PlayerViewMode::Browse;
+                }
+            }
+
+            let has_mod = ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt || i.modifiers.mac_cmd);
+            if !has_mod && !ctrl_k && !f11 && !esc {
+                let pressed = capture_pressed_key_descriptors(ctx);
+                if !pressed.is_empty() {
+                    let mut triggered: Vec<&'static str> = Vec::new();
+                    for def in KEY_ACTION_DEFS {
+                        let binds = effective_key_bindings(&self.settings.key_bindings, def.id);
+                        if binds.iter().any(|b| pressed.iter().any(|p| p == b)) {
+                            triggered.push(def.id);
+                        }
+                    }
+                    for id in triggered {
+                        match id {
+                            "toggle" => self.engine.play_or_pause(),
+                            "seekBack" => {
+                                self.seek_and_check_ab((snap.position_secs - 5.0).max(0.0));
+                            }
+                            "seekForward" => {
+                                let dur = snap.duration_secs.max(0.0);
+                                self.seek_and_check_ab((snap.position_secs + 5.0).min(dur));
+                            }
+                            "mute" => self.engine.toggle_mute(),
+                            "next" => self.play_next_track(),
+                            "prev" => self.play_prev_track(),
+                            "queue" => self.toggle_side_panel(SidePanelTab::Queue, &snap, ctx),
+                            "expanded" => {
+                                self.view_mode = if self.view_mode == PlayerViewMode::Expanded {
+                                    PlayerViewMode::Browse
+                                } else {
+                                    PlayerViewMode::Expanded
+                                };
+                            }
+                            "theater" => {
+                                self.view_mode = if self.view_mode == PlayerViewMode::Theater {
+                                    PlayerViewMode::Expanded
+                                } else {
+                                    PlayerViewMode::Theater
+                                };
+                            }
+                            "abLoop" => self.on_ab_loop_clicked(snap.position_secs),
+                            "share" => {
+                                if let Some(ref tr) = snap.current_track {
+                                    ctx.copy_text(format!(
+                                        "https://music.youtube.com/watch?v={}",
+                                        tr.id
+                                    ));
+                                    self.show_toast("リンクをコピーしました".to_string());
+                                }
+                            }
+                            "search" => {
+                                self.view_mode = PlayerViewMode::Browse;
+                                self.focus_search_next_frame = true;
+                            }
+                            "shortcuts" => {
+                                self.show_shortcuts_modal = !self.show_shortcuts_modal;
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
         }
@@ -1216,6 +1331,44 @@ impl eframe::App for LunarApp {
         }
         if self.show_sleep_modal {
             self.render_sleep_modal(ctx, &palette);
+        }
+        if self.show_shortcuts_modal {
+            self.render_shortcuts_modal(ctx, &palette);
+        }
+        if self.show_key_settings_modal {
+            self.render_key_settings_modal(ctx, &palette);
+        }
+
+        // Non-intrusive update banner when a newer GitHub release is available
+        let upd_state = self.updater.state();
+        if upd_state.status == UpdateStatus::Available && !self.update_banner_dismissed {
+            egui::Area::new(egui::Id::new("llm_update_banner"))
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-20.0, 62.0))
+                .show(ctx, |ui| {
+                    Frame::new()
+                        .fill(palette.modal_bg)
+                        .stroke(Stroke::new(1.0_f32, palette.accent_with_alpha(160)))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::symmetric(14, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "新バージョン v{} が利用可能です",
+                                        upd_state.available_version
+                                    ))
+                                    .size(12.5)
+                                    .color(palette.text_primary),
+                                );
+                                if settings_chip(ui, "Releases を開く", true, &palette).clicked() {
+                                    self.updater.open_release_page();
+                                }
+                                if settings_chip(ui, "×", false, &palette).clicked() {
+                                    self.update_banner_dismissed = true;
+                                }
+                            });
+                        });
+                });
         }
 
         // Floating toast notification (auto-dismiss after 3s)
@@ -1447,6 +1600,10 @@ impl LunarApp {
                         .max(160.0);
 
                     let search_id = ui.make_persistent_id("top_search_input");
+                    if self.focus_search_next_frame {
+                        self.focus_search_next_frame = false;
+                        ctx.memory_mut(|m| m.request_focus(search_id));
+                    }
                     let has_focus = ctx.memory(|m| m.has_focus(search_id));
                     let pill_fill = if has_focus {
                         p.glass_input_focus_bg
@@ -2786,6 +2943,95 @@ impl LunarApp {
                         self.save_settings();
                     }
                 });
+
+            ui.add_space(14.0);
+
+            // Phase 6: Keyboard Shortcuts
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0_f32, p.line_hair))
+                .corner_radius(CornerRadius::same(metrics::SETTINGS_CARD_RADIUS))
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().min(600.0));
+                    paint_section_title(ui, "キーボードショートカット", 15.0, p);
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if settings_chip(ui, "一覧を表示 (?)", false, p).clicked() {
+                            self.show_shortcuts_modal = true;
+                        }
+                        if settings_chip(ui, "キーを変更する", false, p).clicked() {
+                            self.show_key_settings_modal = true;
+                        }
+                    });
+                });
+
+            ui.add_space(14.0);
+
+            // Phase 6: Auto-Update Checker (GitHub Releases)
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0_f32, p.line_hair))
+                .corner_radius(CornerRadius::same(metrics::SETTINGS_CARD_RADIUS))
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().min(600.0));
+                    paint_section_title(ui, "アップデート", 15.0, p);
+                    ui.add_space(4.0);
+                    let upd = self.updater.state();
+                    ui.label(
+                        RichText::new(format!("現在のバージョン: v{}", upd.current_version))
+                            .size(12.5)
+                            .color(p.text_sub),
+                    );
+                    ui.add_space(6.0);
+                    if ui
+                        .checkbox(&mut self.settings.auto_check_updates, "更新を自動確認")
+                        .changed()
+                    {
+                        self.save_settings();
+                    }
+                    ui.add_space(6.0);
+                    let status_text = match upd.status {
+                        UpdateStatus::Idle => "未確認".to_string(),
+                        UpdateStatus::Checking => "確認中...".to_string(),
+                        UpdateStatus::Available => {
+                            format!("v{} が利用可能", upd.available_version)
+                        }
+                        UpdateStatus::NotAvailable => {
+                            if upd.message.is_empty() {
+                                "最新です".to_string()
+                            } else {
+                                upd.message.clone()
+                            }
+                        }
+                        UpdateStatus::Error => {
+                            if upd.message.is_empty() {
+                                "エラー".to_string()
+                            } else {
+                                format!("エラー: {}", upd.message)
+                            }
+                        }
+                    };
+                    let status_color = match upd.status {
+                        UpdateStatus::Available => p.accent,
+                        UpdateStatus::Error => p.error_text,
+                        _ => p.text_sub,
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(status_text).size(12.5).color(status_color));
+                        if upd.status != UpdateStatus::Checking
+                            && settings_chip(ui, "今すぐ確認", false, p).clicked()
+                        {
+                            self.updater.check_now(&self.rt);
+                        }
+                        if matches!(upd.status, UpdateStatus::Available | UpdateStatus::Error)
+                            && settings_chip(ui, "GitHub Releases を開く", false, p).clicked()
+                        {
+                            self.updater.open_release_page();
+                        }
+                    });
+                });
         });
     }
 
@@ -4029,6 +4275,7 @@ impl LunarApp {
             s.fullscreen = self.fullscreen;
             s.queue_items = self.queue.items.clone();
             s.queue_index = self.queue.current_index;
+            s.underrun_count = snap.underrun_count;
         }
 
         // Sync HTTP API server lifecycle
@@ -4286,6 +4533,313 @@ impl LunarApp {
             });
         self.show_sleep_modal = open;
     }
+
+    fn render_shortcuts_modal(&mut self, ctx: &egui::Context, p: &ThemePalette) {
+        let mut open = self.show_shortcuts_modal;
+        let mut open_key_settings = false;
+        let mut close_now = false;
+        egui::Window::new("キーボードショートカット")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                Frame::new()
+                    .fill(p.modal_bg)
+                    .stroke(Stroke::new(1.0_f32, p.line_hair))
+                    .corner_radius(CornerRadius::same(metrics::MODAL_RADIUS))
+                    .inner_margin(Margin::symmetric(22, 20)),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_width(400.0);
+                ui.set_max_width(460.0);
+                ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for def in KEY_ACTION_DEFS {
+                        let binds = effective_key_bindings(&self.settings.key_bindings, def.id);
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(28.0);
+                            ui.label(RichText::new(def.label).size(13.0).color(p.text_sub));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if binds.is_empty() {
+                                    ui.label(
+                                        RichText::new("—（未設定）")
+                                            .size(12.0)
+                                            .color(p.text_sub),
+                                    );
+                                } else {
+                                    for b in binds.iter().rev() {
+                                        paint_kbd_badge(ui, &display_key_label(b), p);
+                                    }
+                                }
+                            });
+                        });
+                        ui.separator();
+                    }
+                    for (label, tok) in [
+                        ("検索にフォーカス（固定）", "Ctrl K"),
+                        ("フルスクリーン切替（固定）", "F11"),
+                        ("閉じる（固定）", "Esc"),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(28.0);
+                            ui.label(RichText::new(label).size(13.0).color(p.text_sub));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                paint_kbd_badge(ui, tok, p);
+                            });
+                        });
+                        ui.separator();
+                    }
+                });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if settings_chip(ui, "キーを変更する", false, p).clicked() {
+                        open_key_settings = true;
+                    }
+                    if settings_chip(ui, "閉じる", true, p).clicked() {
+                        close_now = true;
+                    }
+                });
+            });
+        self.show_shortcuts_modal = open && !close_now && !open_key_settings;
+        if open_key_settings {
+            self.show_key_settings_modal = true;
+        }
+    }
+
+    fn render_key_settings_modal(&mut self, ctx: &egui::Context, p: &ThemePalette) {
+        let mut open = self.show_key_settings_modal;
+        let mut close_now = false;
+        egui::Window::new("キー設定")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                Frame::new()
+                    .fill(p.modal_bg)
+                    .stroke(Stroke::new(1.0_f32, p.line_hair))
+                    .corner_radius(CornerRadius::same(metrics::MODAL_RADIUS))
+                    .inner_margin(Margin::symmetric(22, 20)),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_width(450.0);
+                ui.set_max_width(520.0);
+                ui.label(
+                    RichText::new(&self.key_settings_status)
+                        .size(12.5)
+                        .color(p.accent),
+                );
+                ui.label(
+                    RichText::new("Esc（閉じる）・Ctrl+K（検索）・F11（フルスクリーン）は固定です。")
+                        .size(11.5)
+                        .color(p.text_sub),
+                );
+                ui.add_space(8.0);
+                ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                    for def in KEY_ACTION_DEFS {
+                        let capturing = self.capturing_key_action.as_deref() == Some(def.id);
+                        let binds = effective_key_bindings(&self.settings.key_bindings, def.id);
+                        let row_fill = if capturing {
+                            p.accent_with_alpha(36)
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        Frame::new()
+                            .fill(row_fill)
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(6, 5))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(def.label).size(13.0).color(p.text_primary),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if settings_chip(ui, "初期", false, p).clicked() {
+                                            if capturing {
+                                                self.capturing_key_action = None;
+                                            }
+                                            reset_key_binding(&mut self.settings.key_bindings, def.id);
+                                            self.save_settings();
+                                            self.key_settings_status =
+                                                format!("{} をデフォルトに戻しました", def.label);
+                                        }
+                                        let change_lbl = if capturing {
+                                            "キー入力待ち…"
+                                        } else {
+                                            "変更"
+                                        };
+                                        if settings_chip(ui, change_lbl, capturing, p).clicked() {
+                                            if capturing {
+                                                self.capturing_key_action = None;
+                                                self.key_settings_status.clear();
+                                            } else {
+                                                self.capturing_key_action =
+                                                    Some(def.id.to_string());
+                                                self.key_settings_status = format!(
+                                                    "{}: キーを押してください（Escでキャンセル）",
+                                                    def.label
+                                                );
+                                            }
+                                        }
+                                        if binds.is_empty() {
+                                            ui.label(
+                                                RichText::new("未設定")
+                                                    .size(11.5)
+                                                    .color(p.text_sub),
+                                            );
+                                        } else {
+                                            for b in binds.iter().rev() {
+                                                paint_kbd_badge(ui, &display_key_label(b), p);
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                    }
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if settings_chip(ui, "すべてデフォルトに戻す", false, p).clicked() {
+                        self.capturing_key_action = None;
+                        self.settings.key_bindings.clear();
+                        self.save_settings();
+                        self.key_settings_status =
+                            "すべてのキーをデフォルトに戻しました".to_string();
+                    }
+                    if settings_chip(ui, "閉じる", true, p).clicked() {
+                        close_now = true;
+                    }
+                });
+            });
+        self.show_key_settings_modal = open && !close_now;
+        if !self.show_key_settings_modal {
+            self.capturing_key_action = None;
+        }
+    }
+}
+
+fn paint_kbd_badge(ui: &mut egui::Ui, label: &str, p: &ThemePalette) {
+    Frame::new()
+        .fill(p.glass_input_bg)
+        .stroke(Stroke::new(1.0_f32, p.line_hair))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(7, 2))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(label)
+                    .size(11.5)
+                    .monospace()
+                    .color(p.text_primary),
+            );
+        });
+}
+
+fn capture_pressed_key_descriptors(ctx: &egui::Context) -> Vec<String> {
+    let mut out = Vec::new();
+    let events = ctx.input(|i| i.events.clone());
+    for ev in &events {
+        if let egui::Event::Key {
+            key,
+            pressed: true,
+            repeat: false,
+            modifiers,
+            ..
+        } = ev
+        {
+            if let Some(desc) = key_to_descriptor(*key, modifiers.shift) {
+                if !out.contains(&desc) {
+                    out.push(desc);
+                }
+            }
+        }
+    }
+    for ev in &events {
+        if let egui::Event::Text(text) = ev {
+            if text.chars().count() == 1 {
+                let ch = text.chars().next().unwrap();
+                if !ch.is_whitespace() && !ch.is_control() {
+                    let desc = if ch.is_ascii_alphabetic() {
+                        ch.to_ascii_lowercase().to_string()
+                    } else {
+                        ch.to_string()
+                    };
+                    if !out.contains(&desc) {
+                        out.push(desc);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn key_to_descriptor(key: Key, shift: bool) -> Option<String> {
+    let s = match key {
+        Key::Space => "Space",
+        Key::Escape => "Escape",
+        Key::ArrowLeft => "ArrowLeft",
+        Key::ArrowRight => "ArrowRight",
+        Key::ArrowUp => "ArrowUp",
+        Key::ArrowDown => "ArrowDown",
+        Key::Slash => {
+            if shift {
+                "?"
+            } else {
+                "/"
+            }
+        }
+        Key::Questionmark => "?",
+        Key::A => "a",
+        Key::B => "b",
+        Key::C => "c",
+        Key::D => "d",
+        Key::E => "e",
+        Key::F => "f",
+        Key::G => "g",
+        Key::H => "h",
+        Key::I => "i",
+        Key::J => "j",
+        Key::K => "k",
+        Key::L => "l",
+        Key::M => "m",
+        Key::N => "n",
+        Key::O => "o",
+        Key::P => "p",
+        Key::Q => "q",
+        Key::R => "r",
+        Key::S => "s",
+        Key::T => "t",
+        Key::U => "u",
+        Key::V => "v",
+        Key::W => "w",
+        Key::X => "x",
+        Key::Y => "y",
+        Key::Z => "z",
+        Key::Num0 => "0",
+        Key::Num1 => "1",
+        Key::Num2 => "2",
+        Key::Num3 => "3",
+        Key::Num4 => "4",
+        Key::Num5 => "5",
+        Key::Num6 => "6",
+        Key::Num7 => "7",
+        Key::Num8 => "8",
+        Key::Num9 => "9",
+        Key::F1 => "F1",
+        Key::F2 => "F2",
+        Key::F3 => "F3",
+        Key::F4 => "F4",
+        Key::F5 => "F5",
+        Key::F6 => "F6",
+        Key::F7 => "F7",
+        Key::F8 => "F8",
+        Key::F9 => "F9",
+        Key::F10 => "F10",
+        Key::F11 => "F11",
+        Key::F12 => "F12",
+        _ => return None,
+    };
+    Some(s.to_string())
 }
 
 fn settings_chip(
