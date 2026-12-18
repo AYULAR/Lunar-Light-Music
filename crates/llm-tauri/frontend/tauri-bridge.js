@@ -1,0 +1,146 @@
+(function () {
+  const tauri = window.__TAURI__;
+  const invoke = (cmd, args) => tauri.core.invoke(cmd, args || {});
+  const listenEvent = (name, cb) => {
+    let unlistenFn = null;
+    let cancelled = false;
+    tauri.event.listen(name, (ev) => cb(ev.payload)).then((fn) => {
+      if (cancelled) fn();
+      else unlistenFn = fn;
+    });
+    return () => {
+      cancelled = true;
+      if (unlistenFn) unlistenFn();
+    };
+  };
+  const noopUnsub = () => () => {};
+
+  // Enable window dragging on #toolbar background
+  window.addEventListener('DOMContentLoaded', () => {
+    const toolbar = document.getElementById('toolbar');
+    if (toolbar && tauri?.window?.getCurrentWindow) {
+      toolbar.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        if (e.target.closest('button, input, form, a, select, .search-suggest')) return;
+        tauri.window.getCurrentWindow().startDragging().catch(() => {});
+      });
+    }
+  });
+
+  window.lunar = {
+    toggle: () => invoke('player_toggle'),
+    next: () => invoke('player_next'),
+    prev: () => invoke('player_prev'),
+    shuffle: () => invoke('player_shuffle'),
+    repeat: () => invoke('player_repeat'),
+    setABLoop: (range) => invoke('player_ab_loop', { range }),
+    setPitch: (semis) => invoke('player_pitch', { semis }),
+    like: () => invoke('player_like'),
+    setSpeed: (r) => invoke('player_speed', { rate: r }),
+    mute: () => invoke('player_mute'),
+    seek: (sec) => invoke('player_seek', { sec }),
+    volume: (vol) => invoke('player_volume', { vol }),
+    playVideo: (id, playlistId, meta) =>
+      invoke('player_play_video', { id, playlistId: playlistId || '', meta: meta || null }),
+
+    searchAll: (q, filter) => invoke('search_all', { q, filter: filter || 'all' }),
+    searchSuggestions: (q) => invoke('search_suggestions', { q }),
+    openArtist: (id) => invoke('open_artist', { id }),
+    openAlbum: (id) => invoke('open_album', { id }),
+    openPlaylist: (id) => invoke('open_playlist', { id }),
+    getHome: () => invoke('get_home'),
+    getHomeMore: () => invoke('get_home_more'),
+    getQueue: (id) => invoke('get_queue', { id: id || '' }),
+    getLyrics: (id, title, artist, duration) =>
+      invoke('get_lyrics', { id, title: title || '', artist: artist || '', duration: duration || 0 }),
+    getLibrary: () => invoke('get_library'),
+    getHistory: () => invoke('get_history'),
+    getStats: (range) => invoke('stats_get', { range: range || '30d' }),
+    clearStats: () => invoke('stats_clear'),
+    deleteHistoryItem: (id) => invoke('history_delete_item', { id }),
+    saveTrack: (id) => invoke('library_save_track', { id }),
+
+    listMyPlaylists: () => invoke('playlists_mine'),
+    createPlaylist: (payload) => invoke('playlist_create', { payload }),
+    addToPlaylist: (playlistId, videoIds) => invoke('playlist_add_videos', { playlistId, videoIds }),
+    removeFromPlaylist: (playlistId, videoIds) => invoke('playlist_remove_videos', { playlistId, videoIds }),
+    addPlaylistToLibrary: (playlistId) => invoke('playlist_add_to_library', { playlistId }),
+    removePlaylistFromLibrary: (playlistId) => invoke('playlist_remove_from_library', { playlistId }),
+    renamePlaylist: (playlistId, name) => invoke('playlist_rename', { playlistId, name }),
+    setPlaylistDescription: (playlistId, description) => invoke('playlist_set_description', { playlistId, description }),
+    deletePlaylist: (playlistId) => invoke('playlist_delete', { playlistId }),
+
+    pickDownloadDir: () => invoke('pick_download_dir'),
+    getSettings: () => invoke('get_settings'),
+    setSettings: (patch) => invoke('set_settings', { patch }),
+    listAudioOutputs: () => invoke('list_audio_outputs'),
+    setMode: () => {},
+    getMode: () => Promise.resolve('native'),
+    downloadCurrent: () => invoke('download_current'),
+    downloadTrack: (id) => invoke('download_track', { id }),
+
+    getCustomQueue: () => invoke('queue_get'),
+    setCustomQueue: (items) => invoke('queue_set', { items }),
+    enqueueQueue: (item) => invoke('queue_enqueue', { item }),
+    playNextQueue: (item) => invoke('queue_play_next', { item }),
+    removeFromQueue: (videoId) => invoke('queue_remove_video', { videoId }),
+    moveQueueFront: (videoId) => invoke('queue_move_front', { videoId }),
+    clearCustomQueue: () => invoke('queue_clear'),
+
+    miniMode: () => invoke('window_mini_mode'),
+    onMiniMode: (cb) => listenEvent('mini-mode-changed', cb),
+    setVideoMode: () => {},
+    setVideoBounds: () => {},
+    minimize: () => tauri.window.getCurrentWindow().minimize(),
+    toggleMaximize: () => tauri.window.getCurrentWindow().toggleMaximize(),
+    close: () => tauri.window.getCurrentWindow().close(),
+
+    onState: (cb) => listenEvent('player-state', cb),
+    onVisualizer: (cb) => listenEvent('visualizer-levels', cb),
+    setVizActive: (on) => invoke('viz_active', { on: !!on }),
+
+    setSleepTimerMinutes: (m) => invoke('sleep_timer_set_minutes', { minutes: m }),
+    setSleepTimerTrackEnd: () => invoke('sleep_timer_set_track_end'),
+    clearSleepTimer: () => invoke('sleep_timer_clear'),
+    onSleepTimer: (cb) => listenEvent('sleep-timer-state', cb),
+    onNextUp: (cb) => listenEvent('next-up-show', cb),
+    onMode: noopUnsub,
+    onDownloadProgress: (cb) => listenEvent('download-progress', cb),
+
+    // Direct Electron stream events unused in native Rust audio engine
+    onDirectCmd: noopUnsub,
+    onDirectStreamMeta: noopUnsub,
+    onDirectStreamChunk: noopUnsub,
+    onDirectStreamEnd: noopUnsub,
+    onDirectStreamError: noopUnsub,
+    onDirectFallback: noopUnsub,
+    onSponsorBlockSkipped: (cb) => listenEvent('sponsorblock-skipped', cb),
+    reportDirectState: () => {},
+    reportDirectEnded: () => {},
+    reportDirectError: () => {},
+    reportDirectCrossfade: () => {},
+    directSeekStream: () => Promise.resolve(),
+    switchToGuestFallback: () => Promise.resolve(),
+
+    getUpdateState: () => invoke('updater_get_state'),
+    checkForUpdates: () => invoke('updater_check'),
+    downloadUpdate: () => invoke('updater_open_release'),
+    installUpdate: () => invoke('updater_open_release'),
+    openReleasePage: () => invoke('updater_open_release'),
+    onUpdateState: (cb) => listenEvent('updater-state', cb),
+
+    lastfmStartAuth: () => invoke('lastfm_auth_start'),
+    lastfmCompleteAuth: () => invoke('lastfm_auth_complete'),
+    lastfmDisconnect: () => invoke('lastfm_disconnect'),
+    lastfmGetStatus: () => invoke('lastfm_status'),
+
+    // 3-tier Hybrid Auth
+    authGetStatus: () => invoke('auth_get_status'),
+    authImportBrowser: (browser) => invoke('auth_import_browser', { browser }),
+    authImportFile: (path) => invoke('auth_import_file', { path }),
+    authImportHeader: (header) => invoke('auth_import_header', { header }),
+    authOpenLoginWindow: () => invoke('auth_open_login_window'),
+    authSyncLoginWindow: () => invoke('auth_sync_login_window'),
+    authLogout: () => invoke('auth_logout')
+  };
+})();

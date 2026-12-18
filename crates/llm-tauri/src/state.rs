@@ -1,0 +1,500 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use llm_api::{ApiCommand, ApiSnapshot, LastfmController, UpdateController};
+use llm_audio::AudioEngine;
+use llm_core::{
+    AlbumSummary, AppSettings, ArtistSummary, PlaybackStatus, PlaylistSummary, QueueState,
+    RepeatMode, SearchResultItem, Track,
+};
+use llm_storage::{AuthMeta, AuthStore, DiskLruCache, SettingsStore, SqliteStore};
+use llm_ytm::cookies::{AuthenticatedYtmClient, CookieDiagnostic, CookieJar};
+use llm_ytm::download::DownloadManager;
+use llm_ytm::sponsorblock::SponsorBlockClient;
+use llm_ytm::YtmClient;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthStatusResponse {
+    pub authenticated: bool,
+    pub account_name: Option<String>,
+    pub provider: Option<llm_storage::AuthProvider>,
+    pub browser: Option<String>,
+    pub backend: Option<llm_storage::AuthStorageBackend>,
+    pub diagnostic: Option<CookieDiagnostic>,
+}
+
+pub struct InnerState {
+    pub settings: AppSettings,
+    pub queue: QueueState,
+    pub auth_jar: Option<CookieJar>,
+    pub auth_ytm: Option<AuthenticatedYtmClient>,
+    pub auth_meta: Option<AuthMeta>,
+    pub muted: bool,
+    pub pre_mute_vol: f32,
+    pub viz_active: bool,
+    pub ab_loop: Option<(f64, f64)>,
+    pub liked_ids: HashSet<String>,
+    pub sleep_deadline: Option<Instant>,
+    pub sleep_track_end: bool,
+    pub mini_mode: bool,
+}
+
+pub struct TauriAppState {
+    pub rt: tokio::runtime::Handle,
+    pub ytm: YtmClient,
+    pub engine: AudioEngine,
+    pub auth_store: AuthStore,
+    pub settings_store: Option<SettingsStore>,
+    pub sqlite_store: Option<Arc<SqliteStore>>,
+    pub audio_cache: Option<Arc<DiskLruCache>>,
+    pub updater: UpdateController,
+    pub download_mgr: DownloadManager,
+    pub sponsorblock: SponsorBlockClient,
+    pub lastfm: LastfmController,
+    pub inner: Mutex<InnerState>,
+}
+
+impl TauriAppState {
+    pub fn auth_status(&self) -> AuthStatusResponse {
+        let g = self.inner.lock().unwrap();
+        let authenticated = g
+            .auth_jar
+            .as_ref()
+            .is_some_and(|j| j.is_authenticated());
+        let diagnostic = g.auth_jar.as_ref().map(|j| j.diagnostic());
+        let meta = g.auth_meta.as_ref();
+        AuthStatusResponse {
+            authenticated,
+            account_name: meta.and_then(|m| m.account_name.clone()),
+            provider: meta.map(|m| m.provider),
+            browser: meta.and_then(|m| m.browser.clone()),
+            backend: meta.map(|m| m.backend),
+            diagnostic,
+        }
+    }
+
+    pub fn play_track(&self, track: Track) {
+        let prefetch_next = {
+            let mut g = self.inner.lock().unwrap();
+            let vid = track.id.clone();
+            if g.queue.current().map(|t| t.id.as_str()) != Some(vid.as_str()) {
+                if let Some(idx) = g.queue.items.iter().position(|t| t.id == vid) {
+                    g.queue.current_index = Some(idx);
+                } else {
+                    g.queue.play_now_preserving_next(track.clone());
+                }
+            }
+            g.ab_loop = None;
+            g.queue.peek_next().cloned()
+        };
+
+        self.engine.set_ab_loop(None);
+        self.engine.play_track(track);
+        if let Some(next_t) = prefetch_next {
+            self.engine.prefetch_track(next_t.id);
+        }
+    }
+
+    pub fn build_player_state_json(&self) -> Value {
+        let snap = self.engine.snapshot();
+        let g = self.inner.lock().unwrap();
+        let cur = snap.current_track.as_ref().or_else(|| g.queue.current());
+        let video_id = cur.map(|t| t.id.as_str()).unwrap_or("");
+        let title = cur.map(|t| t.title.as_str()).unwrap_or("");
+        let artist = cur
+            .map(|t| t.artists.join(", "))
+            .unwrap_or_default();
+        let artist_id = cur.and_then(|t| t.artist_id.as_deref()).unwrap_or("");
+        let album = cur.and_then(|t| t.album.as_deref()).unwrap_or("");
+        let album_id = cur.and_then(|t| t.album_id.as_deref()).unwrap_or("");
+        let artwork = cur
+            .and_then(|t| t.thumbnail_url.as_deref())
+            .unwrap_or("");
+
+        let repeat_label = match g.queue.repeat {
+            RepeatMode::Off => "Repeat off",
+            RepeatMode::All => "Repeat all",
+            RepeatMode::One => "Repeat one",
+        };
+        let liked = !video_id.is_empty() && g.liked_ids.contains(video_id);
+        let loading = matches!(snap.status, PlaybackStatus::Loading);
+        let paused = snap.status != PlaybackStatus::Playing;
+        let error_msg = match &snap.status {
+            PlaybackStatus::Error(e) => Some(e.clone()),
+            _ => None,
+        };
+        let ab_loop = g.ab_loop.map(|(a, b)| json!({ "a": a, "b": b }));
+
+        json!({
+            "videoId": video_id,
+            "title": title,
+            "artist": artist,
+            "artistId": artist_id,
+            "album": album,
+            "albumId": album_id,
+            "artwork": artwork,
+            "paused": paused,
+            "loading": loading,
+            "isAd": false,
+            "currentTime": snap.position_secs,
+            "duration": snap.duration_secs,
+            "volume": (snap.volume * 100.0).round(),
+            "muted": g.muted,
+            "shuffle": g.queue.shuffle,
+            "repeat": repeat_label,
+            "liked": liked,
+            "playbackRate": g.settings.playback_speed,
+            "pitchSemitones": g.settings.pitch_semitones,
+            "abLoop": ab_loop,
+            "codec": snap.codec_label,
+            "error": error_msg,
+        })
+    }
+
+    pub fn build_api_snapshot(&self) -> ApiSnapshot {
+        let snap = self.engine.snapshot();
+        let g = self.inner.lock().unwrap();
+        let cur = snap
+            .current_track
+            .clone()
+            .or_else(|| g.queue.current().cloned());
+        let video_id = cur.as_ref().map(|t| t.id.as_str()).unwrap_or("");
+        ApiSnapshot {
+            current_track: cur.clone(),
+            is_paused: snap.status != PlaybackStatus::Playing,
+            position_secs: snap.position_secs,
+            duration_secs: snap.duration_secs,
+            volume: snap.volume,
+            muted: g.muted,
+            shuffle: g.queue.shuffle,
+            repeat: g.queue.repeat,
+            liked: !video_id.is_empty() && g.liked_ids.contains(video_id),
+            fullscreen: false,
+            queue_items: g.queue.items.clone(),
+            queue_index: g.queue.current_index,
+            underrun_count: snap.underrun_count,
+        }
+    }
+
+    pub fn handle_api_command(&self, cmd: ApiCommand) {
+        match cmd {
+            ApiCommand::TogglePlay => self.engine.play_or_pause(),
+            ApiCommand::Play => self.engine.set_paused(false),
+            ApiCommand::Pause => self.engine.set_paused(true),
+            ApiCommand::Next => {
+                let next_t = {
+                    let mut g = self.inner.lock().unwrap();
+                    g.queue.advance_next().cloned()
+                };
+                if let Some(t) = next_t {
+                    self.play_track(t);
+                }
+            }
+            ApiCommand::Previous => {
+                let prev_t = {
+                    let mut g = self.inner.lock().unwrap();
+                    g.queue.go_prev().cloned()
+                };
+                if let Some(t) = prev_t {
+                    self.play_track(t);
+                }
+            }
+            ApiCommand::SeekTo(sec) => self.engine.seek(sec.max(0.0)),
+            ApiCommand::GoBack(delta) => {
+                let pos = self.engine.snapshot().position_secs;
+                self.engine.seek((pos - delta).max(0.0));
+            }
+            ApiCommand::GoForward(delta) => {
+                let pos = self.engine.snapshot().position_secs;
+                self.engine.seek((pos + delta).max(0.0));
+            }
+            ApiCommand::SetVolume(pct) => {
+                let v = (pct / 100.0).clamp(0.0, 1.0);
+                self.engine.set_volume(v);
+                let mut g = self.inner.lock().unwrap();
+                g.settings.volume = v;
+                g.muted = v <= 0.001;
+            }
+            ApiCommand::ToggleMute => {
+                self.engine.toggle_mute();
+                let mut g = self.inner.lock().unwrap();
+                g.muted = !g.muted;
+            }
+            ApiCommand::ToggleShuffle => {
+                let mut g = self.inner.lock().unwrap();
+                g.queue.shuffle = !g.queue.shuffle;
+            }
+            ApiCommand::SwitchRepeat(step) => {
+                let mut g = self.inner.lock().unwrap();
+                for _ in 0..step.max(1) {
+                    g.queue.repeat = g.queue.repeat.next();
+                }
+            }
+            ApiCommand::PlaySong {
+                video_id,
+                title,
+                artist,
+                thumbnail,
+                ..
+            } => {
+                let track = if !title.is_empty() {
+                    Track {
+                        id: video_id,
+                        title,
+                        artists: if artist.is_empty() {
+                            vec!["YouTube Music".to_string()]
+                        } else {
+                            vec![artist]
+                        },
+                        artist_id: None,
+                        album: None,
+                        album_id: None,
+                        duration_secs: None,
+                        thumbnail_url: if thumbnail.is_empty() {
+                            None
+                        } else {
+                            Some(thumbnail)
+                        },
+                    }
+                } else {
+                    let ytm = self.ytm.clone();
+                    let vid = video_id.clone();
+                    self.rt
+                        .block_on(async move { ytm.search_tracks(&vid).await })
+                        .ok()
+                        .and_then(|v| v.into_iter().find(|t| t.id == video_id))
+                        .unwrap_or_else(|| Track {
+                            id: video_id.clone(),
+                            title: video_id,
+                            artists: vec!["YouTube Music".to_string()],
+                            artist_id: None,
+                            album: None,
+                            album_id: None,
+                            duration_secs: None,
+                            thumbnail_url: None,
+                        })
+                };
+                self.play_track(track);
+            }
+            ApiCommand::QueueAdd {
+                track,
+                insert_after_current,
+            } => {
+                let mut g = self.inner.lock().unwrap();
+                if insert_after_current {
+                    g.queue.play_next(track);
+                } else {
+                    g.queue.enqueue_end(track);
+                }
+            }
+            ApiCommand::QueueJump(idx) => {
+                let t = {
+                    let mut g = self.inner.lock().unwrap();
+                    g.queue.jump_to(idx).cloned()
+                };
+                if let Some(track) = t {
+                    self.play_track(track);
+                }
+            }
+            ApiCommand::QueueClear => {
+                let mut g = self.inner.lock().unwrap();
+                g.queue.clear_upcoming();
+            }
+            ApiCommand::QueueMove { rel_from, rel_to } => {
+                let mut g = self.inner.lock().unwrap();
+                let base = g.queue.current_index.map(|i| i + 1).unwrap_or(0);
+                g.queue.move_item(base + rel_from, base + rel_to);
+            }
+            ApiCommand::QueueRemove(idx) => {
+                let mut g = self.inner.lock().unwrap();
+                g.queue.remove(idx);
+            }
+            ApiCommand::Like => {
+                let mut g = self.inner.lock().unwrap();
+                if let Some(cur) = g.queue.current().map(|t| t.id.clone()) {
+                    g.liked_ids.insert(cur);
+                }
+            }
+            ApiCommand::Dislike => {
+                let mut g = self.inner.lock().unwrap();
+                if let Some(cur) = g.queue.current().map(|t| t.id.clone()) {
+                    g.liked_ids.remove(&cur);
+                }
+            }
+            ApiCommand::SetFullscreen(_) | ApiCommand::Focus => {}
+        }
+    }
+
+    pub fn webview_profile_dir() -> PathBuf {
+        dirs::config_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("lunar-light-music")
+            .join("webview-auth-profile")
+    }
+}
+
+pub fn fmt_duration(secs: Option<u64>) -> String {
+    let Some(s) = secs else {
+        return String::new();
+    };
+    let m = s / 60;
+    let rem = s % 60;
+    format!("{}:{:02}", m, rem)
+}
+
+pub fn track_to_js_item(t: &Track) -> Value {
+    let artist_name = t.artists.join(", ");
+    let mut parts = Vec::new();
+    if !artist_name.is_empty() {
+        parts.push(artist_name.clone());
+    }
+    if let Some(ref alb) = t.album {
+        if !alb.is_empty() {
+            parts.push(alb.clone());
+        }
+    }
+    json!({
+        "id": t.id,
+        "title": t.title,
+        "subtitle": parts.join(" • "),
+        "kind": "song",
+        "thumbnail": t.thumbnail_url.clone().unwrap_or_default(),
+        "artistId": t.artist_id.clone().unwrap_or_default(),
+        "artistName": artist_name,
+        "albumId": t.album_id.clone().unwrap_or_default(),
+        "albumName": t.album.clone().unwrap_or_default(),
+        "duration": fmt_duration(t.duration_secs),
+        "durationSecs": t.duration_secs,
+    })
+}
+
+pub fn album_to_js_item(a: &AlbumSummary) -> Value {
+    let mut parts = Vec::new();
+    if !a.album_type.is_empty() {
+        parts.push(a.album_type.clone());
+    }
+    let artist_name = a.artists.join(", ");
+    if !artist_name.is_empty() {
+        parts.push(artist_name.clone());
+    }
+    if let Some(y) = a.year {
+        parts.push(y.to_string());
+    }
+    json!({
+        "id": a.id,
+        "title": a.name,
+        "subtitle": parts.join(" • "),
+        "kind": "album",
+        "thumbnail": a.cover_url.clone().unwrap_or_default(),
+        "artistId": a.artist_id.clone().unwrap_or_default(),
+        "artistName": artist_name,
+    })
+}
+
+pub fn artist_to_js_item(a: &ArtistSummary) -> Value {
+    let sub = a
+        .subscriber_count
+        .map(|n| format!("登録者 {}", n))
+        .unwrap_or_else(|| "アーティスト".to_string());
+    json!({
+        "id": a.id,
+        "title": a.name,
+        "subtitle": sub,
+        "kind": "artist",
+        "thumbnail": a.avatar_url.clone().unwrap_or_default(),
+    })
+}
+
+pub fn playlist_to_js_item(p: &PlaylistSummary) -> Value {
+    let mut parts = Vec::new();
+    if let Some(ref auth) = p.author {
+        if !auth.is_empty() {
+            parts.push(auth.clone());
+        }
+    }
+    if let Some(cnt) = p.track_count {
+        parts.push(format!("{}曲", cnt));
+    }
+    json!({
+        "id": p.id,
+        "title": p.name,
+        "subtitle": parts.join(" • "),
+        "kind": "playlist",
+        "thumbnail": p.thumbnail_url.clone().unwrap_or_default(),
+    })
+}
+
+pub fn search_item_to_js(item: &SearchResultItem) -> Value {
+    match item {
+        SearchResultItem::Track(t) => track_to_js_item(t),
+        SearchResultItem::Album(a) => album_to_js_item(a),
+        SearchResultItem::Artist(a) => artist_to_js_item(a),
+        SearchResultItem::Playlist(p) => playlist_to_js_item(p),
+    }
+}
+
+pub fn js_item_to_track(v: &Value, fallback_id: &str) -> Track {
+    let id = v
+        .get("id")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_id)
+        .to_string();
+    let title = v
+        .get("title")
+        .and_then(|x| x.as_str())
+        .unwrap_or(&id)
+        .to_string();
+    let artist = v
+        .get("artistName")
+        .or_else(|| v.get("artist"))
+        .and_then(|x| x.as_str())
+        .or_else(|| {
+            v.get("subtitle")
+                .and_then(|x| x.as_str())
+                .and_then(|s| s.split(" • ").next())
+        })
+        .unwrap_or("YouTube Music");
+    let thumbnail_url = v
+        .get("thumbnail")
+        .or_else(|| v.get("artwork"))
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let artist_id = v
+        .get("artistId")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let album = v
+        .get("albumName")
+        .or_else(|| v.get("album"))
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let album_id = v
+        .get("albumId")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    Track {
+        id,
+        title,
+        artists: if artist.is_empty() {
+            Vec::new()
+        } else {
+            vec![artist.to_string()]
+        },
+        artist_id,
+        album,
+        album_id,
+        duration_secs: v.get("durationSecs").and_then(|x| x.as_u64()),
+        thumbnail_url,
+    }
+}

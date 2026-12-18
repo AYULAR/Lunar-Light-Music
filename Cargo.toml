@@ -7,6 +7,7 @@ members = [
     "crates/llm-storage",
     "crates/llm-api",
     "crates/llm-app",
+    "crates/llm-tauri",
 ]
 
 [workspace.package]

@@ -1,0 +1,432 @@
+/**
+ * Create the Up Next / Queue side-panel controller with drag-to-reorder support.
+ */
+export function createQueuePanel(deps) {
+  const {
+    els,
+    getPanelType,
+    nextPanelSeq,
+    getPanelSeq,
+    openSidePanelShell,
+    closeSidePanel,
+    getCurrentVideoId,
+    makeRow,
+    renderSkeletons
+  } = deps;
+
+  let panelQueue = { items: [], index: -1 };
+  let panelOfficialItems = [];
+  let panelCurrentIndex = -1;
+
+  // One unified queue list showing the full sequence (already-played prefix,
+  // current track in place, then upcoming tracks) and scrolling the current
+  // track into view. Every row except the current one can be drag-reordered
+  // in the seeded queue; in guest mode the list is display-only.
+  let queueFlashId = '';
+  let queueScrollToCurrentPending = false;
+  let lastQueueSig = '';
+  let queueDragActive = false;
+  let queueRerenderPending = false;
+  let lastQueueRows = [];
+  let lastQueueCustomActive = false;
+  let queueDragState = null;
+
+  function makeCurrentQueueRow(item) {
+    const row = document.createElement('div');
+    row.className = 'search-row current';
+    row.title = '再生中';
+    if (item.id) row.dataset.vid = item.id;
+    const wrap = document.createElement('span');
+    wrap.className = 'thumb-wrap' + (item.kind === 'video' ? ' video' : '');
+    if (item.thumbnail) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = item.thumbnail;
+      wrap.appendChild(img);
+    }
+    const meta = document.createElement('span');
+    meta.className = 'r-meta';
+    const t = document.createElement('span');
+    t.className = 'r-title';
+    t.textContent = item.title || '';
+    const s = document.createElement('span');
+    s.className = 'r-sub';
+    s.textContent = item.subtitle || '';
+    meta.append(t, s);
+    row.append(wrap, meta);
+    return row;
+  }
+
+  function queueDragResetVisual(st) {
+    if (st.placeholder) st.placeholder.remove();
+    if (st.row) {
+      st.row.classList.remove('queue-row-dragging');
+      st.row.style.cssText = '';
+    }
+  }
+
+  function queueDragFinish(commit) {
+    const st = queueDragState;
+    queueDragState = null;
+    queueDragActive = false;
+    if (!st) return;
+    document.removeEventListener('click', st.suppressClick, true);
+    if (!commit) {
+      queueDragResetVisual(st);
+      if (queueRerenderPending) {
+        queueRerenderPending = false;
+        renderContent();
+      }
+    }
+  }
+
+  async function queueDragPointerDown(e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    const row = e.target.closest ? e.target.closest('.search-row') : null;
+    if (!row || !els.sidePanelBody.contains(row)) return;
+    if (e.target.closest && e.target.closest('button')) return;
+    const cidx = Number(row.dataset.cidx);
+    if (Number.isNaN(cidx)) return;
+    // Recover from any stale drag state (lost pointerup, etc.).
+    if (queueDragState) queueDragFinish(false);
+    queueDragActive = true;
+    const st = {
+      row,
+      wrap: row.parentElement,
+      fromIndex: cidx,
+      currentId: panelQueue.items[panelQueue.index] && panelQueue.items[panelQueue.index].id,
+      startY: e.clientY,
+      rect0: row.getBoundingClientRect(),
+      dragging: false,
+      placeholder: null,
+      suppressClick: (ev) => { ev.preventDefault(); ev.stopPropagation(); }
+    };
+    queueDragState = st;
+    try { row.setPointerCapture(e.pointerId); } catch { /* not critical */ }
+    // In guest (official) queue mode there is no custom queue yet:
+    // seed one from the displayed rows so dragging works there too.
+    if (!lastQueueCustomActive && lastQueueRows.length) {
+      st.seedPromise = (async () => {
+        try {
+          panelQueue = await window.lunar.setCustomQueue({ items: lastQueueRows.slice(), index: panelCurrentIndex });
+          lastQueueCustomActive = true;
+        } catch { /* keep dragging against panelQueue as-is */ }
+        st.currentId = panelQueue.items[panelQueue.index] && panelQueue.items[panelQueue.index].id;
+        st.fromIndex = Number(row.dataset.cidx);
+      })();
+      await st.seedPromise;
+    }
+  }
+
+  function queueDragMove(e) {
+    const st = queueDragState;
+    if (!st || !st.row) return;
+    if (!document.contains(st.row)) { queueDragFinish(false); return; }
+    const dy = e.clientY - st.startY;
+    if (!st.dragging && Math.abs(dy) < 6) return;
+    const body = els.sidePanelBody;
+    const bodyRect = body.getBoundingClientRect();
+    if (e.clientY < bodyRect.top + 36) body.scrollTop -= 14;
+    else if (e.clientY > bodyRect.bottom - 36) body.scrollTop += 14;
+    if (!st.dragging) {
+      st.dragging = true;
+      // Capture row centers in the ORIGINAL layout: insertion follows
+      // the standard center-crossing rule against these fixed points
+      // (live rects shift mid-drag and made small drags unreliable).
+      st.mids = Array.from(st.wrap.children)
+        .filter((el) => el.classList && el.classList.contains('search-row') && el !== st.row)
+        .map((el) => { const r = el.getBoundingClientRect(); return { el, mid: r.top + r.height / 2 }; });
+      st.startScrollTop = body.scrollTop;
+      const placeholder = document.createElement('div');
+      placeholder.className = 'queue-drop-placeholder';
+      placeholder.style.height = `${st.rect0.height}px`;
+      placeholder.style.pointerEvents = 'none';
+      st.row.after(placeholder);
+      st.placeholder = placeholder;
+      st.row.classList.add('queue-row-dragging');
+      st.row.style.width = `${st.rect0.width}px`;
+      st.row.style.position = 'fixed';
+      st.row.style.left = `${st.rect0.left}px`;
+      st.row.style.top = `${st.rect0.top}px`;
+      st.row.style.margin = '0';
+      st.row.style.pointerEvents = 'none';
+      document.addEventListener('click', st.suppressClick, true);
+    }
+    st.row.style.transform = `translateY(${e.clientY - st.startY}px) scale(1.01)`;
+    const y = e.clientY + (body.scrollTop - (st.startScrollTop || 0));
+    // Direction-aware crossing: equality at the target row's center
+    // must count as "reached" (down: pass it, up: reach it), otherwise
+    // one-slot drags ending exactly on the neighbour never swap.
+    const upward = e.clientY - st.startY < 0;
+    let inserted = false;
+    for (const m of st.mids || []) {
+      if (upward ? y <= m.mid : y < m.mid) { st.wrap.insertBefore(st.placeholder, m.el); inserted = true; break; }
+    }
+    if (!inserted) st.wrap.appendChild(st.placeholder);
+  }
+
+  async function queueDragUp() {
+    const st = queueDragState;
+    if (!st) return;
+    const wasDragging = st.dragging;
+    const placeholder = st.placeholder;
+    const row = st.row;
+    const wrap = st.wrap;
+    queueDragState = null;
+    queueDragActive = false;
+    setTimeout(() => document.removeEventListener('click', st.suppressClick, true), 80);
+    if (st.seedPromise) await st.seedPromise;
+    const fromIndex = st.fromIndex;
+    if (!wasDragging) {
+      if (queueRerenderPending) { queueRerenderPending = false; renderContent(); }
+      return;
+    }
+    let insertIdx = 0;
+    for (const el of wrap.children) {
+      if (el === placeholder) break;
+      if (el !== row && el.classList && el.classList.contains('search-row')) insertIdx++;
+    }
+    const items = panelQueue.items.slice();
+    const moved = items.splice(fromIndex, 1)[0];
+    if (!moved) {
+      queueDragResetVisual(st);
+      if (queueRerenderPending) { queueRerenderPending = false; renderContent(); }
+      return;
+    }
+    const finalIdx = Math.min(insertIdx, items.length);
+    if (finalIdx === fromIndex) {
+      queueDragResetVisual(st);
+      if (queueRerenderPending) { queueRerenderPending = false; renderContent(); }
+      return;
+    }
+    items.splice(finalIdx, 0, moved);
+    const oldIndex = panelQueue.index;
+    let newIndex = oldIndex;
+    if (oldIndex >= 0) {
+      if (oldIndex === fromIndex) newIndex = finalIdx;
+      else if (fromIndex < oldIndex && finalIdx >= oldIndex) newIndex = oldIndex - 1;
+      else if (fromIndex > oldIndex && finalIdx <= oldIndex) newIndex = oldIndex + 1;
+    }
+    // Commit in place: drop the dragged row where the placeholder is
+    // instead of re-rendering the whole list (no refresh/flicker).
+    if (placeholder && placeholder.parentNode === wrap) placeholder.replaceWith(row);
+    else wrap.appendChild(row);
+    row.classList.remove('queue-row-dragging');
+    row.style.cssText = '';
+    let pos = 0;
+    for (const el of wrap.querySelectorAll('.search-row')) {
+      el.dataset.cidx = String(pos);
+      el.classList.toggle('q-played', newIndex >= 0 && pos < newIndex);
+      const idxEl = el.querySelector('.q-index');
+      if (idxEl) idxEl.textContent = String(pos + 1).padStart(2, '0');
+      pos++;
+    }
+    try {
+      panelQueue = await window.lunar.setCustomQueue({ items, index: newIndex >= 0 ? newIndex : panelQueue.index });
+      row.classList.add('queue-flash');
+      setTimeout(() => row.classList.remove('queue-flash'), 3200);
+    } catch {
+      queueRerenderPending = true;
+    }
+    if (queueRerenderPending) {
+      queueRerenderPending = false;
+      renderContent();
+    }
+  }
+
+  function queueDragCancel() {
+    queueDragFinish(false);
+  }
+
+  function bindEvents() {
+    els.sidePanelBody.addEventListener('pointerdown', queueDragPointerDown);
+    window.addEventListener('pointermove', queueDragMove);
+    window.addEventListener('pointerup', queueDragUp);
+    window.addEventListener('pointercancel', queueDragCancel);
+    window.addEventListener('blur', queueDragCancel);
+  }
+
+  function renderUnifiedQueue(container, rows, currentIndex, customActive) {
+    panelCurrentIndex = currentIndex;
+    lastQueueRows = rows;
+    lastQueueCustomActive = customActive;
+    const prevScroll = els.sidePanelBody.scrollTop;
+    container.textContent = '';
+    const head = document.createElement('div');
+    head.className = 'section-head';
+    const h = document.createElement('h3');
+    h.className = 'section-title';
+    h.textContent = 'キュー';
+    head.appendChild(h);
+    if (customActive) {
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'suggest-clear';
+      clearBtn.textContent = 'すべて削除';
+      clearBtn.addEventListener('click', async () => {
+        panelQueue = await window.lunar.clearCustomQueue();
+        renderContent();
+      });
+      head.appendChild(clearBtn);
+    }
+    container.appendChild(head);
+    const wrap = document.createElement('div');
+    wrap.className = 'section-items';
+    let flashRow = null;
+    rows.forEach((item, i) => {
+      const row = i === currentIndex ? makeCurrentQueueRow(item) : makeRow(item, i);
+      if (queueFlashId && item.id === queueFlashId) {
+        row.classList.add('queue-flash');
+        flashRow = row;
+      }
+      const lead = document.createElement('span');
+      if (i === currentIndex) {
+        lead.className = 'q-eq';
+        lead.innerHTML = '<i></i><i></i><i></i>';
+      } else {
+        lead.className = 'q-index';
+        lead.textContent = String(i + 1).padStart(2, '0');
+        if (i < currentIndex) row.classList.add('q-played');
+      }
+      row.prepend(lead);
+      row.dataset.cidx = String(i);
+      row.classList.add('queue-draggable');
+      if (customActive) row.title = 'ドラッグで並べ替え';
+      wrap.appendChild(row);
+    });
+    if (queueFlashId) queueFlashId = '';
+    container.appendChild(wrap);
+    const currentRow = currentIndex >= 0 ? wrap.children[currentIndex] : null;
+    return { prevScroll, flashRow, currentRow };
+  }
+
+  async function renderContent() {
+    // A drag in progress owns the DOM; defer re-renders until it ends
+    // (replacing rows mid-drag is what made drags intermittently die).
+    if (queueDragActive) { queueRerenderPending = true; return; }
+    const seq = nextPanelSeq();
+    const qs = await window.lunar.getCustomQueue().catch(() => null);
+    if (qs && Array.isArray(qs.items)) panelQueue = qs;
+    if (seq !== getPanelSeq() || getPanelType() !== 'queue') return;
+    const currentVideoId = getCurrentVideoId();
+    const scrollToCurrent = queueScrollToCurrentPending;
+    queueScrollToCurrentPending = false;
+    const applyScroll = (info) => {
+      requestAnimationFrame(() => {
+        const body = els.sidePanelBody;
+        const centerRow = (rowEl) => {
+          if (!rowEl) return;
+          const bodyRect = body.getBoundingClientRect();
+          const rowRect = rowEl.getBoundingClientRect();
+          body.scrollTop += rowRect.top - bodyRect.top - 90;
+        };
+        if (info && info.flashRow) centerRow(info.flashRow);
+        else if (scrollToCurrent && info && info.currentRow) centerRow(info.currentRow);
+        else if (info) body.scrollTop = info.prevScroll;
+      });
+    };
+    const swapIn = (rows, currentIndex, customActive) => {
+      const sig = `${customActive}|${currentIndex}|${rows.map((i) => i.id).join(',')}`;
+      const hasContent = !!els.sidePanelBody.querySelector('.section-block');
+      if (sig === lastQueueSig && hasContent && !queueFlashId && !scrollToCurrent) return;
+      lastQueueSig = sig;
+      const box = document.createElement('div');
+      box.className = 'section-block';
+      const info = renderUnifiedQueue(box, rows, currentIndex, customActive);
+      els.sidePanelBody.textContent = '';
+      els.sidePanelBody.appendChild(box);
+      applyScroll(info);
+    };
+    if (!currentVideoId) {
+      if (panelQueue.items.length) swapIn(panelQueue.items, panelQueue.index, panelQueue.index >= 0);
+      return;
+    }
+    if (!els.sidePanelBody.querySelector('.section-block')) {
+      const skel = document.createElement('div');
+      els.sidePanelBody.textContent = '';
+      els.sidePanelBody.appendChild(skel);
+      renderSkeletons(skel, 6);
+    }
+    const res = await window.lunar.getQueue(currentVideoId).catch((err) => ({ ok: false, error: (err && err.message) || '不明なエラー' }));
+    if (seq !== getPanelSeq() || getPanelType() !== 'queue') return;
+    if (!res || !res.ok) {
+      els.sidePanelStatus.textContent = `読み込みに失敗しました: ${(res && res.error) || '不明なエラー'}`;
+      return;
+    }
+    const official = (res.page.sections || []).flatMap((s) => s.items || []);
+    panelOfficialItems = official;
+    const seeded = panelQueue.index >= 0 && panelQueue.items.length > 0
+      && panelQueue.items[panelQueue.index] && panelQueue.items[panelQueue.index].id === currentVideoId;
+    if (seeded) {
+      swapIn(panelQueue.items, panelQueue.index, true);
+    } else {
+      swapIn(official, official.findIndex((i) => i.id === currentVideoId), false);
+    }
+  }
+
+  async function open() {
+    if (getPanelType() === 'queue') { closeSidePanel(); return; }
+    openSidePanelShell('queue', 'Up next');
+    const currentVideoId = getCurrentVideoId();
+    if (!currentVideoId) {
+      els.sidePanelStatus.textContent = '曲を再生してください';
+      const qs = await window.lunar.getCustomQueue().catch(() => null);
+      if (qs && Array.isArray(qs.items)) panelQueue = qs;
+      if (panelQueue.items.length) {
+        const box = document.createElement('div');
+        box.className = 'section-block';
+        els.sidePanelBody.appendChild(box);
+        const info = renderUnifiedQueue(box, panelQueue.items, panelQueue.index, panelQueue.index >= 0);
+        if (info && info.currentRow) {
+          requestAnimationFrame(() => {
+            const body = els.sidePanelBody;
+            body.scrollTop += info.currentRow.getBoundingClientRect().top - body.getBoundingClientRect().top - 90;
+          });
+        }
+      }
+      return;
+    }
+    queueScrollToCurrentPending = true;
+    renderContent();
+  }
+
+  function setPanelQueue(q) {
+    if (q) panelQueue = q;
+  }
+
+  function getPanelQueue() {
+    return panelQueue;
+  }
+
+  function setFlashId(id) {
+    queueFlashId = id || '';
+  }
+
+  function requestScrollToCurrent() {
+    queueScrollToCurrentPending = true;
+  }
+
+  function getDisplayIndex(videoId) {
+    const currentVideoId = getCurrentVideoId();
+    if (panelQueue.index >= 0 && panelQueue.items[panelQueue.index] && panelQueue.items[panelQueue.index].id === currentVideoId) {
+      return panelQueue.items.findIndex((i) => i.id === videoId);
+    }
+    return panelOfficialItems.findIndex((i) => i.id === videoId);
+  }
+
+  function getCurrentIndex() {
+    return panelCurrentIndex;
+  }
+
+  return {
+    bindEvents,
+    open,
+    renderContent,
+    setPanelQueue,
+    getPanelQueue,
+    setFlashId,
+    requestScrollToCurrent,
+    getDisplayIndex,
+    getCurrentIndex
+  };
+}

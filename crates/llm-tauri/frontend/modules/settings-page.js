@@ -1,0 +1,741 @@
+import { VIZ_PRESETS } from './visualizer.js';
+
+export function renderSettingsPage(deps) {
+  const {
+    container,
+    getCurrentSettings,
+    getCurrentArtwork,
+    saveSettingsPatch,
+    applyTheme,
+    applyReduceMotion,
+    applyLowPowerMode,
+    applyVisualizer,
+    applyVizIntensity,
+    applyVizBars,
+    applyVizParams,
+    resetVizAutosens,
+    applyUnofficialNote,
+    applyAmbientClock,
+    applyMoonPhase,
+    applyLyricsSize,
+    applyManualAccent,
+    applyAccentFromArtwork,
+    openShortcutsModal,
+    listAudioOutputs,
+    setSpeed,
+    pickDownloadDir,
+    getUpdateState,
+    checkForUpdates,
+    downloadUpdate,
+    installUpdate,
+    openReleasePage,
+    lastfmStartAuth,
+    lastfmCompleteAuth,
+    lastfmDisconnect,
+    lastfmGetStatus
+  } = deps;
+
+  const curSettings = getCurrentSettings();
+  const st = curSettings || { eqEnabled: false, eqGains: [0, 0, 0, 0, 0], preampDb: 0, limiter: true, fadeInSec: 0, outputDeviceId: '' };
+  container.textContent = '';
+
+  const rerender = () => renderSettingsPage(deps);
+
+  const group = (title) => {
+    const g = document.createElement('div');
+    g.className = 'settings-group';
+    const h = document.createElement('h3');
+    h.className = 'section-title';
+    h.textContent = title;
+    g.appendChild(h);
+    container.appendChild(g);
+    return g;
+  };
+  const row = (parent, label) => {
+    const r = document.createElement('div');
+    r.className = 'setting-row';
+    const l = document.createElement('span');
+    l.className = 's-label';
+    l.textContent = label;
+    r.appendChild(l);
+    parent.appendChild(r);
+    return r;
+  };
+  const toggle = (parent, label, val, onChange) => {
+    const r = row(parent, label);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (val ? ' active' : '');
+    b.textContent = val ? '有効' : '無効';
+    b.addEventListener('click', () => {
+      const nv = !b.classList.contains('active');
+      b.classList.toggle('active', nv);
+      b.textContent = nv ? '有効' : '無効';
+      onChange(nv);
+    });
+    r.appendChild(b);
+  };
+  const slider = (parent, label, min, max, step, val, fmtFn, onInput) => {
+    const r = row(parent, label);
+    const inp = document.createElement('input');
+    inp.type = 'range';
+    inp.min = min; inp.max = max; inp.step = step; inp.value = val;
+    const v = document.createElement('span');
+    v.className = 's-val';
+    v.textContent = fmtFn(Number(val));
+    inp.addEventListener('input', () => { v.textContent = fmtFn(Number(inp.value)); onInput(Number(inp.value)); });
+    r.append(inp, v);
+  };
+
+  const audio = group('オーディオ');
+  toggle(audio, 'イコライザー', st.eqEnabled, (v) => { st.eqEnabled = v; saveSettingsPatch({ eqEnabled: v }); });
+  const presetRow = row(audio, 'プリセット');
+  for (const [label, gains] of [['フラット', [0, 0, 0, 0, 0]], ['低音ブースト', [6, 4, 1, -1, -2]], ['ボーカル', [-2, 1, 4, 3, 1]], ['高音ブースト', [-2, -1, 1, 4, 6]]]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip';
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      const tgt = getCurrentSettings() || st;
+      tgt.eqGains = [...gains];
+      tgt.eqEnabled = true;
+      saveSettingsPatch({ eqGains: [...gains], eqEnabled: true });
+      rerender();
+    });
+    presetRow.appendChild(b);
+  }
+  ['60 Hz', '230 Hz', '910 Hz', '3.4 kHz', '10 kHz'].forEach((f, i) => {
+    slider(audio, f, -12, 12, 1, st.eqGains[i] || 0, (v) => `${v} dB`, (v) => { st.eqGains[i] = v; saveSettingsPatch({ eqGains: [...st.eqGains] }); });
+  });
+  slider(audio, 'プリエンプ', -12, 12, 1, st.preampDb || 0, (v) => `${v} dB`, (v) => { st.preampDb = v; saveSettingsPatch({ preampDb: v }); });
+  toggle(audio, 'リミッター', st.limiter, (v) => { st.limiter = v; saveSettingsPatch({ limiter: v }); });
+  toggle(audio, '音量を均一化（ラウドネス正規化）', !!st.loudnessNormalize, (v) => { st.loudnessNormalize = v; saveSettingsPatch({ loudnessNormalize: v }); });
+
+  const viz = group('ビジュアライザー');
+  toggle(viz, 'ビジュアライザー', st.visualizer !== false, (v) => { st.visualizer = v; saveSettingsPatch({ visualizer: v }); applyVisualizer(v); });
+  const vizPresetRow = row(viz, 'プリセット');
+  for (const [key, preset] of Object.entries(VIZ_PRESETS)) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + ((st.vizPreset || 'standard') === key ? ' active' : '');
+    b.textContent = preset.label;
+    b.addEventListener('click', () => {
+      const { label: _l, ...patch } = preset;
+      Object.assign(st, patch);
+      st.vizPreset = key;
+      saveSettingsPatch({ ...patch, vizPreset: key });
+      applyVizParams(st);
+      resetVizAutosens();
+      rerender();
+    });
+    vizPresetRow.appendChild(b);
+  }
+  const colorRow = row(viz, 'カラー');
+  for (const [mode, label] of [['accent', 'アクセント'], ['gaming', 'ゲーミング'], ['custom', 'カスタム']]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.mode = mode;
+    b.className = 'chip' + ((st.vizColorMode || 'accent') === mode ? ' active' : '');
+    b.textContent = label;
+    b.addEventListener('click', () => { st.vizColorMode = mode; saveSettingsPatch({ vizColorMode: mode }); applyVizParams(st); rerender(); });
+    colorRow.appendChild(b);
+  }
+  const customColorInp = document.createElement('input');
+  customColorInp.type = 'color';
+  customColorInp.className = 'settings-color';
+  customColorInp.value = (typeof st.vizCustomColor === 'string' && /^#[0-9a-f]{6}$/i.test(st.vizCustomColor)) ? st.vizCustomColor : '#c05f8e';
+  customColorInp.title = 'カスタムカラー';
+  customColorInp.addEventListener('input', () => {
+    st.vizColorMode = 'custom';
+    st.vizCustomColor = customColorInp.value;
+    saveSettingsPatch({ vizColorMode: 'custom', vizCustomColor: customColorInp.value });
+    applyVizParams(st);
+    colorRow.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c.dataset.mode === 'custom'));
+  });
+  colorRow.appendChild(customColorInp);
+  const styleRow = row(viz, '表示方式');
+  for (const [mode, label] of [['bars', 'バー'], ['wave', '波']]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + ((st.vizStyle || 'bars') === mode ? ' active' : '');
+    b.textContent = label;
+    b.addEventListener('click', () => { st.vizStyle = mode; saveSettingsPatch({ vizStyle: mode }); applyVizParams(st); rerender(); });
+    styleRow.appendChild(b);
+  }
+  const vizManual = () => {
+    st.vizPreset = 'custom';
+    vizPresetRow.querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
+  };
+  slider(viz, '強さ', 0.2, 1.4, 0.05, st.vizIntensity != null ? st.vizIntensity : 0.8, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizIntensity = v; vizManual(); saveSettingsPatch({ vizIntensity: v, vizPreset: 'custom' }); applyVizIntensity(v); });
+  slider(viz, '感度', 0.5, 2.5, 0.05, st.vizSensitivity != null ? st.vizSensitivity : 1.15, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizSensitivity = v; vizManual(); saveSettingsPatch({ vizSensitivity: v, vizPreset: 'custom' }); applyVizParams(st); });
+  slider(viz, '応答スピード', 0, 100, 1, st.vizResponse != null ? st.vizResponse : 65, (v) => `${Math.round(v)}%`, (v) => { st.vizResponse = v; vizManual(); saveSettingsPatch({ vizResponse: v, vizPreset: 'custom' }); applyVizParams(st); });
+  slider(viz, 'コントラスト', 0.8, 1.8, 0.05, st.vizContrast != null ? st.vizContrast : 1.15, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizContrast = v; vizManual(); saveSettingsPatch({ vizContrast: v, vizPreset: 'custom' }); applyVizParams(st); });
+  slider(viz, '上限', 0.5, 3.0, 0.05, st.vizCeiling != null ? st.vizCeiling : 1.0, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizCeiling = v; vizManual(); saveSettingsPatch({ vizCeiling: v, vizPreset: 'custom' }); applyVizParams(st); });
+  slider(viz, 'バーの高さ', 0.1, 0.45, 0.01, st.vizBarHeight != null ? st.vizBarHeight : 0.26, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizBarHeight = v; vizManual(); saveSettingsPatch({ vizBarHeight: v, vizPreset: 'custom' }); applyVizBars(st.vizBarWidth, v); });
+  slider(viz, 'バーの太さ', 0.3, 1.0, 0.02, st.vizBarWidth != null ? st.vizBarWidth : 0.66, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizBarWidth = v; vizManual(); saveSettingsPatch({ vizBarWidth: v, vizPreset: 'custom' }); applyVizBars(v, st.vizBarHeight); });
+  const countRow = row(viz, 'バンド数');
+  for (const n of [64, 32, 16]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + ((st.vizBarCount || 64) === n ? ' active' : '');
+    b.textContent = `${n}本`;
+    b.addEventListener('click', () => { st.vizBarCount = n; vizManual(); saveSettingsPatch({ vizBarCount: n, vizPreset: 'custom' }); applyVizBars(st.vizBarWidth, st.vizBarHeight, n); rerender(); });
+    countRow.appendChild(b);
+  }
+  toggle(audio, '無音をスキップ', !!st.skipSilence, (v) => { st.skipSilence = v; saveSettingsPatch({ skipSilence: v }); });
+  slider(audio, 'フェードイン', 0, 3, 0.5, st.fadeInSec || 0, (v) => `${v}秒`, (v) => { st.fadeInSec = v; saveSettingsPatch({ fadeInSec: v }); });
+  slider(audio, 'クロスフェード（Direct Engine）', 0, 12, 1, st.crossfadeSec || 0, (v) => (v ? `${v}秒` : 'オフ'), (v) => { st.crossfadeSec = v; saveSettingsPatch({ crossfadeSec: v }); });
+  const outRow = row(audio, '出力デバイス');
+  const sel = document.createElement('select');
+  sel.className = 'settings-select';
+  const def = document.createElement('option');
+  def.value = '';
+  def.textContent = 'デフォルト';
+  sel.appendChild(def);
+  outRow.appendChild(sel);
+  listAudioOutputs().then((list) => {
+    for (const d of list || []) {
+      const o = document.createElement('option');
+      o.value = d.deviceId;
+      o.textContent = d.label;
+      sel.appendChild(o);
+    }
+    sel.value = st.outputDeviceId || '';
+  }).catch(() => {});
+  sel.addEventListener('change', () => { st.outputDeviceId = sel.value; saveSettingsPatch({ outputDeviceId: sel.value }); });
+
+  const general = group('一般');
+  toggle(general, '曲切り替え通知', st.toastEnabled !== false, (v) => { st.toastEnabled = v; saveSettingsPatch({ toastEnabled: v }); });
+  const startRow = row(general, '起動時の画面');
+  for (const [view, label] of [['home', 'ホーム'], ['player', 'プレイヤー']]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + ((st.startView || 'home') === view ? ' active' : '');
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      st.startView = view;
+      saveSettingsPatch({ startView: view });
+      startRow.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === b));
+    });
+    startRow.appendChild(b);
+  }
+  const themeRow = row(general, 'テーマ');
+  for (const [mode, label] of [['dark', 'ダーク'], ['light', 'ライト'], ['system', '自動（OS連動）']]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (((st.theme || 'dark') === mode) ? ' active' : '');
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      st.theme = mode;
+      saveSettingsPatch({ theme: mode });
+      applyTheme(mode);
+      themeRow.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === b));
+    });
+    themeRow.appendChild(b);
+  }
+  toggle(general, '視差を減らす', st.reduceMotion === true, (v) => { st.reduceMotion = v; saveSettingsPatch({ reduceMotion: v }); applyReduceMotion(v); });
+  toggle(general, '軽量モード（ゲーム・省電力向け）', st.lowPowerMode === true, (v) => { st.lowPowerMode = v; saveSettingsPatch({ lowPowerMode: v }); applyLowPowerMode(v); });
+  const lowPowerNote = document.createElement('p');
+  lowPowerNote.className = 'modal-status';
+  lowPowerNote.textContent = 'ぼかし効果・背景演出・ビジュアライザーをオフにして描画負荷を大幅に下げます。ゲーム中など描画が重いときに有効にしてください。';
+  general.appendChild(lowPowerNote);
+  const speedRow = row(general, '再生速度（既定）');
+  for (const v of [0.5, 0.75, 1, 1.25, 1.5, 2]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip' + (Math.abs((st.playbackRate || 1) - v) < 0.001 ? ' active' : '');
+    b.textContent = `${v}x`;
+    b.addEventListener('click', () => {
+      st.playbackRate = v;
+      saveSettingsPatch({ playbackRate: v });
+      setSpeed(v);
+      speedRow.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === b));
+    });
+    speedRow.appendChild(b);
+  }
+  const engineRow = row(general, '再生エンジン');
+  const engineSel = document.createElement('select');
+  engineSel.className = 'settings-select';
+  for (const [val, label] of [
+    ['guest', 'ゲストエンジン（公式ページで再生・推奨）'],
+    ['direct', 'ダイレクトエンジン（超軽量・SABR直接再生）'],
+    ['mpv', 'mpvエンジン（軽量・外部mpvで直接再生）']
+  ]) {
+    const o = document.createElement('option');
+    o.value = val;
+    o.textContent = label;
+    engineSel.appendChild(o);
+  }
+  engineSel.value = st.playbackEngine === 'mpv' ? 'mpv' : st.playbackEngine === 'direct' ? 'direct' : 'guest';
+  engineSel.addEventListener('change', () => { st.playbackEngine = engineSel.value; saveSettingsPatch({ playbackEngine: engineSel.value }); });
+  engineRow.appendChild(engineSel);
+  const engineNote = document.createElement('p');
+  engineNote.className = 'modal-status';
+  engineNote.textContent = 'ゲストエンジン（推奨）：公式ページで再生するため安定性が高く、MV表示を含む全機能が使えます。ダイレクトエンジン：公式ページを起動せず超軽量で、EQ・音量均一化・無音スキップ・音程（フォルマント維持）・ビジュアライザーが全OSで動作します（MV表示のみ非対応）。mpvエンジン：外部mpvで再生する軽量モード（ビジュアライザー非対応）。';
+  general.appendChild(engineNote);
+  toggle(general, 'Direct Engine 失敗時に Guest Engine へ自動切替', st.directAutoFallback !== false, (v) => { st.directAutoFallback = v; saveSettingsPatch({ directAutoFallback: v }); });
+  toggle(general, '曲切り替え時にOS通知', !!st.notifyOnTrackChange, (v) => { st.notifyOnTrackChange = v; saveSettingsPatch({ notifyOnTrackChange: v }); });
+  toggle(general, 'メディアキー（アプリ外でも有効）', !!st.mediaKeys, (v) => { st.mediaKeys = v; saveSettingsPatch({ mediaKeys: v }); });
+  toggle(general, '「Unofficial client」表記', st.showUnofficialNote !== false, (v) => { st.showUnofficialNote = v; saveSettingsPatch({ showUnofficialNote: v }); applyUnofficialNote(v); });
+  toggle(general, '時計表示（拡大プレイヤー／シアター）', st.showAmbientClock !== false, (v) => { st.showAmbientClock = v; saveSettingsPatch({ showAmbientClock: v }); applyAmbientClock(v); });
+  toggle(general, '月齢表示（サイドバー）', st.showMoonPhase === true, (v) => { st.showMoonPhase = v; saveSettingsPatch({ showMoonPhase: v }); applyMoonPhase(v); });
+  toggle(general, 'APIサーバー（127.0.0.1 / Pear互換 /api/v1）', !!st.apiEnabled, (v) => { st.apiEnabled = v; saveSettingsPatch({ apiEnabled: v }); });
+  const apiPortRow = row(general, 'APIポート');
+  const apiPortSel = document.createElement('select');
+  apiPortSel.className = 'settings-select';
+  for (const p of [26538, 26539, 8080, 8765, 9000, 10000]) {
+    const o = document.createElement('option');
+    o.value = String(p);
+    o.textContent = p === 26538 ? '26538（Pear互換・既定）' : String(p);
+    apiPortSel.appendChild(o);
+  }
+  if (st.apiPort && ![26538, 26539, 8080, 8765, 9000, 10000].includes(Number(st.apiPort))) {
+    const o = document.createElement('option');
+    o.value = String(st.apiPort);
+    o.textContent = String(st.apiPort);
+    apiPortSel.appendChild(o);
+  }
+  apiPortSel.value = String(st.apiPort || 26538);
+  apiPortSel.addEventListener('change', () => { st.apiPort = Number(apiPortSel.value); saveSettingsPatch({ apiPort: st.apiPort }); });
+  apiPortRow.appendChild(apiPortSel);
+  const apiTokenRow = row(general, 'APIトークン（任意）');
+  const apiTokenInp = document.createElement('input');
+  apiTokenInp.type = 'password';
+  apiTokenInp.className = 'settings-select';
+  apiTokenInp.placeholder = '空欄で認証なし（Pear互換）';
+  apiTokenInp.value = st.apiToken || '';
+  apiTokenInp.addEventListener('change', () => {
+    st.apiToken = apiTokenInp.value.trim();
+    saveSettingsPatch({ apiToken: st.apiToken });
+  });
+  apiTokenRow.appendChild(apiTokenInp);
+  const shortcutsRow = row(general, 'キーボードショートカット');
+  const shortcutsBtn = document.createElement('button');
+  shortcutsBtn.type = 'button';
+  shortcutsBtn.className = 'chip';
+  shortcutsBtn.textContent = '一覧を表示';
+  shortcutsBtn.addEventListener('click', () => openShortcutsModal());
+  shortcutsRow.appendChild(shortcutsBtn);
+  toggle(general, '歌詞を自動で追従スクロール', st.lyricsAutoScroll !== false, (v) => { st.lyricsAutoScroll = v; saveSettingsPatch({ lyricsAutoScroll: v }); });
+  slider(general, '歌詞のフォントサイズ', 12, 22, 1, st.lyricsFontSize || 15, (v) => `${v}px`, (v) => { st.lyricsFontSize = v; applyLyricsSize(v); saveSettingsPatch({ lyricsFontSize: v }); });
+  const accentRow = row(general, 'アクセントカラー（手動）');
+  const colorInp = document.createElement('input');
+  colorInp.type = 'color';
+  colorInp.className = 'settings-color';
+  colorInp.value = st.accentColor || '#a78bfa';
+  colorInp.addEventListener('input', () => {
+    st.accentColor = colorInp.value;
+    const cs = getCurrentSettings();
+    if (cs) cs.accentColor = colorInp.value;
+    applyManualAccent(colorInp.value);
+    saveSettingsPatch({ accentColor: colorInp.value });
+  });
+  const accentReset = document.createElement('button');
+  accentReset.type = 'button';
+  accentReset.className = 'chip';
+  accentReset.textContent = '自動に戻す';
+  accentReset.addEventListener('click', () => {
+    st.accentColor = '';
+    const cs = getCurrentSettings();
+    if (cs) cs.accentColor = '';
+    saveSettingsPatch({ accentColor: '' });
+    const art = getCurrentArtwork();
+    if (art) applyAccentFromArtwork(art);
+  });
+  accentRow.append(colorInp, accentReset);
+  const dlRow = row(general, 'ダウンロード先');
+  const dlLabel = document.createElement('span');
+  dlLabel.className = 's-val';
+  dlLabel.textContent = st.downloadDir || 'ミュージック / LunarMusic（既定）';
+  const dlBtn = document.createElement('button');
+  dlBtn.type = 'button';
+  dlBtn.className = 'chip';
+  dlBtn.textContent = 'フォルダを選択';
+  dlBtn.addEventListener('click', async () => {
+    const res = await pickDownloadDir().catch(() => null);
+    if (res && res.ok) {
+      st.downloadDir = res.dir;
+      saveSettingsPatch({ downloadDir: res.dir });
+      dlLabel.textContent = res.dir;
+    }
+  });
+  dlRow.append(dlLabel, dlBtn);
+
+  const privacy = group('履歴・プライバシー');
+  toggle(privacy, '再生をYouTube Music履歴に記録', st.recordYtmHistory !== false, (v) => { st.recordYtmHistory = v; saveSettingsPatch({ recordYtmHistory: v }); });
+  toggle(privacy, '前回の再生状況を復元', st.resumePlayback !== false, (v) => { st.resumePlayback = v; saveSettingsPatch({ resumePlayback: v }); });
+  toggle(privacy, 'Discordのステータスに表示', st.discordPresence === true, (v) => { st.discordPresence = v; saveSettingsPatch({ discordPresence: v }); });
+  const discordRow = row(privacy, 'Discord Client ID');
+  const discordInp = document.createElement('input');
+  discordInp.type = 'text';
+  discordInp.className = 'settings-select';
+  discordInp.placeholder = 'DiscordアプリのClient ID（数字）';
+  discordInp.value = st.discordClientId || '';
+  discordInp.addEventListener('change', () => { st.discordClientId = discordInp.value.trim(); saveSettingsPatch({ discordClientId: st.discordClientId }); });
+  discordRow.appendChild(discordInp);
+  const discordDispRow = row(privacy, 'Discordの表示テキスト');
+  const discordDispSel = document.createElement('select');
+  discordDispSel.className = 'settings-select';
+  for (const [val, label] of [['app', 'アプリ名 (Lunar Music)'], ['artist', 'アーティスト名'], ['track', '曲名']]) {
+    const o = document.createElement('option');
+    o.value = val;
+    o.textContent = label;
+    discordDispSel.appendChild(o);
+  }
+  discordDispSel.value = ['artist', 'track'].includes(st.discordStatusDisplay) ? st.discordStatusDisplay : 'app';
+  discordDispSel.addEventListener('change', () => { st.discordStatusDisplay = discordDispSel.value; saveSettingsPatch({ discordStatusDisplay: discordDispSel.value }); });
+  discordDispRow.appendChild(discordDispSel);
+  toggle(privacy, '一時停止中はDiscord表示を隠す', st.discordHideWhenPaused === true, (v) => { st.discordHideWhenPaused = v; saveSettingsPatch({ discordHideWhenPaused: v }); });
+  toggle(privacy, 'Discordに「YouTube Musicで聴く」ボタンを表示', st.discordShowButtons !== false, (v) => { st.discordShowButtons = v; saveSettingsPatch({ discordShowButtons: v }); });
+  toggle(privacy, '検索履歴を保存', st.recordSearchHistory !== false, (v) => {
+    st.recordSearchHistory = v;
+    saveSettingsPatch({ recordSearchHistory: v });
+    if (!v) { try { localStorage.removeItem('lunar-recent-searches'); } catch { /* ignore */ } }
+  });
+  toggle(privacy, '検索候補に最近再生した曲を表示', st.showRecentPlays !== false, (v) => { st.showRecentPlays = v; saveSettingsPatch({ showRecentPlays: v }); });
+
+  const integrations = group('外部連携（オプトイン）');
+  const integrationsNote = document.createElement('p');
+  integrationsNote.className = 's-hint';
+  integrationsNote.textContent = '各機能を有効にした場合のみ外部サーバーと通信します（初期値はすべてオフ）。';
+  integrations.appendChild(integrationsNote);
+
+  toggle(integrations, 'SponsorBlock（非音楽・スポンサー区間を自動スキップ）', st.sponsorBlockEnabled === true, (v) => {
+    st.sponsorBlockEnabled = v;
+    saveSettingsPatch({ sponsorBlockEnabled: v });
+  });
+  const sbCatRow = row(integrations, 'スキップ対象カテゴリ');
+  const sbCatsWrap = document.createElement('div');
+  sbCatsWrap.className = 'chip-row';
+  const sbCategories = [
+    ['music_offtopic', '非音楽パート'],
+    ['sponsor', 'スポンサー'],
+    ['intro', 'イントロ'],
+    ['outro', 'アウトロ'],
+    ['selfpromo', '自己宣伝'],
+    ['interaction', '登録依頼']
+  ];
+  const activeCats = new Set(Array.isArray(st.sponsorBlockCategories) && st.sponsorBlockCategories.length
+    ? st.sponsorBlockCategories
+    : ['music_offtopic', 'sponsor', 'intro', 'outro']);
+  for (const [catId, catLabel] of sbCategories) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip' + (activeCats.has(catId) ? ' active' : '');
+    chip.dataset.sbCategory = catId;
+    chip.textContent = catLabel;
+    chip.addEventListener('click', () => {
+      if (activeCats.has(catId)) activeCats.delete(catId);
+      else activeCats.add(catId);
+      chip.classList.toggle('active', activeCats.has(catId));
+      const nextCats = sbCategories.map(([id]) => id).filter((id) => activeCats.has(id));
+      st.sponsorBlockCategories = nextCats;
+      saveSettingsPatch({ sponsorBlockCategories: nextCats });
+    });
+    sbCatsWrap.appendChild(chip);
+  }
+  sbCatRow.appendChild(sbCatsWrap);
+
+  toggle(integrations, 'Last.fm Scrobbler（再生履歴をLast.fmへ送信）', st.lastfmEnabled === true, (v) => {
+    st.lastfmEnabled = v;
+    saveSettingsPatch({ lastfmEnabled: v });
+  });
+
+  const lfmKeyRow = row(integrations, 'Last.fm API Key');
+  const lfmKeyInp = document.createElement('input');
+  lfmKeyInp.type = 'text';
+  lfmKeyInp.className = 'settings-select';
+  lfmKeyInp.placeholder = 'Last.fm API Key';
+  lfmKeyInp.value = st.lastfmApiKey || '';
+  lfmKeyInp.addEventListener('change', () => {
+    st.lastfmApiKey = lfmKeyInp.value.trim();
+    saveSettingsPatch({ lastfmApiKey: st.lastfmApiKey });
+  });
+  lfmKeyRow.appendChild(lfmKeyInp);
+
+  const lfmSecretRow = row(integrations, 'Last.fm Shared Secret');
+  const lfmSecretInp = document.createElement('input');
+  lfmSecretInp.type = 'password';
+  lfmSecretInp.className = 'settings-select';
+  lfmSecretInp.placeholder = 'Shared Secret';
+  lfmSecretInp.value = st.lastfmApiSecret || '';
+  lfmSecretInp.addEventListener('change', () => {
+    st.lastfmApiSecret = lfmSecretInp.value.trim();
+    saveSettingsPatch({ lastfmApiSecret: st.lastfmApiSecret });
+  });
+  lfmSecretRow.appendChild(lfmSecretInp);
+
+  const lfmAuthRow = row(integrations, 'Last.fm アカウント連携');
+  const lfmStatus = document.createElement('span');
+  lfmStatus.className = 's-val';
+  const lfmStartBtn = document.createElement('button');
+  lfmStartBtn.type = 'button';
+  lfmStartBtn.className = 'chip';
+  lfmStartBtn.textContent = '認証を開始';
+  const lfmCompleteBtn = document.createElement('button');
+  lfmCompleteBtn.type = 'button';
+  lfmCompleteBtn.className = 'chip active';
+  lfmCompleteBtn.textContent = '認証を完了';
+  const lfmDisconnectBtn = document.createElement('button');
+  lfmDisconnectBtn.type = 'button';
+  lfmDisconnectBtn.className = 'chip';
+  lfmDisconnectBtn.textContent = '切断';
+
+  const applyLfmStatus = (s) => {
+    const info = s || {};
+    if (info.connected) {
+      lfmStatus.textContent = info.username ? `接続済み: ${info.username}` : '接続済み';
+      lfmStartBtn.hidden = true;
+      lfmCompleteBtn.hidden = true;
+      lfmDisconnectBtn.hidden = false;
+    } else if (info.pendingAuth) {
+      lfmStatus.textContent = 'ブラウザで承認後「認証を完了」を押してください';
+      lfmStartBtn.hidden = false;
+      lfmCompleteBtn.hidden = false;
+      lfmDisconnectBtn.hidden = true;
+    } else {
+      lfmStatus.textContent = info.lastError ? `エラー: ${info.lastError}` : '未接続';
+      lfmStartBtn.hidden = false;
+      lfmCompleteBtn.hidden = true;
+      lfmDisconnectBtn.hidden = true;
+    }
+  };
+  applyLfmStatus({ connected: Boolean(st.lastfmSessionKey), username: st.lastfmUsername || '' });
+  if (typeof lastfmGetStatus === 'function') {
+    lastfmGetStatus().then((s) => applyLfmStatus(s)).catch(() => {});
+  }
+
+  lfmStartBtn.addEventListener('click', async () => {
+    if (typeof lastfmStartAuth !== 'function') return;
+    lfmStartBtn.disabled = true;
+    const res = await lastfmStartAuth().catch((e) => ({ ok: false, error: e.message }));
+    lfmStartBtn.disabled = false;
+    if (res && res.ok) {
+      applyLfmStatus({ connected: false, pendingAuth: true });
+    } else {
+      lfmStatus.textContent = `エラー: ${(res && res.error) || '認証を開始できませんでした'}`;
+    }
+  });
+  lfmCompleteBtn.addEventListener('click', async () => {
+    if (typeof lastfmCompleteAuth !== 'function') return;
+    lfmCompleteBtn.disabled = true;
+    const res = await lastfmCompleteAuth().catch((e) => ({ ok: false, error: e.message }));
+    lfmCompleteBtn.disabled = false;
+    if (res && res.ok) {
+      st.lastfmSessionKey = 'connected';
+      st.lastfmUsername = res.username || '';
+      applyLfmStatus({ connected: true, username: res.username || '' });
+    } else {
+      lfmStatus.textContent = `エラー: ${(res && res.error) || '認証を完了できませんでした'}`;
+    }
+  });
+  lfmDisconnectBtn.addEventListener('click', async () => {
+    if (typeof lastfmDisconnect !== 'function') return;
+    await lastfmDisconnect().catch(() => {});
+    st.lastfmSessionKey = '';
+    st.lastfmUsername = '';
+    applyLfmStatus({ connected: false, pendingAuth: false });
+  });
+  lfmAuthRow.append(lfmStatus, lfmStartBtn, lfmCompleteBtn, lfmDisconnectBtn);
+
+  const updGroup = group('アップデート');
+  const upd = (typeof getUpdateState === 'function' ? getUpdateState() : null) || {};
+  const verRow = row(updGroup, '現在のバージョン');
+  const verVal = document.createElement('span');
+  verVal.className = 's-val';
+  verVal.textContent = upd.currentVersion ? `v${upd.currentVersion}` : '—';
+  verRow.appendChild(verVal);
+
+  toggle(updGroup, '更新を自動確認', st.autoCheckUpdates !== false, (v) => {
+    st.autoCheckUpdates = v;
+    saveSettingsPatch({ autoCheckUpdates: v });
+  });
+
+  const updRow = row(updGroup, 'アップデート確認');
+  const updStatus = document.createElement('span');
+  updStatus.className = 's-val';
+  if (upd.status === 'checking') updStatus.textContent = '確認中...';
+  else if (upd.status === 'available') updStatus.textContent = `v${upd.availableVersion} が利用可能`;
+  else if (upd.status === 'downloading') updStatus.textContent = `ダウンロード中 (${upd.progress || 0}%)`;
+  else if (upd.status === 'downloaded') updStatus.textContent = `v${upd.availableVersion || ''} 準備完了`;
+  else if (upd.status === 'not-available') updStatus.textContent = '最新です';
+  else if (upd.status === 'error') updStatus.textContent = `エラー${upd.message ? `: ${upd.message}` : ''}`;
+  else updStatus.textContent = '未確認';
+
+  const checkBtn = document.createElement('button');
+  checkBtn.type = 'button';
+  checkBtn.className = 'chip';
+  checkBtn.textContent = '今すぐ確認';
+  checkBtn.disabled = upd.status === 'checking' || upd.status === 'downloading';
+  checkBtn.addEventListener('click', () => {
+    if (typeof checkForUpdates === 'function') checkForUpdates().catch(() => {});
+  });
+  updRow.append(updStatus, checkBtn);
+
+  if (upd.status === 'available' && upd.canInstall && typeof downloadUpdate === 'function') {
+    const dlUpdBtn = document.createElement('button');
+    dlUpdBtn.type = 'button';
+    dlUpdBtn.className = 'chip active';
+    dlUpdBtn.textContent = '更新をダウンロード';
+    dlUpdBtn.addEventListener('click', () => { downloadUpdate().catch(() => {}); });
+    updRow.appendChild(dlUpdBtn);
+  } else if (upd.status === 'downloaded' && typeof installUpdate === 'function') {
+    const instBtn = document.createElement('button');
+    instBtn.type = 'button';
+    instBtn.className = 'chip active';
+    instBtn.textContent = '再起動してインストール';
+    instBtn.addEventListener('click', () => { installUpdate().catch(() => {}); });
+    updRow.appendChild(instBtn);
+  }
+
+  if ((upd.fallbackToManual || (upd.status === 'available' && !upd.canInstall) || upd.status === 'error')
+      && typeof openReleasePage === 'function') {
+    const relBtn = document.createElement('button');
+    relBtn.type = 'button';
+    relBtn.className = 'chip';
+    relBtn.textContent = 'GitHub Releases を開く';
+    relBtn.addEventListener('click', () => { openReleasePage().catch(() => {}); });
+    updRow.appendChild(relBtn);
+  }
+
+  if (window.lunar && typeof window.lunar.authGetStatus === 'function') {
+    const authGroup = group('YouTube Music 認証 (3段ハイブリッド)');
+    const authStatusRow = row(authGroup, '認証状態');
+    const authStatusText = document.createElement('span');
+    authStatusText.className = 's-val';
+    authStatusText.textContent = '確認中...';
+    const logoutBtn = document.createElement('button');
+    logoutBtn.type = 'button';
+    logoutBtn.className = 'chip';
+    logoutBtn.textContent = 'ログアウト';
+    logoutBtn.hidden = true;
+    authStatusRow.append(authStatusText, logoutBtn);
+
+    const diagRow = row(authGroup, 'Cookie 診断 (値は非表示)');
+    const diagText = document.createElement('span');
+    diagText.className = 's-val';
+    diagText.textContent = '—';
+    diagRow.appendChild(diagText);
+
+    const renderAuthState = (info) => {
+      if (!info || !info.authenticated) {
+        authStatusText.textContent = '未ログイン (ゲストモード)';
+        logoutBtn.hidden = true;
+      } else {
+        const acct = info.accountName ? ` (${info.accountName})` : '';
+        const backend = info.backend === 'keyring' ? 'OS Keyring' : '0600 File';
+        const prov = info.provider || 'cookie';
+        authStatusText.textContent = `認証済み${acct} [${prov} / ${backend}]`;
+        logoutBtn.hidden = false;
+      }
+      if (info && info.diagnostic) {
+        const d = info.diagnostic;
+        const present = (d.presentKeys || []).join(', ') || 'なし';
+        const missing = (d.missingKeys || []).slice(0, 4).join(', ');
+        diagText.textContent = `計${d.totalYoutubeCookies || 0}件 (HttpOnly:${d.httpOnlyCount || 0}) | 検出: ${present}${missing ? ` | 不足例: ${missing}` : ''}`;
+      } else {
+        diagText.textContent = 'Cookie なし';
+      }
+    };
+
+    window.lunar.authGetStatus().then(renderAuthState).catch(() => {
+      authStatusText.textContent = '状態取得エラー';
+    });
+
+    logoutBtn.addEventListener('click', async () => {
+      const res = await window.lunar.authLogout().catch(() => null);
+      renderAuthState(res);
+    });
+
+    // Tier 1: Browser 1-click import
+    const browserRow = row(authGroup, '1. ブラウザから自動読込');
+    const browserSel = document.createElement('select');
+    browserSel.className = 'chip';
+    for (const b of ['firefox', 'chromium', 'chrome', 'brave', 'vivaldi', 'zen']) {
+      const o = document.createElement('option');
+      o.value = b;
+      o.textContent = b;
+      browserSel.appendChild(o);
+    }
+    const browserBtn = document.createElement('button');
+    browserBtn.type = 'button';
+    browserBtn.className = 'chip active';
+    browserBtn.textContent = '読込';
+    browserBtn.addEventListener('click', async () => {
+      browserBtn.disabled = true;
+      authStatusText.textContent = `${browserSel.value} から取得中...`;
+      const res = await window.lunar.authImportBrowser(browserSel.value).catch((e) => ({ ok: false, error: String(e) }));
+      browserBtn.disabled = false;
+      if (res && res.ok) renderAuthState(res.status);
+      else authStatusText.textContent = `エラー: ${(res && res.error) || '読込失敗'}`;
+    });
+    browserRow.append(browserSel, browserBtn);
+
+    // Tier 2a: cookies.txt file path
+    const fileRow = row(authGroup, '2a. cookies.txt ファイル');
+    const fileInput = document.createElement('input');
+    fileInput.type = 'text';
+    fileInput.className = 'chip';
+    fileInput.style.minWidth = '200px';
+    fileInput.placeholder = '/path/to/cookies.txt';
+    const fileBtn = document.createElement('button');
+    fileBtn.type = 'button';
+    fileBtn.className = 'chip';
+    fileBtn.textContent = '読込';
+    fileBtn.addEventListener('click', async () => {
+      if (!fileInput.value.trim()) return;
+      fileBtn.disabled = true;
+      const res = await window.lunar.authImportFile(fileInput.value.trim()).catch((e) => ({ ok: false, error: String(e) }));
+      fileBtn.disabled = false;
+      if (res && res.ok) renderAuthState(res.status);
+      else authStatusText.textContent = `エラー: ${(res && res.error) || '読込失敗'}`;
+    });
+    fileRow.append(fileInput, fileBtn);
+
+    // Tier 2b: Cookie header paste
+    const hdrRow = row(authGroup, '2b. Cookie ヘッダー貼付');
+    const hdrInput = document.createElement('input');
+    hdrInput.type = 'password';
+    hdrInput.className = 'chip';
+    hdrInput.style.minWidth = '200px';
+    hdrInput.placeholder = 'SAPISID=...; __Secure-1PSID=...';
+    const hdrBtn = document.createElement('button');
+    hdrBtn.type = 'button';
+    hdrBtn.className = 'chip';
+    hdrBtn.textContent = '適用';
+    hdrBtn.addEventListener('click', async () => {
+      if (!hdrInput.value.trim()) return;
+      hdrBtn.disabled = true;
+      const res = await window.lunar.authImportHeader(hdrInput.value).catch((e) => ({ ok: false, error: String(e) }));
+      hdrInput.value = '';
+      hdrBtn.disabled = false;
+      if (res && res.ok) renderAuthState(res.status);
+      else authStatusText.textContent = `エラー: ${(res && res.error) || '適用失敗'}`;
+    });
+    hdrRow.append(hdrInput, hdrBtn);
+
+    // Tier 3: WebKitGTK login subwindow
+    const wvRow = row(authGroup, '3. アプリ内ログイン (WebKitGTK)');
+    const openWvBtn = document.createElement('button');
+    openWvBtn.type = 'button';
+    openWvBtn.className = 'chip active';
+    openWvBtn.textContent = 'ログイン画面を開く';
+    openWvBtn.addEventListener('click', async () => {
+      const res = await window.lunar.authOpenLoginWindow().catch((e) => ({ ok: false, error: String(e) }));
+      if (res && res.ok) authStatusText.textContent = 'ログイン後に「Cookie を同期」を押してください';
+      else authStatusText.textContent = `エラー: ${(res && res.error) || 'ウィンドウを開けません'}`;
+    });
+    const syncWvBtn = document.createElement('button');
+    syncWvBtn.type = 'button';
+    syncWvBtn.className = 'chip';
+    syncWvBtn.textContent = 'Cookie を同期';
+    syncWvBtn.addEventListener('click', async () => {
+      syncWvBtn.disabled = true;
+      const res = await window.lunar.authSyncLoginWindow().catch((e) => ({ ok: false, error: String(e) }));
+      syncWvBtn.disabled = false;
+      if (res && res.ok) renderAuthState(res.status);
+      else authStatusText.textContent = `エラー: ${(res && res.error) || '同期失敗'}`;
+    });
+    wvRow.append(openWvBtn, syncWvBtn);
+  }
+}
