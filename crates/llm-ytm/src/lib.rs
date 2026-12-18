@@ -1,5 +1,10 @@
+pub mod cookies;
+pub mod download;
+pub mod sponsorblock;
+
 use std::collections::{HashMap, HashSet};
 use std::env;
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -44,7 +49,15 @@ struct YtDlpOutput {
 
 /// Default `AudioSourceResolver` using on-demand `yt-dlp` JSON extraction.
 #[derive(Debug, Default, Clone)]
-pub struct YtDlpResolver;
+pub struct YtDlpResolver {
+    pub cookie_path: Option<PathBuf>,
+}
+
+impl YtDlpResolver {
+    pub fn with_cookies(cookie_path: Option<PathBuf>) -> Self {
+        Self { cookie_path }
+    }
+}
 
 impl AudioSourceResolver for YtDlpResolver {
     fn resolve(&self, video_id: &str, prefer_aac: bool) -> Result<ResolvedAudioStream, String> {
@@ -55,10 +68,27 @@ impl AudioSourceResolver for YtDlpResolver {
         };
         let watch_url = format!("https://music.youtube.com/watch?v={}", video_id);
 
-        let output = Command::new("yt-dlp")
-            .args(["-f", format_sel, "--no-playlist", "-j", &watch_url])
-            .output()
+        let run_ytdlp = |with_cookies: bool| {
+            let mut cmd = Command::new("yt-dlp");
+            cmd.args(["-f", format_sel, "--no-playlist", "-j"]);
+            if with_cookies {
+                if let Some(ref cp) = self.cookie_path {
+                    if cp.exists() {
+                        cmd.args(["--cookies", &cp.to_string_lossy()]);
+                    }
+                }
+            }
+            cmd.arg(&watch_url).output()
+        };
+
+        let mut output = run_ytdlp(true)
             .map_err(|e| format!("Failed to execute yt-dlp: {}", e))?;
+        if !output.status.success() && self.cookie_path.as_ref().is_some_and(|p| p.exists()) {
+            // Fallback to unauthenticated yt-dlp if cookie-backed resolution fails
+            if let Ok(fallback) = run_ytdlp(false) {
+                output = fallback;
+            }
+        }
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
