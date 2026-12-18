@@ -2486,6 +2486,7 @@ dependencies = [
  "eframe",
  "egui",
  "image",
+ "llm-api",
  "llm-audio",
  "llm-core",
  "llm-storage",
