@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/llm-core",
+    "crates/llm-audio",
+    "crates/llm-ytm",
+    "crates/llm-storage",
+    "crates/llm-api",
+    "crates/llm-app",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "process"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+rustypipe = "0.11"
+symphonia = { version = "0.5", features = ["mkv", "isomp4", "aac"] }
+opus = "0.3"
+cpal = "0.15"
+ringbuf = "0.4"
+rubato = "0.16"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+eframe = "0.31"
+egui = "0.31"
