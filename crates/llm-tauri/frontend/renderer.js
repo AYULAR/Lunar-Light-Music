@@ -1485,7 +1485,8 @@ const libraryViews = createLibraryViews({
   setCurrentFilter: (v) => { currentFilter = v; },
   getSavedSearchQuery: () => savedSearchQuery,
   getSavedSearchScroll: () => savedSearchScroll,
-  openSettingsPage: () => els.settingsBtn.click()
+  openSettingsPage: () => els.settingsBtn.click(),
+  waitForSplash: () => splashDone
 });
 libraryViews.bindEvents();
 const openPage = (...args) => libraryViews.openPage(...args);
@@ -1800,14 +1801,50 @@ function loadSidebarPlaylists() {
     els.sidebarPlaylists.hidden = false;
   }).catch(() => {});
 }
-setTimeout(() => {
-  loadSidebarPlaylists();
-  refreshMyPlaylists();
-}, 150);
-if (typeof window.lunar.onAuthReady === 'function') {
-  window.lunar.onAuthReady(() => {
+/* Startup splash: brief moonlit intro, skippable, respects reduced motion. */
+const splashEl = document.getElementById('splash');
+let splashHidden = false;
+let resolveSplashDone = () => {};
+const splashDone = new Promise((resolve) => { resolveSplashDone = resolve; });
+function hideSplash() {
+  if (splashHidden || !splashEl) {
+    resolveSplashDone();
+    return;
+  }
+  splashHidden = true;
+  splashEl.classList.add('done');
+  setTimeout(() => {
+    splashEl.remove();
+    resolveSplashDone();
+  }, 750);
+}
+if (splashEl) {
+  setTimeout(hideSplash, 1100);
+  splashEl.addEventListener('click', hideSplash);
+  window.addEventListener('keydown', hideSplash, { once: true });
+} else {
+  resolveSplashDone();
+}
+
+splashDone.then(() => {
+  setTimeout(() => {
     loadSidebarPlaylists();
     refreshMyPlaylists();
+    updateLunarPhase({
+      labelEl: document.getElementById('lunarPhaseLabel'),
+      stopA: document.getElementById('phaseStopA'),
+      stopB: document.getElementById('phaseStopB')
+    });
+  }, 0);
+});
+if (typeof window.lunar.onAuthReady === 'function') {
+  window.lunar.onAuthReady(() => {
+    splashDone.then(() => {
+      setTimeout(() => {
+        loadSidebarPlaylists();
+        refreshMyPlaylists();
+      }, 0);
+    });
   });
 }
 document.getElementById('sidebarPlaylistsToggle')?.addEventListener('click', (e) => {
@@ -1996,18 +2033,18 @@ els.sidePanelBody.addEventListener('wheel', () => lyricsPanel.markManualScroll()
 /* Optional deep link for testing: ?view=home|library. Default: home. */
 const startView = new URLSearchParams(location.search).get('view');
 if (startView === 'library') {
-  openPage('ライブラリ', () => window.lunar.getLibrary(), { kind: 'library', push: false });
+  openPage('ライブラリ', () => window.lunar.getLibrary(), { kind: 'library', push: false, afterSplash: true });
 } else if (startView === 'stats') {
-  openPage('統計', () => fetchStatsPage(currentStatsRange), { kind: 'stats', push: false });
+  openPage('統計', () => fetchStatsPage(currentStatsRange), { kind: 'stats', cacheKey: `stats:${currentStatsRange}`, push: false, afterSplash: true });
 } else if (startView === 'settings') {
-  openPage('設定', async () => ({ ok: true, page: { title: '設定', subtitle: '', thumbnail: '', kind: 'settings', sections: [] } }), { kind: 'settings', push: false });
+  openPage('設定', async () => ({ ok: true, page: { title: '設定', subtitle: '', thumbnail: '', kind: 'settings', sections: [] } }), { kind: 'settings', push: false, afterSplash: true });
 } else if (startView === 'queue') {
-  openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false });
+  openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false, afterSplash: true });
   setTimeout(() => els.barQueue.click(), 1200);
 } else if (startView === 'player') {
   openExpanded();
 } else {
-  openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false });
+  openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false, afterSplash: true });
 }
 
 window.lunar.getSettings().then((st) => {
@@ -2016,28 +2053,6 @@ window.lunar.getSettings().then((st) => {
     openExpanded();
   }
 }).catch(() => {});
-
-/* Tonight's moon phase (astronomical approximation), shown in sidebar. */
-updateLunarPhase({
-  labelEl: document.getElementById('lunarPhaseLabel'),
-  stopA: document.getElementById('phaseStopA'),
-  stopB: document.getElementById('phaseStopB')
-});
-
-/* Startup splash: brief moonlit intro, skippable, respects reduced motion. */
-const splashEl = document.getElementById('splash');
-let splashHidden = false;
-function hideSplash() {
-  if (splashHidden || !splashEl) return;
-  splashHidden = true;
-  splashEl.classList.add('done');
-  setTimeout(() => { splashEl.remove(); }, 750);
-}
-if (splashEl) {
-  setTimeout(hideSplash, 1100);
-  splashEl.addEventListener('click', hideSplash);
-  window.addEventListener('keydown', hideSplash, { once: true });
-}
 
 /* Small handle for automated UI simulation/verification. */
 window.lunarDebug = {

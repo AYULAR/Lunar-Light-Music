@@ -45,7 +45,8 @@ export function createLibraryViews(deps) {
     setCurrentFilter,
     getSavedSearchQuery,
     getSavedSearchScroll,
-    openSettingsPage
+    openSettingsPage,
+    waitForSplash
   } = deps;
 
   let chunkObservers = [];
@@ -603,6 +604,10 @@ export function createLibraryViews(deps) {
     els.pageStatus.textContent = '';
     renderSkeletons(els.pageSections, 6);
     const res = await factory().catch((err) => ({ ok: false, error: (err && err.message) || '不明なエラー' }));
+    if (opts.afterSplash && typeof waitForSplash === 'function') {
+      await waitForSplash();
+      await new Promise((r) => requestAnimationFrame(r));
+    }
     if (seq !== getNavSeq()) return;
     if (!res || !res.ok) {
       els.pageSections.textContent = '';
