@@ -21,15 +21,21 @@ use crate::state::{
 };
 
 fn save_settings_and_apply(state: &TauriAppState) {
-    let settings = {
+    static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    {
         let g = state.inner.lock().unwrap();
-        g.settings.clone()
-    };
-    state.engine.set_volume(settings.volume);
-    state.engine.apply_dsp_settings(settings.dsp_settings());
-    state.engine.set_preferred_codec(settings.preferred_codec);
+        let s = &g.settings;
+        state.engine.set_volume(s.volume);
+        state.engine.apply_dsp_settings(s.dsp_settings());
+        state.engine.set_preferred_codec(s.preferred_codec);
+    }
     if let Some(ref store) = state.settings_store {
-        if let Err(e) = store.save(&settings) {
+        let _save_guard = SAVE_LOCK.lock().unwrap();
+        let latest = {
+            let g = state.inner.lock().unwrap();
+            g.settings.clone()
+        };
+        if let Err(e) = store.save(&latest) {
             eprintln!("Failed to save settings: {}", e);
         }
     }

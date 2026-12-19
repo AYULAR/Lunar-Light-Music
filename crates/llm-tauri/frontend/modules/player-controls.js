@@ -37,16 +37,22 @@ export function createPlayerControls(deps) {
   let pitchSemitones = 0;
   let currentPlaybackRate = 1;
   let pendingPlaybackRate = null;
+  let speedSeq = 0;
+  let speedChain = Promise.resolve();
   let sleepTimerState = null;
   let downloadStatusTimer = null;
+
+  function getCurrentPlaybackRate() {
+    return (pendingPlaybackRate && pendingPlaybackRate.value) || currentPlaybackRate || 1;
+  }
 
   function applySpeedSetting(rate) {
     const r = Number(rate);
     if (!Number.isFinite(r) || r < 0.5 || r > 2.0) return;
     if (pendingPlaybackRate) {
       if (Math.abs(r - pendingPlaybackRate.value) < 0.005) {
-        pendingPlaybackRate = null;
-      } else if (Date.now() - pendingPlaybackRate.at < 2000) {
+        if (!pendingPlaybackRate.inFlight) pendingPlaybackRate = null;
+      } else if (pendingPlaybackRate.inFlight || Date.now() - pendingPlaybackRate.at < 5000) {
         return;
       } else {
         pendingPlaybackRate = null;
@@ -58,11 +64,29 @@ export function createPlayerControls(deps) {
 
   function setSpeedOptimistic(rate) {
     const r = Math.min(2.0, Math.max(0.5, Number(rate) || 1));
+    const seq = ++speedSeq;
     currentPlaybackRate = r;
-    pendingPlaybackRate = { value: r, at: Date.now() };
+    pendingPlaybackRate = { value: r, at: Date.now(), seq, inFlight: true };
     if (els.speedBtn) els.speedBtn.textContent = fmtSpeed(r);
     mergeSettings({ playbackRate: r });
-    return window.lunar.setSpeed(r);
+    speedChain = speedChain
+      .catch(() => {})
+      .then(() => {
+        if (seq !== speedSeq) return null;
+        return window.lunar.setSpeed(r);
+      })
+      .then(() => {
+        if (pendingPlaybackRate && pendingPlaybackRate.seq === seq) {
+          pendingPlaybackRate.inFlight = false;
+          pendingPlaybackRate.at = Date.now();
+        }
+      })
+      .catch(() => {
+        if (pendingPlaybackRate && pendingPlaybackRate.seq === seq) {
+          pendingPlaybackRate = null;
+        }
+      });
+    return speedChain;
   }
 
   function isSeeking() {
@@ -569,6 +593,7 @@ export function createPlayerControls(deps) {
     onABLoopClicked,
     applyPitchSettings,
     applySpeedSetting,
+    getCurrentPlaybackRate,
     setSpeedOptimistic,
     setPitchSemitones,
     openPitchModal,

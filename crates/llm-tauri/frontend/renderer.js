@@ -1614,7 +1614,7 @@ window.lunar.onState((s) => {
     else if (!firstToast) pendingToast = { id: s.videoId, title: s.title || '', at: Date.now() };
     const wantRate = currentSettings && currentSettings.playbackRate;
     if (wantRate && Math.abs((s.playbackRate || 1) - wantRate) > 0.01 && !s.isAd) {
-      window.lunar.setSpeed(wantRate);
+      playerControls.setSpeedOptimistic(wantRate);
     }
   } else if (pendingToast && s.videoId === pendingToast.id) {
     if (s.title && s.title !== pendingToast.title) {
@@ -1647,7 +1647,7 @@ window.lunar.onState((s) => {
     currentTimeSec = s.currentTime || 0;
     currentDurationSec = s.duration || 0;
     lastStateAt = Date.now();
-    currentRate = s.playbackRate || 1;
+    currentRate = playerControls.getCurrentPlaybackRate();
     isPlayingState = !s.paused && !s.isAd;
     els.album.textContent = s.album || '';
   }
@@ -2077,18 +2077,18 @@ els.sidePanelBody.addEventListener('wheel', () => lyricsPanel.markManualScroll()
 /* Optional deep link for testing: ?view=home|library. Default: home. */
 const startView = new URLSearchParams(location.search).get('view');
 if (startView === 'library') {
-  openPage('ライブラリ', () => window.lunar.getLibrary(), { kind: 'library', push: false, afterSplash: true });
+  openPage('ライブラリ', () => window.lunar.getLibrary(), { kind: 'library', push: false });
 } else if (startView === 'stats') {
-  openPage('統計', () => fetchStatsPage(currentStatsRange), { kind: 'stats', cacheKey: `stats:${currentStatsRange}`, push: false, afterSplash: true });
+  openPage('統計', () => fetchStatsPage(currentStatsRange), { kind: 'stats', cacheKey: `stats:${currentStatsRange}`, push: false });
 } else if (startView === 'settings') {
-  openPage('設定', async () => ({ ok: true, page: { title: '設定', subtitle: '', thumbnail: '', kind: 'settings', sections: [] } }), { kind: 'settings', push: false, afterSplash: true });
+  openPage('設定', async () => ({ ok: true, page: { title: '設定', subtitle: '', thumbnail: '', kind: 'settings', sections: [] } }), { kind: 'settings', push: false });
 } else if (startView === 'queue') {
-  openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false, afterSplash: true });
+  openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false });
   setTimeout(() => els.barQueue.click(), 1200);
 } else if (startView === 'player') {
   openExpanded();
 } else {
-  openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false, afterSplash: true });
+  openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false });
 }
 
 window.lunar.getSettings().then((st) => {
