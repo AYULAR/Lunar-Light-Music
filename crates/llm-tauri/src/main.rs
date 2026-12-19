@@ -15,7 +15,7 @@ use llm_api::{
 };
 use llm_audio::AudioEngine;
 use llm_core::{PlaybackStatus, QueueState};
-use llm_storage::{AuthStore, DiskLruCache, PlaybackStateStore, SettingsStore, SqliteStore};
+use llm_storage::{AuthStore, DiskLruCache, HomeCacheStore, PlaybackStateStore, SettingsStore, SqliteStore};
 use llm_ytm::cookies::{AuthenticatedYtmClient, CookieJar};
 use llm_ytm::download::DownloadManager;
 use llm_ytm::sponsorblock::SponsorBlockClient;
@@ -33,6 +33,7 @@ fn main() {
 
     let settings_store = SettingsStore::new_default().ok();
     let playback_state_store = PlaybackStateStore::new_default().ok();
+    let home_cache_store = HomeCacheStore::new_default().ok();
     let sqlite_store = SqliteStore::new_default().ok().map(Arc::new);
     let mut initial_settings = settings_store
         .as_ref()
@@ -83,6 +84,7 @@ fn main() {
         auth_ready: auth_ready_tx,
         settings_store,
         playback_state_store,
+        home_cache_store,
         restore_pending: AtomicBool::new(has_saved_playback),
         sqlite_store,
         _audio_cache: audio_cache,
@@ -161,6 +163,7 @@ fn main() {
             commands::search_all,
             commands::search_suggestions,
             commands::get_home,
+            commands::get_home_cached,
             commands::get_home_more,
             commands::open_artist,
             commands::open_album,

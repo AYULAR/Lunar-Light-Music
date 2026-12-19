@@ -702,6 +702,15 @@ export function createLibraryViews(deps) {
         entry = loadPersistedCache(cacheKey);
         if (entry) pageCache.set(cacheKey, entry);
       }
+      if (!entry && kind === 'home' && typeof window.lunar.getHomeCached === 'function') {
+        const diskRes = await window.lunar.getHomeCached().catch(() => null);
+        if (seq !== getNavSeq()) return;
+        if (diskRes && diskRes.ok && diskRes.page) {
+          entry = { at: Number(diskRes.savedAt) || 0, res: diskRes, promise: null };
+          pageCache.set(cacheKey, entry);
+          persistCacheEntry(kind, cacheKey, entry);
+        }
+      }
       if (entry && entry.res && Date.now() - entry.at > PAGE_CACHE_MAX_AGE_MS) {
         pageCache.delete(cacheKey);
         entry = null;

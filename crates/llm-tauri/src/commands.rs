@@ -183,6 +183,9 @@ fn apply_auth_jar(
         g.auth_ytm = Some(client);
         g.auth_meta = meta;
     }
+    if let Some(ref cache) = state.home_cache_store {
+        cache.clear();
+    }
 
     Ok(AuthStatusResponse {
         authenticated: true,
@@ -545,6 +548,23 @@ pub async fn search_suggestions(
     Ok(json!({ "ok": true, "items": [] }))
 }
 
+#[tauri::command(async)]
+pub fn get_home_cached(state: State<'_, Arc<TauriAppState>>) -> Value {
+    let Some(ref cache) = state.home_cache_store else {
+        return json!({ "ok": false });
+    };
+    let Some(entry) = cache.load() else {
+        return json!({ "ok": false });
+    };
+    json!({
+        "ok": true,
+        "cached": true,
+        "savedAt": entry.saved_at_ms,
+        "authenticated": entry.authenticated,
+        "page": entry.page
+    })
+}
+
 #[tauri::command]
 pub async fn get_home(state: State<'_, Arc<TauriAppState>>) -> Result<Value, String> {
     state.wait_for_auth_ready().await;
@@ -588,17 +608,21 @@ pub async fn get_home(state: State<'_, Arc<TauriAppState>>) -> Result<Value, Str
                         }
                     }
                 }
+                let page = json!({
+                    "title": "ホーム",
+                    "subtitle": "",
+                    "thumbnail": "",
+                    "kind": "home",
+                    "quickPicks": quick_picks,
+                    "hasMore": cont.is_some(),
+                    "sections": sections
+                });
+                if let Some(ref cache) = state.home_cache_store {
+                    let _ = cache.save(&page, true);
+                }
                 return Ok(json!({
                     "ok": true,
-                    "page": {
-                        "title": "ホーム",
-                        "subtitle": "",
-                        "thumbnail": "",
-                        "kind": "home",
-                        "quickPicks": quick_picks,
-                        "hasMore": cont.is_some(),
-                        "sections": sections
-                    }
+                    "page": page
                 }));
             }
         }
@@ -643,17 +667,21 @@ pub async fn get_home(state: State<'_, Arc<TauriAppState>>) -> Result<Value, Str
                 .take(8)
                 .map(track_to_js_item)
                 .collect();
+            let page = json!({
+                "title": "ホーム",
+                "subtitle": "",
+                "thumbnail": "",
+                "kind": "home",
+                "quickPicks": quick_picks_js,
+                "hasMore": false,
+                "sections": sections
+            });
+            if let Some(ref cache) = state.home_cache_store {
+                let _ = cache.save(&page, false);
+            }
             Ok(json!({
                 "ok": true,
-                "page": {
-                    "title": "ホーム",
-                    "subtitle": "",
-                    "thumbnail": "",
-                    "kind": "home",
-                    "quickPicks": quick_picks_js,
-                    "hasMore": false,
-                    "sections": sections
-                }
+                "page": page
             }))
         }
         Err(e) => Ok(json!({ "ok": false, "error": e })),
@@ -2143,6 +2171,9 @@ pub fn auth_logout(state: State<'_, Arc<TauriAppState>>) -> AuthStatusResponse {
         g.auth_jar = None;
         g.auth_ytm = None;
         g.auth_meta = None;
+    }
+    if let Some(ref cache) = state.home_cache_store {
+        cache.clear();
     }
     state.auth_status()
 }

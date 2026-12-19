@@ -3,11 +3,13 @@
 pub mod auth;
 pub mod cache;
 pub mod db;
+pub mod home_cache;
 pub mod playback_state;
 pub mod settings;
 
 pub use auth::{AuthMeta, AuthProvider, AuthStorageBackend, AuthStore};
 pub use cache::{CacheStats, CachedAudioEntry, CachedAudioMeta, DiskLruCache, ImageDiskCache};
 pub use db::SqliteStore;
+pub use home_cache::{CachedHomePayload, HomeCacheStore};
 pub use playback_state::{PlaybackStateStore, SavedPlaybackState};
 pub use settings::SettingsStore;

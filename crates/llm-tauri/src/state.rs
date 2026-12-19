@@ -11,8 +11,8 @@ use llm_core::{
     RepeatMode, SearchResultItem, Track,
 };
 use llm_storage::{
-    AuthMeta, AuthStore, DiskLruCache, PlaybackStateStore, SavedPlaybackState, SettingsStore,
-    SqliteStore,
+    AuthMeta, AuthStore, DiskLruCache, HomeCacheStore, PlaybackStateStore, SavedPlaybackState,
+    SettingsStore, SqliteStore,
 };
 use llm_ytm::cookies::{AuthenticatedYtmClient, CookieDiagnostic, CookieJar};
 use llm_ytm::download::DownloadManager;
@@ -62,6 +62,7 @@ pub struct TauriAppState {
     pub auth_ready: tokio::sync::watch::Sender<bool>,
     pub settings_store: Option<SettingsStore>,
     pub playback_state_store: Option<PlaybackStateStore>,
+    pub home_cache_store: Option<HomeCacheStore>,
     pub restore_pending: AtomicBool,
     pub sqlite_store: Option<Arc<SqliteStore>>,
     pub _audio_cache: Option<Arc<DiskLruCache>>,

@@ -57,6 +57,7 @@
     openAlbum: (id) => invoke('open_album', { id }),
     openPlaylist: (id) => invoke('open_playlist', { id }),
     getHome: () => invoke('get_home'),
+    getHomeCached: () => invoke('get_home_cached'),
     getHomeMore: () => invoke('get_home_more'),
     getQueue: (id) => invoke('get_queue', { id: id || '' }),
     getLyrics: (id, title, artist, duration) =>
