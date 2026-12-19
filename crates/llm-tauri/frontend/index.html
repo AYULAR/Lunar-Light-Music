@@ -6,9 +6,14 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <script>
+    try {
+      if (localStorage.getItem('lunar-theme') === 'light') document.body.classList.add('light');
+    } catch {}
+  </script>
   <div id="splash" aria-hidden="true">
     <div class="splash-inner">
-      <svg class="splash-moon" viewBox="0 0 120 120">
+      <svg class="splash-moon" viewBox="0 0 120 120" shape-rendering="geometricPrecision">
         <defs>
           <linearGradient id="splashIconGrad" x1="0" y1="0" x2="1" y2="1">
             <stop offset="0%" stop-color="#8b4fb0"/>
@@ -36,7 +41,7 @@
 
   <div id="appShell">
   <aside id="sidebar">
-    <div class="brand"><img class="brand-icon" src="icon.png" alt="">Lunar</div>
+    <div class="brand"><img class="brand-icon" src="icon-64.png" srcset="icon-32.png 1x, icon-64.png 2x, icon-128.png 4x" alt="">Lunar</div>
     <nav class="side-nav">
       <button class="nav-item" id="homeBtn" data-nav="home">
         <svg viewBox="0 0 24 24"><path d="M12 3 2 12h3v8h6v-6h2v6h6v-8h3L12 3Z"/></svg><span>Home</span>
@@ -80,7 +85,7 @@
       <div id="searchSuggest" class="search-suggest" hidden></div>
     </form>
     <div class="toolbar-actions">
-      <button id="modeBtn" class="glass-btn" title="公式ページ表示の切替">Browse</button>
+      <button id="modeBtn" class="glass-btn" title="公式ページ表示の切替" hidden>Browse</button>
       <div class="win-controls">
         <button id="winMin" class="glass-btn" title="最小化" aria-label="最小化"><svg viewBox="0 0 24 24"><path d="M5 11h14v2H5z"/></svg></button>
         <button id="winMax" class="glass-btn" title="最大化" aria-label="最大化"><svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>

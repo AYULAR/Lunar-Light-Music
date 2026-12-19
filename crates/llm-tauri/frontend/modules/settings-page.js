@@ -1,4 +1,5 @@
 import { VIZ_PRESETS } from './visualizer.js';
+import { createGlassSelect } from './custom-select.js';
 
 export function renderSettingsPage(deps) {
   const {
@@ -184,25 +185,20 @@ export function renderSettingsPage(deps) {
   }
   toggle(audio, '無音をスキップ', !!st.skipSilence, (v) => { st.skipSilence = v; saveSettingsPatch({ skipSilence: v }); });
   slider(audio, 'フェードイン', 0, 3, 0.5, st.fadeInSec || 0, (v) => `${v}秒`, (v) => { st.fadeInSec = v; saveSettingsPatch({ fadeInSec: v }); });
-  slider(audio, 'クロスフェード（Direct Engine）', 0, 12, 1, st.crossfadeSec || 0, (v) => (v ? `${v}秒` : 'オフ'), (v) => { st.crossfadeSec = v; saveSettingsPatch({ crossfadeSec: v }); });
+  slider(audio, 'クロスフェード', 0, 12, 1, st.crossfadeSec || 0, (v) => (v ? `${v}秒` : 'オフ'), (v) => { st.crossfadeSec = v; saveSettingsPatch({ crossfadeSec: v }); });
   const outRow = row(audio, '出力デバイス');
-  const sel = document.createElement('select');
-  sel.className = 'settings-select';
-  const def = document.createElement('option');
-  def.value = '';
-  def.textContent = 'デフォルト';
-  sel.appendChild(def);
-  outRow.appendChild(sel);
+  const outSelect = createGlassSelect({
+    options: [{ value: '', label: 'デフォルト' }],
+    value: st.outputDeviceId || '',
+    ariaLabel: '出力デバイス',
+    onChange: (val) => { st.outputDeviceId = val; saveSettingsPatch({ outputDeviceId: val }); }
+  });
+  outRow.appendChild(outSelect.el);
   listAudioOutputs().then((list) => {
-    for (const d of list || []) {
-      const o = document.createElement('option');
-      o.value = d.deviceId;
-      o.textContent = d.label;
-      sel.appendChild(o);
-    }
-    sel.value = st.outputDeviceId || '';
+    const opts = [{ value: '', label: 'デフォルト' }, ...(list || []).map((d) => ({ value: d.deviceId, label: d.label }))];
+    outSelect.setOptions(opts);
+    outSelect.setValue(st.outputDeviceId || '');
   }).catch(() => {});
-  sel.addEventListener('change', () => { st.outputDeviceId = sel.value; saveSettingsPatch({ outputDeviceId: sel.value }); });
 
   const general = group('一般');
   toggle(general, '曲切り替え通知', st.toastEnabled !== false, (v) => { st.toastEnabled = v; saveSettingsPatch({ toastEnabled: v }); });
@@ -254,26 +250,23 @@ export function renderSettingsPage(deps) {
     speedRow.appendChild(b);
   }
   const engineRow = row(general, '再生エンジン');
-  const engineSel = document.createElement('select');
-  engineSel.className = 'settings-select';
-  for (const [val, label] of [
-    ['guest', 'ゲストエンジン（公式ページで再生・推奨）'],
-    ['direct', 'ダイレクトエンジン（超軽量・SABR直接再生）'],
-    ['mpv', 'mpvエンジン（軽量・外部mpvで直接再生）']
-  ]) {
-    const o = document.createElement('option');
-    o.value = val;
-    o.textContent = label;
-    engineSel.appendChild(o);
-  }
-  engineSel.value = st.playbackEngine === 'mpv' ? 'mpv' : st.playbackEngine === 'direct' ? 'direct' : 'guest';
-  engineSel.addEventListener('change', () => { st.playbackEngine = engineSel.value; saveSettingsPatch({ playbackEngine: engineSel.value }); });
-  engineRow.appendChild(engineSel);
-  const engineNote = document.createElement('p');
-  engineNote.className = 'modal-status';
-  engineNote.textContent = 'ゲストエンジン（推奨）：公式ページで再生するため安定性が高く、MV表示を含む全機能が使えます。ダイレクトエンジン：公式ページを起動せず超軽量で、EQ・音量均一化・無音スキップ・音程（フォルマント維持）・ビジュアライザーが全OSで動作します（MV表示のみ非対応）。mpvエンジン：外部mpvで再生する軽量モード（ビジュアライザー非対応）。';
-  general.appendChild(engineNote);
-  toggle(general, 'Direct Engine 失敗時に Guest Engine へ自動切替', st.directAutoFallback !== false, (v) => { st.directAutoFallback = v; saveSettingsPatch({ directAutoFallback: v }); });
+  const engineBadge = document.createElement('span');
+  engineBadge.className = 'chip active';
+  engineBadge.textContent = 'Rust Native';
+  engineRow.appendChild(engineBadge);
+
+  const codecRow = row(general, '優先コーデック');
+  const codecSelect = createGlassSelect({
+    options: [
+      { value: 'auto', label: '自動（Opus 優先・AAC フォールバック）' },
+      { value: 'opus', label: 'Opus 優先' },
+      { value: 'aac', label: 'AAC 優先' }
+    ],
+    value: ['opus', 'aac'].includes(st.preferredCodec) ? st.preferredCodec : 'auto',
+    ariaLabel: '優先コーデック',
+    onChange: (val) => { st.preferredCodec = val; saveSettingsPatch({ preferredCodec: val }); }
+  });
+  codecRow.appendChild(codecSelect.el);
   toggle(general, '曲切り替え時にOS通知', !!st.notifyOnTrackChange, (v) => { st.notifyOnTrackChange = v; saveSettingsPatch({ notifyOnTrackChange: v }); });
   toggle(general, 'メディアキー（アプリ外でも有効）', !!st.mediaKeys, (v) => { st.mediaKeys = v; saveSettingsPatch({ mediaKeys: v }); });
   toggle(general, '「Unofficial client」表記', st.showUnofficialNote !== false, (v) => { st.showUnofficialNote = v; saveSettingsPatch({ showUnofficialNote: v }); applyUnofficialNote(v); });
@@ -281,23 +274,21 @@ export function renderSettingsPage(deps) {
   toggle(general, '月齢表示（サイドバー）', st.showMoonPhase === true, (v) => { st.showMoonPhase = v; saveSettingsPatch({ showMoonPhase: v }); applyMoonPhase(v); });
   toggle(general, 'APIサーバー（127.0.0.1 / Pear互換 /api/v1）', !!st.apiEnabled, (v) => { st.apiEnabled = v; saveSettingsPatch({ apiEnabled: v }); });
   const apiPortRow = row(general, 'APIポート');
-  const apiPortSel = document.createElement('select');
-  apiPortSel.className = 'settings-select';
-  for (const p of [26538, 26539, 8080, 8765, 9000, 10000]) {
-    const o = document.createElement('option');
-    o.value = String(p);
-    o.textContent = p === 26538 ? '26538（Pear互換・既定）' : String(p);
-    apiPortSel.appendChild(o);
+  const presetPorts = [26538, 26539, 8080, 8765, 9000, 10000];
+  const portOptions = presetPorts.map((p) => ({
+    value: String(p),
+    label: p === 26538 ? '26538（Pear互換・既定）' : String(p)
+  }));
+  if (st.apiPort && !presetPorts.includes(Number(st.apiPort))) {
+    portOptions.push({ value: String(st.apiPort), label: String(st.apiPort) });
   }
-  if (st.apiPort && ![26538, 26539, 8080, 8765, 9000, 10000].includes(Number(st.apiPort))) {
-    const o = document.createElement('option');
-    o.value = String(st.apiPort);
-    o.textContent = String(st.apiPort);
-    apiPortSel.appendChild(o);
-  }
-  apiPortSel.value = String(st.apiPort || 26538);
-  apiPortSel.addEventListener('change', () => { st.apiPort = Number(apiPortSel.value); saveSettingsPatch({ apiPort: st.apiPort }); });
-  apiPortRow.appendChild(apiPortSel);
+  const apiPortSelect = createGlassSelect({
+    options: portOptions,
+    value: String(st.apiPort || 26538),
+    ariaLabel: 'APIポート',
+    onChange: (val) => { st.apiPort = Number(val); saveSettingsPatch({ apiPort: st.apiPort }); }
+  });
+  apiPortRow.appendChild(apiPortSelect.el);
   const apiTokenRow = row(general, 'APIトークン（任意）');
   const apiTokenInp = document.createElement('input');
   apiTokenInp.type = 'password';
@@ -374,17 +365,17 @@ export function renderSettingsPage(deps) {
   discordInp.addEventListener('change', () => { st.discordClientId = discordInp.value.trim(); saveSettingsPatch({ discordClientId: st.discordClientId }); });
   discordRow.appendChild(discordInp);
   const discordDispRow = row(privacy, 'Discordの表示テキスト');
-  const discordDispSel = document.createElement('select');
-  discordDispSel.className = 'settings-select';
-  for (const [val, label] of [['app', 'アプリ名 (Lunar Music)'], ['artist', 'アーティスト名'], ['track', '曲名']]) {
-    const o = document.createElement('option');
-    o.value = val;
-    o.textContent = label;
-    discordDispSel.appendChild(o);
-  }
-  discordDispSel.value = ['artist', 'track'].includes(st.discordStatusDisplay) ? st.discordStatusDisplay : 'app';
-  discordDispSel.addEventListener('change', () => { st.discordStatusDisplay = discordDispSel.value; saveSettingsPatch({ discordStatusDisplay: discordDispSel.value }); });
-  discordDispRow.appendChild(discordDispSel);
+  const discordDispSelect = createGlassSelect({
+    options: [
+      { value: 'app', label: 'アプリ名 (Lunar Music)' },
+      { value: 'artist', label: 'アーティスト名' },
+      { value: 'track', label: '曲名' }
+    ],
+    value: ['artist', 'track'].includes(st.discordStatusDisplay) ? st.discordStatusDisplay : 'app',
+    ariaLabel: 'Discordの表示テキスト',
+    onChange: (val) => { st.discordStatusDisplay = val; saveSettingsPatch({ discordStatusDisplay: val }); }
+  });
+  discordDispRow.appendChild(discordDispSelect.el);
   toggle(privacy, '一時停止中はDiscord表示を隠す', st.discordHideWhenPaused === true, (v) => { st.discordHideWhenPaused = v; saveSettingsPatch({ discordHideWhenPaused: v }); });
   toggle(privacy, 'Discordに「YouTube Musicで聴く」ボタンを表示', st.discordShowButtons !== false, (v) => { st.discordShowButtons = v; saveSettingsPatch({ discordShowButtons: v }); });
   toggle(privacy, '検索履歴を保存', st.recordSearchHistory !== false, (v) => {
@@ -649,27 +640,26 @@ export function renderSettingsPage(deps) {
 
     // Tier 1: Browser 1-click import
     const browserRow = row(authGroup, '1. ブラウザから自動読込');
-    const browserSel = document.createElement('select');
-    browserSel.className = 'chip';
-    for (const b of ['firefox', 'chromium', 'chrome', 'brave', 'vivaldi', 'edge']) {
-      const o = document.createElement('option');
-      o.value = b;
-      o.textContent = b;
-      browserSel.appendChild(o);
-    }
+    const browserSelect = createGlassSelect({
+      options: ['firefox', 'chromium', 'chrome', 'brave', 'vivaldi', 'edge'].map((b) => ({ value: b, label: b })),
+      value: 'firefox',
+      ariaLabel: 'ブラウザ選択',
+      className: 'compact'
+    });
     const browserBtn = document.createElement('button');
     browserBtn.type = 'button';
     browserBtn.className = 'chip active';
     browserBtn.textContent = '読込';
     browserBtn.addEventListener('click', async () => {
+      const selected = browserSelect.getValue();
       browserBtn.disabled = true;
-      authStatusText.textContent = `${browserSel.value} から取得中...`;
-      const res = await window.lunar.authImportBrowser(browserSel.value).catch((e) => ({ ok: false, error: String(e) }));
+      authStatusText.textContent = `${selected} から取得中...`;
+      const res = await window.lunar.authImportBrowser(selected).catch((e) => ({ ok: false, error: String(e) }));
       browserBtn.disabled = false;
       if (res && res.ok) renderAuthState(res.status);
       else authStatusText.textContent = `エラー: ${(res && res.error) || '読込失敗'}`;
     });
-    browserRow.append(browserSel, browserBtn);
+    browserRow.append(browserSelect.el, browserBtn);
 
     // Tier 2a: cookies.txt file path
     const fileRow = row(authGroup, '2a. cookies.txt ファイル');

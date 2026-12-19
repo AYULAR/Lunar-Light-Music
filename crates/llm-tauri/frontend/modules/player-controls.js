@@ -22,6 +22,7 @@ export function createPlayerControls(deps) {
     getCurrentTimeSec,
     setCurrentTimeSec,
     setLastStateAt,
+    setMiniSeekPct,
     optimisticPlay,
     cycleRepeatOptimistic,
     showToast,
@@ -34,8 +35,16 @@ export function createPlayerControls(deps) {
   let barSeeking = false;
   let barSeekLast = 0;
   let pitchSemitones = 0;
+  let currentPlaybackRate = 1;
   let sleepTimerState = null;
   let downloadStatusTimer = null;
+
+  function applySpeedSetting(rate) {
+    const r = Number(rate);
+    if (!Number.isFinite(r) || r < 0.5 || r > 2.0) return;
+    currentPlaybackRate = r;
+    if (els.speedBtn) els.speedBtn.textContent = fmtSpeed(r);
+  }
 
   function isSeeking() {
     return seeking;
@@ -236,9 +245,13 @@ export function createPlayerControls(deps) {
     slider.className = 'pitch-slider';
     slider.setAttribute('aria-label', '音程（半音）');
     slider.addEventListener('input', () => {
-      pitchSemitones = Math.round(parseFloat(slider.value));
+      const next = Math.round(parseFloat(slider.value));
+      if (next !== pitchSemitones) {
+        setPitchSemitones(next);
+      } else {
+        refreshPitchBtn();
+      }
       renderReadout();
-      refreshPitchBtn();
     });
     slider.addEventListener('change', () => {
       setPitchSemitones(parseFloat(slider.value));
@@ -370,6 +383,9 @@ export function createPlayerControls(deps) {
     const pct = Math.max(0, Math.min(1, (x - r.left) / r.width));
     const target = pct * duration;
     if (checkABLoop) checkABLoopOnSeek(target);
+    setCurrentTimeSec(target);
+    setLastStateAt(Date.now());
+    if (typeof setMiniSeekPct === 'function') setMiniSeekPct(pct * 100);
     window.lunar.seek(target);
   }
 
@@ -408,13 +424,13 @@ export function createPlayerControls(deps) {
 
     els.speedBtn.addEventListener('click', () => {
       const currentSettings = getCurrentSettings();
-      const cur = (currentSettings && currentSettings.playbackRate) || 1;
+      const cur = (currentSettings && currentSettings.playbackRate) || currentPlaybackRate || 1;
       const curIdx = SPEEDS.findIndex((v) => Math.abs(v - cur) < 0.001);
       const next = SPEEDS[(curIdx + 1) % SPEEDS.length];
-      window.lunar.setSpeed(next);
+      currentPlaybackRate = next;
       els.speedBtn.textContent = fmtSpeed(next);
-      if (currentSettings) currentSettings.playbackRate = next;
-      window.lunar.setSettings({ playbackRate: next }).then((st) => { mergeSettings(st); }).catch(() => {});
+      mergeSettings({ playbackRate: next });
+      window.lunar.setSpeed(next);
     });
 
     els.abLoopBtn.addEventListener('click', () => onABLoopClicked());
@@ -504,7 +520,7 @@ export function createPlayerControls(deps) {
       const res = await window.lunar.downloadCurrent().catch((err) => ({ ok: false, error: err.message }));
       els.playerDownloadBtn.disabled = false;
       setDownloadStatus(res.ok
-        ? `保存しました: ${res.dir}`
+        ? `保存しました: ${res.path || res.dir || ''}`
         : `ダウンロード失敗: ${res.error || '不明なエラー'}`, { autoClear: res.ok });
     });
     window.lunar.onDownloadProgress((p) => {
@@ -536,6 +552,7 @@ export function createPlayerControls(deps) {
     checkABLoopOnSeek,
     onABLoopClicked,
     applyPitchSettings,
+    applySpeedSetting,
     setPitchSemitones,
     openPitchModal,
     setDownloadStatus,

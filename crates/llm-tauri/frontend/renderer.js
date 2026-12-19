@@ -17,6 +17,10 @@ import { createLyricsPanel } from './modules/lyrics-panel.js';
 import { createQueuePanel } from './modules/queue-panel.js';
 import { createPlayerControls } from './modules/player-controls.js';
 import { createLibraryViews } from './modules/library-views.js';
+import { createGlassSelect } from './modules/custom-select.js';
+import { installSmoothWheelScroll } from './modules/smooth-scroll.js';
+
+installSmoothWheelScroll();
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -107,8 +111,20 @@ function saveSettingsPatch(patch) {
     settingsSaveTimer = null;
     const next = await window.lunar.setSettings(mergedPatch).catch(() => null);
     mergeSettings(next);
-  }, 200);
+  }, 50);
 }
+function flushPendingSettings() {
+  if (!settingsSaveTimer && !Object.keys(pendingSettingsPatch).length) return;
+  clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = null;
+  const mergedPatch = pendingSettingsPatch;
+  pendingSettingsPatch = {};
+  if (Object.keys(mergedPatch).length) {
+    window.lunar.setSettings(mergedPatch).catch(() => {});
+  }
+}
+window.addEventListener('beforeunload', flushPendingSettings);
+window.addEventListener('pagehide', flushPendingSettings);
 
 /* Decorative starfield (deterministic-ish, generated once). */
 makeStars(els.stars);
@@ -151,6 +167,7 @@ function applyTheme(mode) {
   themeMode = mode || 'dark';
   const effective = themeMode === 'light' || (themeMode === 'system' && themeMedia.matches) ? 'light' : 'dark';
   document.body.classList.toggle('light', effective === 'light');
+  try { localStorage.setItem('lunar-theme', effective); } catch {}
 }
 window.applyTheme = applyTheme;
 themeMedia.addEventListener('change', () => {
@@ -177,10 +194,20 @@ const directPlayer = createDirectPlayer({
   onSeekStream: (sec) => window.lunar.directSeekStream(sec),
   onCrossfade: (info) => window.lunar.reportDirectCrossfade(info)
 });
+const syncBackendVizActive = () => {
+  const want = document.body.classList.contains('viz-on')
+    && document.body.classList.contains('expanded')
+    && !document.hidden
+    && !lowPowerSetting
+    && !reduceMotionSetting;
+  window.lunar.setVizActive(want).catch(() => {});
+};
 const applyVisualizer = (on) => {
   rawApplyVisualizer(on);
+  syncBackendVizActive();
   directPlayer.syncVizLoop();
 };
+document.addEventListener('visibilitychange', syncBackendVizActive);
 window.lunar.onDirectCmd((cmd) => directPlayer.handleCommand(cmd));
 window.lunar.onDirectStreamMeta((meta) => directPlayer.handleStreamMeta(meta));
 window.lunar.onDirectStreamChunk((streamId, chunk) => directPlayer.handleStreamChunk(streamId, chunk));
@@ -221,11 +248,13 @@ if (els.engineNoticeClose) {
 }
 
 let updateState = null;
-window.lunar.getUpdateState().then((s) => {
-  if (!s) return;
-  updateState = s;
-  if (currentView === 'page' && currentNav && currentNav.kind === 'settings') renderSettingsPage();
-}).catch(() => {});
+setTimeout(() => {
+  window.lunar.getUpdateState().then((s) => {
+    if (!s) return;
+    updateState = s;
+    if (currentView === 'page' && currentNav && currentNav.kind === 'settings') renderSettingsPage();
+  }).catch(() => {});
+}, 150);
 window.lunar.onUpdateState((s) => {
   if (!s) return;
   updateState = s;
@@ -245,6 +274,7 @@ function applyReduceMotion(on) {
   reduceMotionSetting = !!on;
   document.body.classList.toggle('reduced-motion', reduceMotionSetting);
   viz.setReduceMotion(reduceMotionSetting);
+  syncBackendVizActive();
   directPlayer.syncVizLoop();
   if (reduceMotionSetting && typeof hideSplash === 'function') hideSplash();
 }
@@ -253,6 +283,7 @@ function applyLowPowerMode(on) {
   lowPowerSetting = !!on;
   document.body.classList.toggle('low-power', lowPowerSetting);
   viz.setLowPower(lowPowerSetting);
+  syncBackendVizActive();
   directPlayer.syncVizLoop();
   if (lowPowerSetting && typeof hideSplash === 'function') hideSplash();
 }
@@ -418,8 +449,8 @@ function openExpanded() {
     }
   }
   syncVizState();
+  syncBackendVizActive();
   directPlayer.syncVizLoop();
-  window.lunar.setVizActive(true).catch(() => {});
   if (currentTrackKind === 'video') setTimeout(() => setVideoMode(true), 60);
 }
 function closeExpanded() {
@@ -699,6 +730,7 @@ function serializeQueueItem(item) {
   return {
     kind: item.kind || 'song', id: item.id, title: item.title || '',
     subtitle: item.subtitle || '', duration: item.duration || '',
+    durationSecs: item.durationSecs ?? null,
     thumbnail: item.thumbnail || '', playlistId: item.playlistId || '',
     artistId: item.artistId || '', albumId: item.albumId || ''
   };
@@ -761,7 +793,7 @@ function openContextMenu(item, anchor, pos) {
     add('ダウンロード', async () => {
       playerControls.setDownloadStatus('ダウンロード中…');
       const res = await window.lunar.downloadTrack(item.id).catch((err) => ({ ok: false, error: err.message }));
-      playerControls.setDownloadStatus(res.ok ? `保存しました: ${res.dir}` : `ダウンロード失敗: ${res.error || ''}`, { autoClear: res.ok });
+      playerControls.setDownloadStatus(res.ok ? `保存しました: ${res.path || res.dir || ''}` : `ダウンロード失敗: ${res.error || ''}`, { autoClear: res.ok });
       showToast({
         title: res.ok ? 'ダウンロード完了' : 'ダウンロード失敗',
         artist: res.ok ? item.title : (res.error || item.title),
@@ -832,9 +864,11 @@ let localPlaylists = [];
 // while it lags behind a just-performed toggle.
 const libraryToggleOverrides = new Map();
 let currentPageDescription = '';
+let myPlaylistsError = '';
 async function refreshMyPlaylists() {
-  const res = await window.lunar.listMyPlaylists().catch(() => null);
+  const res = await window.lunar.listMyPlaylists().catch((err) => ({ ok: false, error: (err && err.message) || '読み込み失敗', items: [] }));
   if (res && res.ok && Array.isArray(res.items)) {
+    myPlaylistsError = '';
     const serverIds = new Set(res.items.map((i) => barePlId(i.id)));
     localPlaylists = localPlaylists.filter((lp) => !serverIds.has(barePlId(lp.id)));
     myPlaylists = [...res.items, ...localPlaylists];
@@ -845,6 +879,8 @@ async function refreshMyPlaylists() {
       else if (entry.saved) myPlaylistIds.add(pid);
       else myPlaylistIds.delete(pid);
     }
+  } else {
+    myPlaylistsError = (res && res.error) || '';
   }
   updateManageBtn();
   return myPlaylists;
@@ -911,14 +947,16 @@ function openPlaylistCreateModal(prefillVideoId, prefillMeta) {
   const descInp = document.createElement('textarea');
   descInp.placeholder = '説明（任意・プレイリストページに表示されます）';
   fieldRow(body, '説明', descInp);
-  const privSel = document.createElement('select');
-  for (const [v, l] of [['PRIVATE', '非公開'], ['UNLISTED', '限定公開'], ['PUBLIC', '公開']]) {
-    const o = document.createElement('option');
-    o.value = v;
-    o.textContent = l;
-    privSel.appendChild(o);
-  }
-  fieldRow(body, '公開設定', privSel);
+  const privSelect = createGlassSelect({
+    options: [
+      { value: 'PRIVATE', label: '非公開' },
+      { value: 'UNLISTED', label: '限定公開' },
+      { value: 'PUBLIC', label: '公開' }
+    ],
+    value: 'PRIVATE',
+    ariaLabel: '公開設定'
+  });
+  fieldRow(body, '公開設定', privSelect.el);
   const status = modalStatus(body, '');
   const actions = actionRow(body);
   modalButton(actions, 'キャンセル', '', () => closeModal());
@@ -928,7 +966,7 @@ function openPlaylistCreateModal(prefillVideoId, prefillMeta) {
     createBtn.disabled = true;
     status.textContent = '作成中…';
     status.className = 'modal-status';
-    const res = await window.lunar.createPlaylist({ title, description: descInp.value.trim(), privacy: privSel.value, videoIds: prefillVideoId ? [prefillVideoId] : [] }).catch((err) => ({ ok: false, error: err.message }));
+    const res = await window.lunar.createPlaylist({ title, description: descInp.value.trim(), privacy: privSelect.getValue(), videoIds: prefillVideoId ? [prefillVideoId] : [] }).catch((err) => ({ ok: false, error: err.message }));
     if (!res || !res.ok) {
       createBtn.disabled = false;
       status.textContent = `作成できませんでした: ${(res && res.error) || ''}`;
@@ -956,8 +994,8 @@ async function openPlaylistPicker(item) {
   status.remove();
   if (!playlists.length) {
     const p = document.createElement('p');
-    p.className = 'modal-status';
-    p.textContent = 'プレイリストがありません';
+    p.className = myPlaylistsError ? 'modal-status error' : 'modal-status';
+    p.textContent = myPlaylistsError ? `読み込みに失敗しました: ${myPlaylistsError}` : 'プレイリストがありません';
     list.appendChild(p);
   }
   for (const pl of playlists) {
@@ -1446,7 +1484,8 @@ const libraryViews = createLibraryViews({
   getCurrentFilter: () => currentFilter,
   setCurrentFilter: (v) => { currentFilter = v; },
   getSavedSearchQuery: () => savedSearchQuery,
-  getSavedSearchScroll: () => savedSearchScroll
+  getSavedSearchScroll: () => savedSearchScroll,
+  openSettingsPage: () => els.settingsBtn.click()
 });
 libraryViews.bindEvents();
 const openPage = (...args) => libraryViews.openPage(...args);
@@ -1485,6 +1524,7 @@ const playerControls = createPlayerControls({
   getCurrentTimeSec: () => currentTimeSec,
   setCurrentTimeSec: (v) => { currentTimeSec = v; },
   setLastStateAt: (v) => { lastStateAt = v; },
+  setMiniSeekPct,
   optimisticPlay,
   cycleRepeatOptimistic,
   showToast,
@@ -1554,6 +1594,7 @@ window.lunar.onState((s) => {
   // the player's title/artwork/play state frozen instead of blanking.
   if (!s.videoId && prevVideoIdForState) return;
   els.speedBtn.textContent = fmtSpeed(s.playbackRate);
+  playerControls.applySpeedSetting(s.playbackRate);
   if (!staleForPending) {
     currentArtistId = s.artistId || '';
     currentAlbumId = s.albumId || '';
@@ -1697,6 +1738,7 @@ function applyAllSettings(st) {
   applyAmbientClock(st.showAmbientClock !== false);
   applyKeyBindings(st.keyBindings);
   playerControls.applyPitchSettings(st);
+  playerControls.applySpeedSetting(st.playbackRate);
   applyMoonPhase(st.showMoonPhase === true);
   sidebarPlaylistsCollapsed = st.sidebarPlaylistsCollapsed === true;
   applySidebarCollapse();
@@ -1758,8 +1800,16 @@ function loadSidebarPlaylists() {
     els.sidebarPlaylists.hidden = false;
   }).catch(() => {});
 }
-loadSidebarPlaylists();
-refreshMyPlaylists();
+setTimeout(() => {
+  loadSidebarPlaylists();
+  refreshMyPlaylists();
+}, 150);
+if (typeof window.lunar.onAuthReady === 'function') {
+  window.lunar.onAuthReady(() => {
+    loadSidebarPlaylists();
+    refreshMyPlaylists();
+  });
+}
 document.getElementById('sidebarPlaylistsToggle')?.addEventListener('click', (e) => {
   if (e.target.closest('#sidebarNewPlaylistBtn')) return;
   sidebarPlaylistsCollapsed = !sidebarPlaylistsCollapsed;
@@ -1909,6 +1959,11 @@ window.lunar.onNextUp((info) => {
   els.nextUp.hidden = false;
   requestAnimationFrame(() => els.nextUp.classList.add('show'));
 });
+if (window.lunar.onQueueUpdated) {
+  window.lunar.onQueueUpdated(() => {
+    if (panelType === 'queue') queuePanel.renderContent();
+  });
+}
 els.barQueue.addEventListener('click', () => els.queueBtn.click());
 els.barLyrics.addEventListener('click', () => els.lyricsBtn.click());
 els.searchNavBtn.addEventListener('click', () => {
@@ -1940,22 +1995,27 @@ els.sidePanelBody.addEventListener('wheel', () => lyricsPanel.markManualScroll()
 
 /* Optional deep link for testing: ?view=home|library. Default: home. */
 const startView = new URLSearchParams(location.search).get('view');
+if (startView === 'library') {
+  openPage('ライブラリ', () => window.lunar.getLibrary(), { kind: 'library', push: false });
+} else if (startView === 'stats') {
+  openPage('統計', () => fetchStatsPage(currentStatsRange), { kind: 'stats', push: false });
+} else if (startView === 'settings') {
+  openPage('設定', async () => ({ ok: true, page: { title: '設定', subtitle: '', thumbnail: '', kind: 'settings', sections: [] } }), { kind: 'settings', push: false });
+} else if (startView === 'queue') {
+  openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false });
+  setTimeout(() => els.barQueue.click(), 1200);
+} else if (startView === 'player') {
+  openExpanded();
+} else {
+  openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false });
+}
+
 window.lunar.getSettings().then((st) => {
   applyAllSettings(st);
-  if (startView === 'library') openPage('ライブラリ', () => window.lunar.getLibrary(), { kind: 'library', push: false });
-  else if (startView === 'stats') openPage('統計', () => fetchStatsPage(currentStatsRange), { kind: 'stats', push: false });
-  else if (startView === 'settings') openPage('設定', async () => ({ ok: true, page: { title: '設定', subtitle: '', thumbnail: '', kind: 'settings', sections: [] } }), { kind: 'settings', push: false });
-  else if (startView === 'queue') {
-    openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false });
-    setTimeout(() => els.barQueue.click(), 6000);
-  } else if (startView === 'player' || (st && st.startView === 'player')) {
+  if (!startView && st && st.startView === 'player' && currentView === 'page' && currentNav && currentNav.kind === 'home') {
     openExpanded();
-  } else {
-    openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false });
   }
-}).catch(() => {
-  openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false });
-});
+}).catch(() => {});
 
 /* Tonight's moon phase (astronomical approximation), shown in sidebar. */
 updateLunarPhase({

@@ -521,7 +521,8 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
 
   function setLevels(lv) {
     if (!isPlaying || !visualizerSetting || reduceMotionSetting || lowPowerSetting || !lv) return;
-    const bands = vizResample(lv.bands || [], VIZ_BANDS);
+    const rawBands = Array.isArray(lv) ? lv : (lv.bands || []);
+    const bands = vizResample(rawBands, VIZ_BANDS);
     vizSamples.push({ bands, at: performance.now() });
     if (vizSamples.length > 2) vizSamples.splice(0, vizSamples.length - 2);
     vizTarget.bass = (bands[0] + bands[1] + bands[2] + bands[3]) / 4;

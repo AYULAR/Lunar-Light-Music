@@ -15,16 +15,24 @@
   };
   const noopUnsub = () => () => {};
 
-  // Enable window dragging on #toolbar background
+  // Enable window dragging on #toolbar background and suppress browser default context menu
   window.addEventListener('DOMContentLoaded', () => {
     const toolbar = document.getElementById('toolbar');
     if (toolbar && tauri?.window?.getCurrentWindow) {
       toolbar.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
-        if (e.target.closest('button, input, form, a, select, .search-suggest')) return;
+        if (e.target.closest('button, input, form, a, select, .glass-select, .search-suggest')) return;
         tauri.window.getCurrentWindow().startDragging().catch(() => {});
       });
     }
+  });
+
+  document.addEventListener('contextmenu', (e) => {
+    if (e.defaultPrevented) return;
+    const allow = e.target && e.target.closest
+      ? e.target.closest('input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]), textarea, [contenteditable="true"]')
+      : null;
+    if (!allow) e.preventDefault();
   });
 
   window.lunar = {
@@ -134,7 +142,9 @@
     lastfmDisconnect: () => invoke('lastfm_disconnect'),
     lastfmGetStatus: () => invoke('lastfm_status'),
 
-    // 3-tier Hybrid Auth
+    // 3-tier Hybrid Auth & Queue sync
+    onQueueUpdated: (cb) => listenEvent('queue-updated', cb),
+    onAuthReady: (cb) => listenEvent('auth-ready', cb),
     authGetStatus: () => invoke('auth_get_status'),
     authImportBrowser: (browser) => invoke('auth_import_browser', { browser }),
     authImportFile: (path) => invoke('auth_import_file', { path }),

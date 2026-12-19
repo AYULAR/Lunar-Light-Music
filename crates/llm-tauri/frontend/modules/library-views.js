@@ -44,7 +44,8 @@ export function createLibraryViews(deps) {
     getCurrentFilter,
     setCurrentFilter,
     getSavedSearchQuery,
-    getSavedSearchScroll
+    getSavedSearchScroll,
+    openSettingsPage
   } = deps;
 
   let chunkObservers = [];
@@ -393,9 +394,42 @@ export function createLibraryViews(deps) {
     homeMoreObserver.observe(sentinel);
   }
 
+  function renderEmptyCard(container, title, subtitle, actions = []) {
+    container.textContent = '';
+    const card = document.createElement('div');
+    card.className = 'page-empty-card';
+    const h = document.createElement('h3');
+    h.textContent = title;
+    const p = document.createElement('p');
+    p.textContent = subtitle;
+    card.append(h, p);
+    if (actions.length) {
+      const row = document.createElement('div');
+      row.className = 'page-empty-actions';
+      for (const a of actions) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chip' + (a.primary ? ' active' : '');
+        b.textContent = a.label;
+        b.addEventListener('click', a.onClick);
+        row.appendChild(b);
+      }
+      card.appendChild(row);
+    }
+    container.appendChild(card);
+  }
+
   function renderLibraryFilter(kind, restore) {
     const items = getLibraryItems().filter((i) => kind === 'all' || i.kind === kind);
-    renderSections(els.pageSections, [{ title: '', items }], { cards: true, grid: true });
+    if (!items.length) {
+      renderEmptyCard(
+        els.pageSections,
+        'アイテムがありません',
+        'このカテゴリにはまだ項目がありません。検索やホームから追加できます。'
+      );
+    } else {
+      renderSections(els.pageSections, [{ title: '', items }], { cards: true, grid: true });
+    }
     if (restore) restorePageScroll();
   }
 
@@ -485,6 +519,15 @@ export function createLibraryViews(deps) {
         els.quickPicks.appendChild(tile);
       });
       const sections = [...(page.sections || [])];
+      if (!picks.length && !sections.length) {
+        renderEmptyCard(
+          els.pageSections,
+          'ホームを読み込めませんでした',
+          'ネットワーク接続を確認して再試行してください。',
+          [{ label: '再試行', primary: true, onClick: () => openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false }) }]
+        );
+        return;
+      }
       // Drop the feed's own quick-picks shelf only when the tiles above
       // already cover most of it (history-based picks leave it intact).
       const pickIds = new Set(picks.map((i) => i.id));
@@ -562,11 +605,26 @@ export function createLibraryViews(deps) {
     const res = await factory().catch((err) => ({ ok: false, error: (err && err.message) || '不明なエラー' }));
     if (seq !== getNavSeq()) return;
     if (!res || !res.ok) {
+      els.pageSections.textContent = '';
       if (res && res.needsLogin) {
-        els.pageStatus.textContent = 'ログインが必要です。公式ページでログインしてから戻ってきてください。';
-        window.lunar.setMode('browse');
+        els.pageStatus.textContent = 'ログインが必要です。設定画面の「YouTube Music 認証」からログインしてください。';
+        renderEmptyCard(
+          els.pageSections,
+          'YouTube Music にログインしていません',
+          'ライブラリや個人用プレイリストを表示するには、設定画面から Cookie 認証またはアプリ内ログインを行ってください。',
+          typeof openSettingsPage === 'function'
+            ? [{ label: '設定でログイン', primary: true, onClick: () => openSettingsPage() }]
+            : []
+        );
       } else {
-        els.pageStatus.textContent = `読み込みに失敗しました: ${(res && res.error) || '不明なエラー'}`;
+        const errText = (res && res.error) || '不明なエラー';
+        els.pageStatus.textContent = `読み込みに失敗しました: ${errText}`;
+        renderEmptyCard(
+          els.pageSections,
+          '読み込みに失敗しました',
+          errText,
+          [{ label: '再試行', primary: true, onClick: () => openPage(title, factory, { ...opts, push: false }) }]
+        );
       }
       return;
     }
