@@ -13,7 +13,7 @@ use llm_storage::{AuthMeta, AuthStore, DiskLruCache, SettingsStore, SqliteStore}
 use llm_ytm::cookies::{AuthenticatedYtmClient, CookieDiagnostic, CookieJar};
 use llm_ytm::download::DownloadManager;
 use llm_ytm::sponsorblock::SponsorBlockClient;
-use llm_ytm::YtmClient;
+use llm_ytm::{YtDlpResolver, YtmClient};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -35,31 +35,48 @@ pub struct InnerState {
     pub auth_ytm: Option<AuthenticatedYtmClient>,
     pub auth_meta: Option<AuthMeta>,
     pub muted: bool,
-    pub pre_mute_vol: f32,
+    pub _pre_mute_vol: f32,
     pub viz_active: bool,
     pub ab_loop: Option<(f64, f64)>,
     pub liked_ids: HashSet<String>,
     pub sleep_deadline: Option<Instant>,
     pub sleep_track_end: bool,
     pub mini_mode: bool,
+    pub home_continuation: Option<String>,
+    pub settings_dirty_at: Option<Instant>,
+    pub radio_seq: u64,
+    pub queue_playlist_id: Option<String>,
 }
 
 pub struct TauriAppState {
     pub rt: tokio::runtime::Handle,
     pub ytm: YtmClient,
+    pub resolver: Arc<YtDlpResolver>,
     pub engine: AudioEngine,
     pub auth_store: AuthStore,
+    pub auth_ready: tokio::sync::watch::Sender<bool>,
     pub settings_store: Option<SettingsStore>,
     pub sqlite_store: Option<Arc<SqliteStore>>,
-    pub audio_cache: Option<Arc<DiskLruCache>>,
+    pub _audio_cache: Option<Arc<DiskLruCache>>,
     pub updater: UpdateController,
     pub download_mgr: DownloadManager,
-    pub sponsorblock: SponsorBlockClient,
-    pub lastfm: LastfmController,
+    pub _sponsorblock: SponsorBlockClient,
+    pub _lastfm: LastfmController,
     pub inner: Mutex<InnerState>,
 }
 
 impl TauriAppState {
+    pub async fn wait_for_auth_ready(&self) {
+        let mut rx = self.auth_ready.subscribe();
+        if *rx.borrow() {
+            return;
+        }
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(1200),
+            rx.wait_for(|ready| *ready),
+        )
+        .await;
+    }
     pub fn auth_status(&self) -> AuthStatusResponse {
         let g = self.inner.lock().unwrap();
         let authenticated = g
@@ -143,10 +160,12 @@ impl TauriAppState {
             "isAd": false,
             "currentTime": snap.position_secs,
             "duration": snap.duration_secs,
-            "volume": (snap.volume * 100.0).round(),
-            "muted": g.muted,
+            "volume": snap.volume,
+            "muted": snap.muted,
             "shuffle": g.queue.shuffle,
+            "shuffleActive": g.queue.shuffle,
             "repeat": repeat_label,
+            "repeatLabel": repeat_label,
             "liked": liked,
             "playbackRate": g.settings.playback_speed,
             "pitchSemitones": g.settings.pitch_semitones,
@@ -216,6 +235,7 @@ impl TauriAppState {
             ApiCommand::SetVolume(pct) => {
                 let v = (pct / 100.0).clamp(0.0, 1.0);
                 self.engine.set_volume(v);
+                self.engine.set_muted(v <= 0.001);
                 let mut g = self.inner.lock().unwrap();
                 g.settings.volume = v;
                 g.muted = v <= 0.001;
@@ -438,6 +458,19 @@ pub fn search_item_to_js(item: &SearchResultItem) -> Value {
     }
 }
 
+pub fn parse_duration_str(raw: &str) -> Option<u64> {
+    let parts: Vec<&str> = raw.trim().split(':').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return None;
+    }
+    let mut total = 0u64;
+    for p in parts {
+        let n = p.trim().parse::<u64>().ok()?;
+        total = total.checked_mul(60)?.checked_add(n)?;
+    }
+    if total > 0 { Some(total) } else { None }
+}
+
 pub fn js_item_to_track(v: &Value, fallback_id: &str) -> Track {
     let id = v
         .get("id")
@@ -494,7 +527,39 @@ pub fn js_item_to_track(v: &Value, fallback_id: &str) -> Track {
         artist_id,
         album,
         album_id,
-        duration_secs: v.get("durationSecs").and_then(|x| x.as_u64()),
+        duration_secs: v
+            .get("durationSecs")
+            .and_then(|x| x.as_u64())
+            .or_else(|| {
+                v.get("duration")
+                    .and_then(|x| x.as_str())
+                    .and_then(parse_duration_str)
+            }),
         thumbnail_url,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_duration_and_js_item_to_track_work() {
+        assert_eq!(parse_duration_str("3:45"), Some(225));
+        assert_eq!(parse_duration_str("1:02:03"), Some(3723));
+        assert_eq!(parse_duration_str("0:00"), None);
+        assert_eq!(parse_duration_str(""), None);
+
+        let item = json!({
+            "id": "abc123",
+            "title": "Test Song",
+            "subtitle": "Artist A • Album B",
+            "duration": "4:12",
+            "thumbnail": "https://example.com/a.jpg"
+        });
+        let tr = js_item_to_track(&item, "fallback");
+        assert_eq!(tr.id, "abc123");
+        assert_eq!(tr.title, "Test Song");
+        assert_eq!(tr.duration_secs, Some(252));
     }
 }

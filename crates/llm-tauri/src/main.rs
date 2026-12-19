@@ -41,23 +41,18 @@ fn main() {
         AuthStore::with_dir(std::env::temp_dir().join("lunar-light-music-auth"))
     });
     let auth_meta = auth_store.load_meta();
-    let auth_jar = auth_store
-        .load_netscape_cookies()
-        .map(|raw| CookieJar::parse_netscape(&raw))
-        .filter(|j| j.is_authenticated());
-    let auth_ytm = auth_jar.clone().map(AuthenticatedYtmClient::new);
-    let cookie_file_for_ytdlp = auth_store.materialize_temp_cookie_file().ok().flatten();
 
     let max_cache_bytes = initial_settings.audio_cache_max_mb.saturating_mul(1024 * 1024);
     let audio_cache = DiskLruCache::new_default(max_cache_bytes).ok().map(Arc::new);
     let ytm = YtmClient::new().expect("Failed to initialize RustyPipe client");
-    let resolver = Arc::new(YtDlpResolver::with_cookies(cookie_file_for_ytdlp));
+    let resolver = Arc::new(YtDlpResolver::with_cookies(None));
     let engine = match audio_cache {
-        Some(ref cache) => AudioEngine::with_cache(rt_handle.clone(), resolver, Arc::clone(cache)),
-        None => AudioEngine::new(rt_handle.clone(), resolver),
+        Some(ref cache) => AudioEngine::with_cache(rt_handle.clone(), Arc::clone(&resolver) as Arc<dyn llm_core::AudioSourceResolver>, Arc::clone(cache)),
+        None => AudioEngine::new(rt_handle.clone(), Arc::clone(&resolver) as Arc<dyn llm_core::AudioSourceResolver>),
     };
     engine.set_volume(initial_settings.volume);
     engine.apply_dsp_settings(initial_settings.dsp_settings());
+    engine.set_preferred_codec(initial_settings.preferred_codec);
 
     let updater = UpdateController::new(env!("CARGO_PKG_VERSION").to_string());
     if initial_settings.auto_check_updates && std::env::var_os("LLM_DISABLE_UPDATE_CHECK").is_none()
@@ -65,32 +60,40 @@ fn main() {
         updater.check_now(&rt_handle);
     }
 
+    let (auth_ready_tx, _) = tokio::sync::watch::channel(false);
+
     let app_state = Arc::new(TauriAppState {
         rt: rt_handle.clone(),
         ytm,
+        resolver,
         engine,
         auth_store,
+        auth_ready: auth_ready_tx,
         settings_store,
         sqlite_store,
-        audio_cache,
+        _audio_cache: audio_cache,
         updater,
         download_mgr: DownloadManager::new(),
-        sponsorblock: SponsorBlockClient::new(),
-        lastfm: LastfmController::new(),
+        _sponsorblock: SponsorBlockClient::new(),
+        _lastfm: LastfmController::new(),
         inner: Mutex::new(InnerState {
             settings: initial_settings.clone(),
             queue: QueueState::new(),
-            auth_jar,
-            auth_ytm,
+            auth_jar: None,
+            auth_ytm: None,
             auth_meta,
             muted: false,
-            pre_mute_vol: 0.8,
+            _pre_mute_vol: 0.8,
             viz_active: false,
             ab_loop: None,
             liked_ids: HashSet::new(),
             sleep_deadline: None,
             sleep_track_end: false,
             mini_mode: false,
+            home_continuation: None,
+            settings_dirty_at: None,
+            radio_seq: 0,
+            queue_playlist_id: None,
         }),
     });
 
@@ -198,6 +201,33 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
 
+            // Load keyring/cookie auth in the background so first frame renders immediately.
+            let auth_state = Arc::clone(&bg_state);
+            let auth_handle = handle.clone();
+            std::thread::spawn(move || {
+                let auth_jar = auth_state
+                    .auth_store
+                    .load_netscape_cookies()
+                    .map(|raw| CookieJar::parse_netscape(&raw))
+                    .filter(|j| j.is_authenticated());
+                let auth_ytm = auth_jar.clone().map(AuthenticatedYtmClient::new);
+                let cookie_file = auth_state
+                    .auth_store
+                    .materialize_temp_cookie_file()
+                    .ok()
+                    .flatten();
+                auth_state.resolver.set_cookie_path(cookie_file);
+                {
+                    let mut g = auth_state.inner.lock().unwrap();
+                    if g.auth_jar.is_none() {
+                        g.auth_jar = auth_jar;
+                        g.auth_ytm = auth_ytm;
+                    }
+                }
+                let _ = auth_state.auth_ready.send(true);
+                let _ = auth_handle.emit_to("main", "auth-ready", true);
+            });
+
             if let Some(target) = verify_login_url {
                 let url_str = if target.starts_with("http") {
                     target
@@ -227,6 +257,7 @@ fn main() {
                 let mut accumulated_play_secs = 0.0_f64;
                 let mut last_tick = Instant::now();
                 let mut recorded_current = false;
+                let mut ytm_history = llm_ytm::cookies::YtmHistorySyncer::new();
 
                 loop {
                     let now = Instant::now();
@@ -267,8 +298,8 @@ fn main() {
                         }
                     }
 
-                    // A-B loop + Sleep timer + Ended auto-advance
-                    let (ab_loop, sleep_hit, sleep_track_end, viz_want) = {
+                    // A-B loop + Sleep timer + Ended auto-advance + debounced volume persistence
+                    let (ab_loop, sleep_hit, sleep_track_end, viz_want, flush_settings, auth_ytm, record_ytm_history) = {
                         let mut g = state_arc.inner.lock().unwrap();
                         let sleep_hit = g.sleep_deadline.is_some_and(|d| now >= d);
                         if sleep_hit {
@@ -276,8 +307,47 @@ fn main() {
                         }
                         let viz_want =
                             g.viz_active && g.settings.visualizer_enabled && !g.settings.lightweight_mode;
-                        (g.ab_loop, sleep_hit, g.sleep_track_end, viz_want)
+                        let flush_settings = if g
+                            .settings_dirty_at
+                            .is_some_and(|t| t.elapsed() >= Duration::from_millis(400))
+                        {
+                            g.settings_dirty_at = None;
+                            Some(g.settings.clone())
+                        } else {
+                            None
+                        };
+                        (
+                            g.ab_loop,
+                            sleep_hit,
+                            g.sleep_track_end,
+                            viz_want,
+                            flush_settings,
+                            g.auth_ytm.clone(),
+                            g.settings.ytm_history_sync,
+                        )
                     };
+
+                    // Sync playback history to YouTube Music account when enabled
+                    let cur_vid = snap.current_track.as_ref().map(|t| t.id.as_str());
+                    ytm_history.on_tick(
+                        &state_arc.rt,
+                        auth_ytm.as_ref(),
+                        record_ytm_history,
+                        cur_vid,
+                        !is_playing,
+                        snap.position_secs,
+                        snap.duration_secs,
+                        snap.volume,
+                        snap.muted,
+                    );
+
+                    if let Some(settings) = flush_settings {
+                        if let Some(ref store) = state_arc.settings_store {
+                            if let Err(e) = store.save(&settings) {
+                                eprintln!("Failed to save debounced settings: {}", e);
+                            }
+                        }
+                    }
 
                     if sleep_hit {
                         state_arc.engine.set_paused(true);
@@ -316,11 +386,15 @@ fn main() {
                         let _ = app_handle.emit_to("main", "player-state", payload);
                     }
 
-                    // Emit visualizer-levels (~15fps when active)
-                    if is_playing && viz_want && last_viz_emit.elapsed() >= Duration::from_millis(66) {
+                    // Emit visualizer-levels (~30fps when active)
+                    if is_playing && viz_want && last_viz_emit.elapsed() >= Duration::from_millis(30) {
                         last_viz_emit = Instant::now();
-                        if let Some((bands, _peak)) = state_arc.engine.poll_viz_bands() {
-                            let _ = app_handle.emit_to("main", "visualizer-levels", bands.to_vec());
+                        if let Some((bands, bass)) = state_arc.engine.poll_viz_bands() {
+                            let _ = app_handle.emit_to(
+                                "main",
+                                "visualizer-levels",
+                                serde_json::json!({ "bands": bands.to_vec(), "bass": bass }),
+                            );
                         }
                     }
 

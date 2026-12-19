@@ -3,13 +3,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use llm_core::{
-    effective_key_bindings, SearchFilter, SearchResultItem, StatsRange, ThemeMode, Track,
-    VizStyle, KEY_ACTION_DEFS,
+    effective_key_bindings, is_valid_video_id, AudioCodecPreference, SearchFilter,
+    SearchResultItem, StatsRange, ThemeMode, Track, VizColorMode, VizStyle, KEY_ACTION_DEFS,
 };
 use llm_storage::{AuthProvider, AuthStorageBackend};
 use llm_ytm::cookies::{
-    import_cookies_from_browser, AuthenticatedYtmClient, CookieJar, NetscapeCookie,
+    bare_playlist_id, fetch_up_next_public, import_cookies_from_browser, AuthenticatedYtmClient,
+    CookieJar, NetscapeCookie,
 };
+use llm_ytm::download::resolve_download_dir;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
@@ -25,16 +27,50 @@ fn save_settings_and_apply(state: &TauriAppState) {
     };
     state.engine.set_volume(settings.volume);
     state.engine.apply_dsp_settings(settings.dsp_settings());
+    state.engine.set_preferred_codec(settings.preferred_codec);
     if let Some(ref store) = state.settings_store {
-        let _ = store.save(&settings);
+        if let Err(e) = store.save(&settings) {
+            eprintln!("Failed to save settings: {}", e);
+        }
     }
+}
+
+fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
+    let h = hex.trim().strip_prefix('#')?;
+    if h.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+    Some([r, g, b])
 }
 
 fn settings_to_js(s: &llm_core::AppSettings) -> Value {
     let theme = match s.theme {
         ThemeMode::Dark => "dark",
         ThemeMode::Light => "light",
+        ThemeMode::System => "system",
     };
+    let preferred_codec = match s.preferred_codec {
+        AudioCodecPreference::Auto => "auto",
+        AudioCodecPreference::Opus => "opus",
+        AudioCodecPreference::Aac => "aac",
+    };
+    let viz_style = if s.viz_style == VizStyle::Wave {
+        "wave"
+    } else {
+        "bars"
+    };
+    let viz_color_mode = match s.viz_color_mode {
+        VizColorMode::Accent => "accent",
+        VizColorMode::Gaming => "gaming",
+        VizColorMode::Custom => "custom",
+    };
+    let viz_custom_color = format!(
+        "#{:02x}{:02x}{:02x}",
+        s.viz_custom_color[0], s.viz_custom_color[1], s.viz_custom_color[2]
+    );
     let mut kb = serde_json::Map::new();
     for def in KEY_ACTION_DEFS {
         kb.insert(
@@ -42,34 +78,79 @@ fn settings_to_js(s: &llm_core::AppSettings) -> Value {
             json!(effective_key_bindings(&s.key_bindings, def.id)),
         );
     }
-    json!({
-        "theme": theme,
-        "lowPowerMode": s.lightweight_mode,
-        "volume": (s.volume * 100.0).round(),
-        "eqEnabled": s.eq_enabled,
-        "eqGains": s.eq_gains_db,
-        "preampDb": s.preamp_db,
-        "limiter": s.limiter_enabled,
-        "loudnessNormalize": s.loudness_normalize,
-        "skipSilence": s.skip_silence,
-        "playbackRate": s.playback_speed,
-        "pitchSemitones": s.pitch_semitones,
-        "crossfadeSec": s.crossfade_secs,
-        "visualizer": s.visualizer_enabled,
-        "vizMode": if s.viz_style == VizStyle::Wave { "wave" } else { "bars" },
-        "vizIntensity": s.viz_sensitivity,
-        "vizBars": s.viz_bar_count,
-        "audioCacheMaxMb": s.audio_cache_max_mb,
-        "ytmHistorySync": s.ytm_history_sync,
-        "discordRpc": s.discord_presence,
-        "sponsorBlock": s.sponsor_block_enabled,
-        "lastfmEnabled": s.lastfm_enabled,
-        "lastfmUsername": s.lastfm_username,
-        "lastfmSessionKey": if s.lastfm_session_key.is_empty() { "" } else { "connected" },
-        "downloadDir": s.download_dir,
-        "autoCheckUpdates": s.auto_check_updates,
-        "keyBindings": kb,
-    })
+    let mut map = serde_json::Map::new();
+    map.insert("theme".into(), json!(theme));
+    map.insert("preferredCodec".into(), json!(preferred_codec));
+    map.insert("startView".into(), json!(s.start_view));
+    map.insert("toastEnabled".into(), json!(s.toast_enabled));
+    map.insert("reduceMotion".into(), json!(s.reduce_motion));
+    map.insert("lowPowerMode".into(), json!(s.lightweight_mode));
+    map.insert("volume".into(), json!((s.volume * 100.0).round()));
+    map.insert("eqEnabled".into(), json!(s.eq_enabled));
+    map.insert("eqGains".into(), json!(s.eq_gains_db));
+    map.insert("preampDb".into(), json!(s.preamp_db));
+    map.insert("limiter".into(), json!(s.limiter_enabled));
+    map.insert("loudnessNormalize".into(), json!(s.loudness_normalize));
+    map.insert("skipSilence".into(), json!(s.skip_silence));
+    map.insert("fadeInSec".into(), json!(s.fade_in_sec));
+    map.insert("outputDeviceId".into(), json!(s.output_device_id));
+    map.insert("playbackRate".into(), json!(s.playback_speed));
+    map.insert("pitchSemitones".into(), json!(s.pitch_semitones));
+    map.insert("pitchPreserveFormant".into(), json!(s.pitch_preserve_formant));
+    map.insert("crossfadeSec".into(), json!(s.crossfade_secs));
+    map.insert("visualizer".into(), json!(s.visualizer_enabled));
+    map.insert("vizPreset".into(), json!(s.viz_preset));
+    map.insert("vizColorMode".into(), json!(viz_color_mode));
+    map.insert("vizCustomColor".into(), json!(viz_custom_color));
+    map.insert("vizStyle".into(), json!(viz_style));
+    map.insert("vizMode".into(), json!(viz_style));
+    map.insert("vizIntensity".into(), json!(s.viz_intensity));
+    map.insert("vizSensitivity".into(), json!(s.viz_sensitivity));
+    map.insert("vizResponse".into(), json!(s.viz_response));
+    map.insert("vizContrast".into(), json!(s.viz_contrast));
+    map.insert("vizCeiling".into(), json!(s.viz_ceiling));
+    map.insert("vizBarHeight".into(), json!(s.viz_bar_height));
+    map.insert("vizBarWidth".into(), json!(s.viz_bar_width));
+    map.insert("vizBarCount".into(), json!(s.viz_bar_count));
+    map.insert("audioCacheMaxMb".into(), json!(s.audio_cache_max_mb));
+    map.insert("notifyOnTrackChange".into(), json!(s.notify_on_track_change));
+    map.insert("mediaKeys".into(), json!(s.media_keys));
+    map.insert("showUnofficialNote".into(), json!(s.show_unofficial_note));
+    map.insert("showAmbientClock".into(), json!(s.show_ambient_clock));
+    map.insert("showMoonPhase".into(), json!(s.show_moon_phase));
+    map.insert("sidebarPlaylistsCollapsed".into(), json!(s.sidebar_playlists_collapsed));
+    map.insert("apiEnabled".into(), json!(s.api_enabled));
+    map.insert("apiPort".into(), json!(s.api_port));
+    map.insert("apiToken".into(), json!(s.api_token));
+    map.insert("lyricsAutoScroll".into(), json!(s.lyrics_auto_scroll));
+    map.insert("lyricsFontSize".into(), json!(s.lyrics_font_size));
+    map.insert("accentColor".into(), json!(s.accent_color));
+    map.insert("recordYtmHistory".into(), json!(s.ytm_history_sync));
+    map.insert("ytmHistorySync".into(), json!(s.ytm_history_sync));
+    map.insert("resumePlayback".into(), json!(s.resume_playback));
+    map.insert("recordSearchHistory".into(), json!(s.record_search_history));
+    map.insert("showRecentPlays".into(), json!(s.show_recent_plays));
+    map.insert("discordPresence".into(), json!(s.discord_presence));
+    map.insert("discordRpc".into(), json!(s.discord_presence));
+    map.insert("discordClientId".into(), json!(s.discord_client_id));
+    map.insert("discordStatusDisplay".into(), json!(s.discord_status_display));
+    map.insert("discordHideWhenPaused".into(), json!(s.discord_hide_when_paused));
+    map.insert("discordShowButtons".into(), json!(s.discord_show_buttons));
+    map.insert("sponsorBlockEnabled".into(), json!(s.sponsor_block_enabled));
+    map.insert("sponsorBlock".into(), json!(s.sponsor_block_enabled));
+    map.insert("sponsorBlockCategories".into(), json!(s.sponsor_block_categories));
+    map.insert("lastfmEnabled".into(), json!(s.lastfm_enabled));
+    map.insert("lastfmApiKey".into(), json!(s.lastfm_api_key));
+    map.insert("lastfmApiSecret".into(), json!(s.lastfm_api_secret));
+    map.insert("lastfmUsername".into(), json!(s.lastfm_username));
+    map.insert(
+        "lastfmSessionKey".into(),
+        json!(if s.lastfm_session_key.is_empty() { "" } else { "connected" }),
+    );
+    map.insert("downloadDir".into(), json!(s.download_dir));
+    map.insert("autoCheckUpdates".into(), json!(s.auto_check_updates));
+    map.insert("keyBindings".into(), json!(kb));
+    Value::Object(map)
 }
 
 fn apply_auth_jar(
@@ -93,6 +174,8 @@ fn apply_auth_jar(
         .auth_store
         .save_netscape_cookies(&netscape, provider, browser.clone(), account_name.clone())?;
     let meta = state.auth_store.load_meta();
+    let cookie_file = state.auth_store.materialize_temp_cookie_file().ok().flatten();
+    state.resolver.set_cookie_path(cookie_file);
 
     {
         let mut g = state.inner.lock().unwrap();
@@ -209,14 +292,18 @@ pub fn player_seek(state: State<'_, Arc<TauriAppState>>, sec: f64) {
 
 #[tauri::command]
 pub fn player_volume(state: State<'_, Arc<TauriAppState>>, vol: f32) {
-    let v = (vol / 100.0).clamp(0.0, 1.0);
+    let v = if vol > 1.0 {
+        (vol / 100.0).clamp(0.0, 1.0)
+    } else {
+        vol.clamp(0.0, 1.0)
+    };
+    // Update atomic gain immediately (lock-free); debounce disk persistence in coordinator loop.
     state.engine.set_volume(v);
-    {
-        let mut g = state.inner.lock().unwrap();
-        g.settings.volume = v;
-        g.muted = v <= 0.001;
-    }
-    save_settings_and_apply(&state);
+    state.engine.set_muted(v <= 0.001);
+    let mut g = state.inner.lock().unwrap();
+    g.settings.volume = v;
+    g.muted = v <= 0.001;
+    g.settings_dirty_at = Some(Instant::now());
 }
 
 #[tauri::command]
@@ -253,9 +340,10 @@ pub fn player_like(state: State<'_, Arc<TauriAppState>>) -> Value {
 
 #[tauri::command]
 pub fn player_play_video(
+    app: AppHandle,
     state: State<'_, Arc<TauriAppState>>,
     id: String,
-    _playlist_id: Option<String>,
+    playlist_id: Option<String>,
     meta: Option<Value>,
 ) {
     let track = if let Some(ref m) = meta {
@@ -270,7 +358,7 @@ pub fn player_play_video(
             .and_then(|v| v.into_iter().find(|t| t.id == id))
             .unwrap_or_else(|| Track {
                 id: id.clone(),
-                title: id,
+                title: id.clone(),
                 artists: vec!["YouTube Music".to_string()],
                 artist_id: None,
                 album: None,
@@ -279,7 +367,116 @@ pub fn player_play_video(
                 thumbnail_url: None,
             })
     };
-    state.play_track(track);
+    let pl = playlist_id.filter(|s| !s.is_empty());
+    let vid = id.clone();
+
+    // Check if this is an in-queue jump (same playlist or no explicit playlistId)
+    let (is_queue_jump, seq_opt, prefetch_next) = {
+        let mut g = state.inner.lock().unwrap();
+        let same_pl = pl.is_none() || pl == g.queue_playlist_id;
+        if same_pl && g.queue.items.len() > 1 {
+            if let Some(idx) = g.queue.items.iter().position(|t| t.id == vid) {
+                g.queue.current_index = Some(idx);
+                g.ab_loop = None;
+                (true, None, g.queue.peek_next().cloned())
+            } else {
+                g.radio_seq = g.radio_seq.wrapping_add(1);
+                g.queue.items = vec![track.clone()];
+                g.queue.current_index = Some(0);
+                g.queue_playlist_id = pl.clone();
+                g.ab_loop = None;
+                (false, Some(g.radio_seq), None)
+            }
+        } else {
+            g.radio_seq = g.radio_seq.wrapping_add(1);
+            g.queue.items = vec![track.clone()];
+            g.queue.current_index = Some(0);
+            g.queue_playlist_id = pl.clone();
+            g.ab_loop = None;
+            (false, Some(g.radio_seq), None)
+        }
+    };
+
+    state.engine.set_ab_loop(None);
+    state.engine.play_track(track.clone());
+    if let Some(next_t) = prefetch_next {
+        state.engine.prefetch_track(next_t.id);
+    }
+    let _ = app.emit_to("main", "queue-updated", true);
+
+    if is_queue_jump {
+        return;
+    }
+    let Some(seq) = seq_opt else {
+        return;
+    };
+
+    // Seed Up Next / radio tracks in background matching LunarMusic's automix behavior
+    let st_arc = Arc::clone(&*state);
+    state.rt.spawn(async move {
+        let auth_client = {
+            let g = st_arc.inner.lock().unwrap();
+            g.auth_ytm.clone()
+        };
+        let up_next = match auth_client {
+            Some(c) => match c.fetch_up_next(&vid, pl.as_deref()).await {
+                Ok(v) if v.len() > 1 => Ok(v),
+                Ok(v) => match fetch_up_next_public(&vid, pl.as_deref()).await {
+                    Ok(pub_v) if pub_v.len() > v.len() => Ok(pub_v),
+                    _ => Ok(v),
+                },
+                Err(_) => fetch_up_next_public(&vid, pl.as_deref()).await,
+            },
+            None => fetch_up_next_public(&vid, pl.as_deref()).await,
+        };
+        let Ok(tracks) = up_next else {
+            return;
+        };
+        if tracks.is_empty() {
+            return;
+        }
+        let prefetch_next = {
+            let mut g = st_arc.inner.lock().unwrap();
+            if g.radio_seq != seq {
+                return;
+            }
+            let cur_matches = g
+                .queue
+                .current()
+                .is_some_and(|t| t.id == vid);
+            if !cur_matches || g.queue.items.len() > 1 {
+                None
+            } else {
+                if let Some(pos) = tracks.iter().position(|t| t.id == vid) {
+                    let mut list = tracks;
+                    // Preserve any richer metadata from the clicked track item.
+                    if let Some(existing) = list.get_mut(pos) {
+                        if existing.thumbnail_url.is_none() {
+                            existing.thumbnail_url = track.thumbnail_url.clone();
+                        }
+                        if existing.artists.is_empty() && !track.artists.is_empty() {
+                            existing.artists = track.artists.clone();
+                        }
+                    }
+                    g.queue.items = list;
+                    g.queue.current_index = Some(pos);
+                } else {
+                    let mut seen: std::collections::HashSet<String> =
+                        g.queue.items.iter().map(|t| t.id.clone()).collect();
+                    for t in tracks {
+                        if seen.insert(t.id.clone()) {
+                            g.queue.items.push(t);
+                        }
+                    }
+                }
+                g.queue.peek_next().cloned()
+            }
+        };
+        if let Some(next_t) = prefetch_next {
+            st_arc.engine.prefetch_track(next_t.id);
+        }
+        let _ = app.emit_to("main", "queue-updated", true);
+    });
 }
 
 #[tauri::command]
@@ -350,6 +547,63 @@ pub async fn search_suggestions(
 
 #[tauri::command]
 pub async fn get_home(state: State<'_, Arc<TauriAppState>>) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
+    let auth_client = {
+        let g = state.inner.lock().unwrap();
+        g.auth_ytm.clone()
+    };
+
+    if let Some(client) = auth_client {
+        let (feed_res, hist_res) = tokio::join!(
+            client.fetch_home_feed(None),
+            client.fetch_history_tracks()
+        );
+        if let Ok((sections, cont)) = feed_res {
+            if !sections.is_empty() {
+                {
+                    let mut g = state.inner.lock().unwrap();
+                    g.home_continuation = cont.clone();
+                }
+                let mut quick_picks: Vec<Value> = hist_res
+                    .unwrap_or_default()
+                    .iter()
+                    .take(8)
+                    .map(track_to_js_item)
+                    .collect();
+                if quick_picks.is_empty() {
+                    for sec in &sections {
+                        if let Some(items) = sec.get("items").and_then(|x| x.as_array()) {
+                            for it in items {
+                                let k = it.get("kind").and_then(|x| x.as_str()).unwrap_or("");
+                                if k == "song" || k == "video" {
+                                    quick_picks.push(it.clone());
+                                    if quick_picks.len() >= 8 {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if quick_picks.len() >= 8 {
+                            break;
+                        }
+                    }
+                }
+                return Ok(json!({
+                    "ok": true,
+                    "page": {
+                        "title": "ホーム",
+                        "subtitle": "",
+                        "thumbnail": "",
+                        "kind": "home",
+                        "quickPicks": quick_picks,
+                        "hasMore": cont.is_some(),
+                        "sections": sections
+                    }
+                }));
+            }
+        }
+    }
+
     match state.ytm.fetch_home_feed().await {
         Ok(feed) => {
             let mut sections = Vec::new();
@@ -383,6 +637,12 @@ pub async fn get_home(state: State<'_, Arc<TauriAppState>>) -> Result<Value, Str
                     "items": feed.chart_playlists.iter().map(playlist_to_js_item).collect::<Vec<_>>()
                 }));
             }
+            let quick_picks_js: Vec<Value> = feed
+                .quick_picks
+                .iter()
+                .take(8)
+                .map(track_to_js_item)
+                .collect();
             Ok(json!({
                 "ok": true,
                 "page": {
@@ -390,6 +650,8 @@ pub async fn get_home(state: State<'_, Arc<TauriAppState>>) -> Result<Value, Str
                     "subtitle": "",
                     "thumbnail": "",
                     "kind": "home",
+                    "quickPicks": quick_picks_js,
+                    "hasMore": false,
                     "sections": sections
                 }
             }))
@@ -399,8 +661,22 @@ pub async fn get_home(state: State<'_, Arc<TauriAppState>>) -> Result<Value, Str
 }
 
 #[tauri::command]
-pub async fn get_home_more() -> Result<Value, String> {
-    Ok(json!({ "ok": true, "sections": [], "hasMore": false }))
+pub async fn get_home_more(state: State<'_, Arc<TauriAppState>>) -> Result<Value, String> {
+    let (auth_client, token) = {
+        let mut g = state.inner.lock().unwrap();
+        (g.auth_ytm.clone(), g.home_continuation.take())
+    };
+    let (Some(client), Some(tok)) = (auth_client, token) else {
+        return Ok(json!({ "ok": true, "sections": [], "hasMore": false }));
+    };
+    match client.fetch_home_feed(Some(&tok)).await {
+        Ok((sections, next_cont)) => {
+            let has_more = next_cont.is_some();
+            state.inner.lock().unwrap().home_continuation = next_cont;
+            Ok(json!({ "ok": true, "sections": sections, "hasMore": has_more }))
+        }
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
 }
 
 #[tauri::command]
@@ -426,6 +702,7 @@ pub async fn open_artist(state: State<'_, Arc<TauriAppState>>, id: String) -> Re
                     "items": a.playlists.iter().map(playlist_to_js_item).collect::<Vec<_>>()
                 }));
             }
+            let play_all = a.tracks.first().map(track_to_js_item);
             Ok(json!({
                 "ok": true,
                 "page": {
@@ -433,6 +710,7 @@ pub async fn open_artist(state: State<'_, Arc<TauriAppState>>, id: String) -> Re
                     "subtitle": a.description.unwrap_or_default(),
                     "thumbnail": a.header_image_url.unwrap_or_default(),
                     "kind": "artist",
+                    "playAll": play_all,
                     "sections": sections
                 }
             }))
@@ -449,6 +727,18 @@ pub async fn open_album(state: State<'_, Arc<TauriAppState>>, id: String) -> Res
             if let Some(y) = a.year {
                 sub_parts.push(y.to_string());
             }
+            let mut items: Vec<Value> = a
+                .tracks
+                .iter()
+                .map(|t| {
+                    let mut v = track_to_js_item(t);
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("playlistId".into(), json!(id));
+                    }
+                    v
+                })
+                .collect();
+            let play_all = items.first().cloned();
             Ok(json!({
                 "ok": true,
                 "page": {
@@ -456,9 +746,10 @@ pub async fn open_album(state: State<'_, Arc<TauriAppState>>, id: String) -> Res
                     "subtitle": sub_parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" • "),
                     "thumbnail": a.cover_url.unwrap_or_default(),
                     "kind": "album",
+                    "playAll": play_all,
                     "sections": [{
                         "title": "収録曲",
-                        "items": a.tracks.iter().map(track_to_js_item).collect::<Vec<_>>()
+                        "items": items.drain(..).collect::<Vec<_>>()
                     }]
                 }
             }))
@@ -469,20 +760,96 @@ pub async fn open_album(state: State<'_, Arc<TauriAppState>>, id: String) -> Res
 
 #[tauri::command]
 pub async fn open_playlist(state: State<'_, Arc<TauriAppState>>, id: String) -> Result<Value, String> {
-    match state.ytm.fetch_playlist_detail(&id).await {
-        Ok(p) => Ok(json!({
-            "ok": true,
-            "page": {
-                "title": p.name,
-                "subtitle": p.author.unwrap_or_default(),
-                "thumbnail": p.thumbnail_url.unwrap_or_default(),
-                "kind": "playlist",
-                "sections": [{
-                    "title": "トラック",
-                    "items": p.tracks.iter().map(track_to_js_item).collect::<Vec<_>>()
-                }]
+    state.wait_for_auth_ready().await;
+    let auth_client = state.inner.lock().unwrap().auth_ytm.clone();
+    let bare = bare_playlist_id(&id).to_string();
+
+    if let Some(client) = auth_client {
+        if let Ok(p) = client.fetch_playlist_page(&id).await {
+            let items: Vec<Value> = p
+                .tracks
+                .iter()
+                .map(|pt| {
+                    let mut v = track_to_js_item(&pt.track);
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("playlistId".into(), json!(bare));
+                    }
+                    v
+                })
+                .collect();
+            let total_secs: u64 = p
+                .tracks
+                .iter()
+                .filter_map(|pt| pt.track.duration_secs)
+                .sum();
+            let mut sub_parts = Vec::new();
+            if !p.subtitle.is_empty() {
+                sub_parts.push(p.subtitle);
             }
-        })),
+            sub_parts.push(format!("{}曲", items.len()));
+            if total_secs > 0 {
+                sub_parts.push(fmt_duration(Some(total_secs)));
+            }
+            let play_all = items.first().cloned();
+            return Ok(json!({
+                "ok": true,
+                "page": {
+                    "title": p.title,
+                    "subtitle": sub_parts.join(" • "),
+                    "description": p.description,
+                    "thumbnail": p.thumbnail,
+                    "kind": "playlist",
+                    "owned": p.owned,
+                    "playAll": play_all,
+                    "sections": [{
+                        "title": "収録曲",
+                        "items": items
+                    }]
+                }
+            }));
+        }
+    }
+
+    match state.ytm.fetch_playlist_detail(&id).await {
+        Ok(p) => {
+            let items: Vec<Value> = p
+                .tracks
+                .iter()
+                .map(|t| {
+                    let mut v = track_to_js_item(t);
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("playlistId".into(), json!(bare));
+                    }
+                    v
+                })
+                .collect();
+            let total_secs: u64 = p.tracks.iter().filter_map(|t| t.duration_secs).sum();
+            let mut sub_parts = Vec::new();
+            if let Some(author) = p.author.filter(|s| !s.is_empty()) {
+                sub_parts.push(author);
+            }
+            sub_parts.push(format!("{}曲", items.len()));
+            if total_secs > 0 {
+                sub_parts.push(fmt_duration(Some(total_secs)));
+            }
+            let play_all = items.first().cloned();
+            Ok(json!({
+                "ok": true,
+                "page": {
+                    "title": p.name,
+                    "subtitle": sub_parts.join(" • "),
+                    "description": "",
+                    "thumbnail": p.thumbnail_url.unwrap_or_default(),
+                    "kind": "playlist",
+                    "owned": Value::Null,
+                    "playAll": play_all,
+                    "sections": [{
+                        "title": "収録曲",
+                        "items": items
+                    }]
+                }
+            }))
+        }
         Err(e) => Ok(json!({ "ok": false, "error": e })),
     }
 }
@@ -526,6 +893,7 @@ pub async fn get_lyrics(
 
 #[tauri::command]
 pub async fn get_library(state: State<'_, Arc<TauriAppState>>) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
     let client = {
         let g = state.inner.lock().unwrap();
         g.auth_ytm.clone()
@@ -533,33 +901,23 @@ pub async fn get_library(state: State<'_, Arc<TauriAppState>>) -> Result<Value, 
     let Some(client) = client else {
         return Ok(json!({
             "ok": false,
-            "needsLogin": false,
+            "needsLogin": true,
             "error": "設定画面の「YouTube Music 認証」からログインしてください"
         }));
     };
-    match client.fetch_library().await {
-        Ok(lib) => {
-            let mut sections = Vec::new();
-            if !lib.liked_songs.is_empty() {
-                sections.push(json!({
-                    "title": "高く評価した曲",
-                    "items": lib.liked_songs.iter().map(track_to_js_item).collect::<Vec<_>>()
-                }));
-            }
-            if !lib.playlists.is_empty() {
-                sections.push(json!({
-                    "title": "プレイリスト",
-                    "items": lib.playlists.iter().map(playlist_to_js_item).collect::<Vec<_>>()
-                }));
-            }
+    match client.fetch_library_landing().await {
+        Ok((items, account_name)) => {
             Ok(json!({
                 "ok": true,
                 "page": {
                     "title": "ライブラリ",
-                    "subtitle": lib.account_name.unwrap_or_else(|| "認証済み".to_string()),
+                    "subtitle": account_name.unwrap_or_else(|| "認証済み".to_string()),
                     "thumbnail": "",
                     "kind": "library",
-                    "sections": sections
+                    "sections": [{
+                        "title": "",
+                        "items": items
+                    }]
                 }
             }))
         }
@@ -569,39 +927,62 @@ pub async fn get_library(state: State<'_, Arc<TauriAppState>>) -> Result<Value, 
 
 #[tauri::command]
 pub async fn get_history(state: State<'_, Arc<TauriAppState>>) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
     let client = {
         let g = state.inner.lock().unwrap();
         g.auth_ytm.clone()
     };
-    if let Some(client) = client {
-        if let Ok(lib) = client.fetch_library().await {
-            if !lib.history.is_empty() {
-                return Ok(json!({
-                    "ok": true,
-                    "page": {
-                        "title": "履歴",
-                        "subtitle": "YouTube Music 再生履歴",
-                        "thumbnail": "",
-                        "kind": "history",
-                        "sections": [{
-                            "title": "最近再生した曲",
-                            "items": lib.history.iter().map(track_to_js_item).collect::<Vec<_>>()
-                        }]
-                    }
-                }));
+    let Some(client) = client else {
+        return Ok(json!({
+            "ok": true,
+            "page": {
+                "title": "履歴",
+                "subtitle": "ログインが必要です",
+                "thumbnail": "",
+                "kind": "history",
+                "sections": []
             }
+        }));
+    };
+    match client.fetch_history_items(6).await {
+        Ok(items) => {
+            let js_items: Vec<Value> = items.iter().map(|i| track_to_js_item(&i.track)).collect();
+            let subtitle = if js_items.is_empty() {
+                "再生履歴がありません"
+            } else {
+                ""
+            };
+            let sections = if js_items.is_empty() {
+                vec![]
+            } else {
+                vec![json!({
+                    "title": "最近再生した曲",
+                    "items": js_items
+                })]
+            };
+            Ok(json!({
+                "ok": true,
+                "page": {
+                    "title": "履歴",
+                    "subtitle": subtitle,
+                    "thumbnail": "",
+                    "kind": "history",
+                    "sections": sections
+                }
+            }))
         }
+        Err(e) => Ok(json!({
+            "ok": false,
+            "error": e,
+            "page": {
+                "title": "履歴",
+                "subtitle": "履歴を取得できませんでした",
+                "thumbnail": "",
+                "kind": "history",
+                "sections": []
+            }
+        })),
     }
-    Ok(json!({
-        "ok": true,
-        "page": {
-            "title": "履歴",
-            "subtitle": "ローカル再生履歴",
-            "thumbnail": "",
-            "kind": "history",
-            "sections": []
-        }
-    }))
 }
 
 #[tauri::command]
@@ -678,96 +1059,330 @@ pub fn stats_clear(state: State<'_, Arc<TauriAppState>>) -> Value {
 }
 
 #[tauri::command]
-pub fn history_delete_item(_id: String) -> Value {
-    json!({ "ok": false, "error": "Not implemented in lightweight mode" })
-}
-
-#[tauri::command]
-pub fn library_save_track(state: State<'_, Arc<TauriAppState>>, id: String) -> Value {
+pub async fn history_delete_item(
+    state: State<'_, Arc<TauriAppState>>,
+    id: String,
+) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
     let client = state.inner.lock().unwrap().auth_ytm.clone();
     let Some(c) = client else {
-        return json!({ "ok": false, "error": "ログインが必要です" });
+        return Ok(json!({ "ok": false, "error": "ログインが必要です" }));
     };
-    match state.rt.block_on(async move { c.rate_track(&id, true).await }) {
-        Ok(()) => json!({ "ok": true }),
-        Err(e) => json!({ "ok": false, "error": e }),
+    match c.delete_history_item(&id).await {
+        Ok(done) => Ok(json!({ "ok": done })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
     }
 }
 
 #[tauri::command]
-pub fn playlists_mine(state: State<'_, Arc<TauriAppState>>) -> Value {
+pub async fn library_save_track(
+    state: State<'_, Arc<TauriAppState>>,
+    id: String,
+) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
+    if !is_valid_video_id(&id) {
+        return Ok(json!({ "ok": false, "error": "不正な曲IDです" }));
+    }
     let client = state.inner.lock().unwrap().auth_ytm.clone();
     let Some(c) = client else {
-        return json!({ "ok": true, "items": [] });
+        return Ok(json!({ "ok": false, "error": "ログインが必要です" }));
     };
-    match state.rt.block_on(async move { c.fetch_library().await }) {
-        Ok(lib) => json!({
-            "ok": true,
-            "items": lib.playlists.iter().map(playlist_to_js_item).collect::<Vec<_>>()
-        }),
-        Err(_) => json!({ "ok": true, "items": [] }),
+    match c.rate_track(&id, true).await {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
     }
 }
 
 #[tauri::command]
-pub fn playlist_create(_payload: Value) -> Value {
-    json!({ "ok": false, "error": "ブラウザ版 YouTube Music から作成してください" })
+pub async fn playlists_mine(state: State<'_, Arc<TauriAppState>>) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
+    let client = state.inner.lock().unwrap().auth_ytm.clone();
+    let Some(c) = client else {
+        return Ok(json!({ "ok": false, "error": "ログインが必要です", "items": [] }));
+    };
+    match c.fetch_my_playlists().await {
+        Ok(items) => Ok(json!({ "ok": true, "items": items })),
+        Err(e) => Ok(json!({ "ok": false, "error": e, "items": [] })),
+    }
 }
 
 #[tauri::command]
-pub fn playlist_add_videos(
+pub async fn playlist_create(
+    state: State<'_, Arc<TauriAppState>>,
+    payload: Value,
+) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
+    let title = payload
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return Ok(json!({ "ok": false, "error": "タイトルを入力してください" }));
+    }
+    let video_ids: Vec<String> = payload
+        .get("videoIds")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str())
+                .filter(|s| is_valid_video_id(s))
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let privacy = match payload
+        .get("privacy")
+        .and_then(|v| v.as_str())
+        .unwrap_or("PRIVATE")
+    {
+        "PUBLIC" => "PUBLIC",
+        "UNLISTED" => "UNLISTED",
+        _ => "PRIVATE",
+    };
+    let description = payload
+        .get("description")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let client = state.inner.lock().unwrap().auth_ytm.clone();
+    let Some(c) = client else {
+        return Ok(json!({ "ok": false, "error": "ログインが必要です" }));
+    };
+    match c
+        .create_playlist(&title, &video_ids, privacy, description.as_deref())
+        .await
+    {
+        Ok(id) => Ok(json!({ "ok": true, "id": id })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
+}
+
+#[tauri::command]
+pub async fn playlist_add_videos(
     state: State<'_, Arc<TauriAppState>>,
     playlist_id: String,
     video_ids: Vec<String>,
-) -> Value {
+) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
+    let valid_ids: Vec<String> = video_ids
+        .into_iter()
+        .filter(|v| is_valid_video_id(v))
+        .collect();
+    if playlist_id.trim().is_empty() || valid_ids.is_empty() {
+        return Ok(json!({ "ok": false, "error": "対象が不正です" }));
+    }
     let client = state.inner.lock().unwrap().auth_ytm.clone();
     let Some(c) = client else {
-        return json!({ "ok": false, "error": "ログインが必要です" });
+        return Ok(json!({ "ok": false, "error": "ログインが必要です" }));
     };
-    for vid in video_ids {
-        if let Err(e) = state
-            .rt
-            .block_on(async { c.add_track_to_playlist(&playlist_id, &vid).await })
-        {
-            return json!({ "ok": false, "error": e });
-        }
+    match c.add_videos_to_playlist(&playlist_id, &valid_ids).await {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
     }
-    json!({ "ok": true })
 }
 
 #[tauri::command]
-pub fn playlist_remove_videos(_playlist_id: String, _video_ids: Vec<String>) -> Value {
-    json!({ "ok": false, "error": "未対応" })
+pub async fn playlist_remove_videos(
+    state: State<'_, Arc<TauriAppState>>,
+    playlist_id: String,
+    video_ids: Vec<String>,
+) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
+    let valid_ids: Vec<String> = video_ids
+        .into_iter()
+        .filter(|v| is_valid_video_id(v))
+        .collect();
+    if playlist_id.trim().is_empty() || valid_ids.is_empty() {
+        return Ok(json!({ "ok": false, "error": "対象が不正です" }));
+    }
+    let client = state.inner.lock().unwrap().auth_ytm.clone();
+    let Some(c) = client else {
+        return Ok(json!({ "ok": false, "error": "ログインが必要です" }));
+    };
+    match c.remove_videos_from_playlist(&playlist_id, &valid_ids).await {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
 }
 
 #[tauri::command]
-pub fn playlist_add_to_library(_playlist_id: String) -> Value {
-    json!({ "ok": false, "error": "未対応" })
+pub async fn playlist_add_to_library(
+    state: State<'_, Arc<TauriAppState>>,
+    playlist_id: String,
+) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
+    if playlist_id.trim().is_empty() {
+        return Ok(json!({ "ok": false, "error": "対象が不正です" }));
+    }
+    let client = state.inner.lock().unwrap().auth_ytm.clone();
+    let Some(c) = client else {
+        return Ok(json!({ "ok": false, "error": "ログインが必要です" }));
+    };
+    match c.set_playlist_library_saved(&playlist_id, true).await {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
 }
 
 #[tauri::command]
-pub fn playlist_remove_from_library(_playlist_id: String) -> Value {
-    json!({ "ok": false, "error": "未対応" })
+pub async fn playlist_remove_from_library(
+    state: State<'_, Arc<TauriAppState>>,
+    playlist_id: String,
+) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
+    if playlist_id.trim().is_empty() {
+        return Ok(json!({ "ok": false, "error": "対象が不正です" }));
+    }
+    let client = state.inner.lock().unwrap().auth_ytm.clone();
+    let Some(c) = client else {
+        return Ok(json!({ "ok": false, "error": "ログインが必要です" }));
+    };
+    match c.set_playlist_library_saved(&playlist_id, false).await {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
 }
 
 #[tauri::command]
-pub fn playlist_rename(_playlist_id: String, _name: String) -> Value {
-    json!({ "ok": false, "error": "未対応" })
+pub async fn playlist_rename(
+    state: State<'_, Arc<TauriAppState>>,
+    playlist_id: String,
+    name: String,
+) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
+    let title = name.trim();
+    if playlist_id.trim().is_empty() || title.is_empty() {
+        return Ok(json!({ "ok": false, "error": "対象が不正です" }));
+    }
+    let client = state.inner.lock().unwrap().auth_ytm.clone();
+    let Some(c) = client else {
+        return Ok(json!({ "ok": false, "error": "ログインが必要です" }));
+    };
+    match c.rename_playlist(&playlist_id, title).await {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
 }
 
 #[tauri::command]
-pub fn playlist_set_description(_playlist_id: String, _description: String) -> Value {
-    json!({ "ok": false, "error": "未対応" })
+pub async fn playlist_set_description(
+    state: State<'_, Arc<TauriAppState>>,
+    playlist_id: String,
+    description: String,
+) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
+    if playlist_id.trim().is_empty() {
+        return Ok(json!({ "ok": false, "error": "対象が不正です" }));
+    }
+    let client = state.inner.lock().unwrap().auth_ytm.clone();
+    let Some(c) = client else {
+        return Ok(json!({ "ok": false, "error": "ログインが必要です" }));
+    };
+    match c.set_playlist_description(&playlist_id, &description).await {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
 }
 
 #[tauri::command]
-pub fn playlist_delete(_playlist_id: String) -> Value {
-    json!({ "ok": false, "error": "未対応" })
+pub async fn playlist_delete(
+    state: State<'_, Arc<TauriAppState>>,
+    playlist_id: String,
+) -> Result<Value, String> {
+    state.wait_for_auth_ready().await;
+    if playlist_id.trim().is_empty() {
+        return Ok(json!({ "ok": false, "error": "対象が不正です" }));
+    }
+    let client = state.inner.lock().unwrap().auth_ytm.clone();
+    let Some(c) = client else {
+        return Ok(json!({ "ok": false, "error": "ログインが必要です" }));
+    };
+    match c.delete_playlist(&playlist_id).await {
+        Ok(()) => Ok(json!({ "ok": true })),
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    }
 }
 
 #[tauri::command]
-pub fn get_queue(state: State<'_, Arc<TauriAppState>>, _id: Option<String>) -> Value {
-    queue_get(state)
+pub async fn get_queue(
+    state: State<'_, Arc<TauriAppState>>,
+    id: Option<String>,
+) -> Result<Value, String> {
+    let vid = id.unwrap_or_default();
+    let (existing_items, has_multiple, auth_client, current_pl) = {
+        let g = state.inner.lock().unwrap();
+        let items: Vec<Value> = g.queue.items.iter().map(track_to_js_item).collect();
+        let has_multi = g.queue.items.len() > 1
+            && (vid.is_empty() || g.queue.items.iter().any(|t| t.id == vid));
+        (items, has_multi, g.auth_ytm.clone(), g.queue_playlist_id.clone())
+    };
+    if has_multiple || vid.is_empty() {
+        return Ok(json!({
+            "ok": true,
+            "page": {
+                "title": "Up next",
+                "subtitle": "",
+                "thumbnail": "",
+                "kind": "queue",
+                "sections": [{ "title": "", "items": existing_items }]
+            }
+        }));
+    }
+
+    let up_next = match auth_client {
+        Some(c) => match c.fetch_up_next(&vid, current_pl.as_deref()).await {
+            Ok(v) if v.len() > 1 => Ok(v),
+            Ok(v) => match fetch_up_next_public(&vid, current_pl.as_deref()).await {
+                Ok(pub_v) if pub_v.len() > v.len() => Ok(pub_v),
+                _ => Ok(v),
+            },
+            Err(_) => fetch_up_next_public(&vid, current_pl.as_deref()).await,
+        },
+        None => fetch_up_next_public(&vid, current_pl.as_deref()).await,
+    };
+
+    let items = match up_next {
+        Ok(tracks) if !tracks.is_empty() => {
+            let mut g = state.inner.lock().unwrap();
+            let cur_matches = g
+                .queue
+                .current()
+                .is_some_and(|t| t.id == vid);
+            if cur_matches && g.queue.items.len() <= 1 {
+                if let Some(pos) = tracks.iter().position(|t| t.id == vid) {
+                    g.queue.items = tracks.clone();
+                    g.queue.current_index = Some(pos);
+                } else {
+                    let mut seen: std::collections::HashSet<String> =
+                        g.queue.items.iter().map(|t| t.id.clone()).collect();
+                    for t in &tracks {
+                        if seen.insert(t.id.clone()) {
+                            g.queue.items.push(t.clone());
+                        }
+                    }
+                }
+                g.queue.items.iter().map(track_to_js_item).collect()
+            } else {
+                tracks.iter().map(track_to_js_item).collect()
+            }
+        }
+        _ => existing_items,
+    };
+
+    Ok(json!({
+        "ok": true,
+        "page": {
+            "title": "Up next",
+            "subtitle": "",
+            "thumbnail": "",
+            "kind": "queue",
+            "sections": [{ "title": "", "items": items }]
+        }
+    }))
 }
 
 #[tauri::command]
@@ -777,17 +1392,43 @@ pub fn queue_get(state: State<'_, Arc<TauriAppState>>) -> Value {
     json!({
         "ok": true,
         "items": items,
-        "currentIndex": g.queue.current_index.unwrap_or(0)
+        "index": g.queue.current_index.map(|i| i as i64).unwrap_or(-1)
     })
 }
 
 #[tauri::command]
-pub fn queue_set(state: State<'_, Arc<TauriAppState>>, items: Vec<Value>) -> Value {
+pub fn queue_set(state: State<'_, Arc<TauriAppState>>, items: Value) -> Value {
+    let (raw_items, explicit_index) = if let Some(arr) = items.as_array() {
+        (arr.clone(), None)
+    } else if let Some(obj) = items.as_object() {
+        let arr = obj
+            .get("items")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let idx = obj.get("index").and_then(|v| v.as_i64());
+        (arr, idx)
+    } else {
+        (Vec::new(), None)
+    };
     {
         let mut g = state.inner.lock().unwrap();
-        g.queue.items = items.iter().map(|v| js_item_to_track(v, "")).collect();
+        g.queue.items = raw_items.iter().map(|v| js_item_to_track(v, "")).collect();
         if g.queue.items.is_empty() {
             g.queue.current_index = None;
+        } else if let Some(idx) = explicit_index {
+            if idx >= 0 && (idx as usize) < g.queue.items.len() {
+                g.queue.current_index = Some(idx as usize);
+            } else {
+                g.queue.current_index = Some(0);
+            }
+        } else {
+            g.queue.current_index = Some(
+                g.queue
+                    .current_index
+                    .unwrap_or(0)
+                    .min(g.queue.items.len() - 1),
+            );
         }
     }
     queue_get(state)
@@ -865,11 +1506,36 @@ pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value
             if let Some(t) = obj.get("theme").and_then(|v| v.as_str()) {
                 g.settings.theme = match t {
                     "light" => ThemeMode::Light,
+                    "system" => ThemeMode::System,
                     _ => ThemeMode::Dark,
                 };
             }
+            if let Some(c) = obj.get("preferredCodec").and_then(|v| v.as_str()) {
+                g.settings.preferred_codec = match c {
+                    "opus" => AudioCodecPreference::Opus,
+                    "aac" => AudioCodecPreference::Aac,
+                    _ => AudioCodecPreference::Auto,
+                };
+            }
+            if let Some(s) = obj.get("startView").and_then(|v| v.as_str()) {
+                g.settings.start_view = if s == "player" {
+                    "player".to_string()
+                } else {
+                    "home".to_string()
+                };
+            }
+            if let Some(b) = obj.get("toastEnabled").and_then(|v| v.as_bool()) {
+                g.settings.toast_enabled = b;
+            }
+            if let Some(b) = obj.get("reduceMotion").and_then(|v| v.as_bool()) {
+                g.settings.reduce_motion = b;
+            }
             if let Some(b) = obj.get("lowPowerMode").and_then(|v| v.as_bool()) {
                 g.settings.lightweight_mode = b;
+            }
+            if let Some(v) = obj.get("volume").and_then(|v| v.as_f64()) {
+                let vol = if v > 1.0 { (v / 100.0) as f32 } else { v as f32 };
+                g.settings.volume = vol.clamp(0.0, 1.0);
             }
             if let Some(b) = obj.get("eqEnabled").and_then(|v| v.as_bool()) {
                 g.settings.eq_enabled = b;
@@ -893,11 +1559,20 @@ pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value
             if let Some(b) = obj.get("skipSilence").and_then(|v| v.as_bool()) {
                 g.settings.skip_silence = b;
             }
+            if let Some(v) = obj.get("fadeInSec").and_then(|v| v.as_f64()) {
+                g.settings.fade_in_sec = (v as f32).clamp(0.0, 10.0);
+            }
+            if let Some(s) = obj.get("outputDeviceId").and_then(|v| v.as_str()) {
+                g.settings.output_device_id = s.to_string();
+            }
             if let Some(v) = obj.get("playbackRate").and_then(|v| v.as_f64()) {
                 g.settings.playback_speed = (v as f32).clamp(0.5, 2.0);
             }
             if let Some(v) = obj.get("pitchSemitones").and_then(|v| v.as_i64()) {
                 g.settings.pitch_semitones = (v as i32).clamp(-12, 12);
+            }
+            if let Some(b) = obj.get("pitchPreserveFormant").and_then(|v| v.as_bool()) {
+                g.settings.pitch_preserve_formant = b;
             }
             if let Some(v) = obj.get("crossfadeSec").and_then(|v| v.as_u64()) {
                 g.settings.crossfade_secs = (v as u32).min(12);
@@ -905,7 +1580,26 @@ pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value
             if let Some(b) = obj.get("visualizer").and_then(|v| v.as_bool()) {
                 g.settings.visualizer_enabled = b;
             }
-            if let Some(m) = obj.get("vizMode").and_then(|v| v.as_str()) {
+            if let Some(s) = obj.get("vizPreset").and_then(|v| v.as_str()) {
+                g.settings.viz_preset = s.to_string();
+            }
+            if let Some(s) = obj.get("vizColorMode").and_then(|v| v.as_str()) {
+                g.settings.viz_color_mode = match s {
+                    "gaming" => VizColorMode::Gaming,
+                    "custom" => VizColorMode::Custom,
+                    _ => VizColorMode::Accent,
+                };
+            }
+            if let Some(s) = obj.get("vizCustomColor").and_then(|v| v.as_str()) {
+                if let Some(rgb) = parse_hex_rgb(s) {
+                    g.settings.viz_custom_color = rgb;
+                }
+            }
+            if let Some(m) = obj
+                .get("vizStyle")
+                .or_else(|| obj.get("vizMode"))
+                .and_then(|v| v.as_str())
+            {
                 g.settings.viz_style = if m == "wave" {
                     VizStyle::Wave
                 } else {
@@ -913,19 +1607,131 @@ pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value
                 };
             }
             if let Some(v) = obj.get("vizIntensity").and_then(|v| v.as_f64()) {
-                g.settings.viz_sensitivity = v as f32;
+                g.settings.viz_intensity = (v as f32).clamp(0.1, 3.0);
+            }
+            if let Some(v) = obj.get("vizSensitivity").and_then(|v| v.as_f64()) {
+                g.settings.viz_sensitivity = (v as f32).clamp(0.1, 5.0);
+            }
+            if let Some(v) = obj.get("vizResponse").and_then(|v| v.as_f64()) {
+                g.settings.viz_response = (v as f32).clamp(0.0, 100.0);
+            }
+            if let Some(v) = obj.get("vizContrast").and_then(|v| v.as_f64()) {
+                g.settings.viz_contrast = (v as f32).clamp(0.5, 3.0);
+            }
+            if let Some(v) = obj.get("vizCeiling").and_then(|v| v.as_f64()) {
+                g.settings.viz_ceiling = (v as f32).clamp(0.2, 5.0);
+            }
+            if let Some(v) = obj.get("vizBarHeight").and_then(|v| v.as_f64()) {
+                g.settings.viz_bar_height = (v as f32).clamp(0.05, 1.0);
+            }
+            if let Some(v) = obj.get("vizBarWidth").and_then(|v| v.as_f64()) {
+                g.settings.viz_bar_width = (v as f32).clamp(0.1, 1.0);
+            }
+            if let Some(v) = obj.get("vizBarCount").and_then(|v| v.as_u64()) {
+                g.settings.viz_bar_count = (v as usize).clamp(8, 128);
+            }
+            if let Some(b) = obj.get("notifyOnTrackChange").and_then(|v| v.as_bool()) {
+                g.settings.notify_on_track_change = b;
+            }
+            if let Some(b) = obj.get("mediaKeys").and_then(|v| v.as_bool()) {
+                g.settings.media_keys = b;
+            }
+            if let Some(b) = obj.get("showUnofficialNote").and_then(|v| v.as_bool()) {
+                g.settings.show_unofficial_note = b;
+            }
+            if let Some(b) = obj.get("showAmbientClock").and_then(|v| v.as_bool()) {
+                g.settings.show_ambient_clock = b;
+            }
+            if let Some(b) = obj.get("showMoonPhase").and_then(|v| v.as_bool()) {
+                g.settings.show_moon_phase = b;
+            }
+            if let Some(b) = obj.get("sidebarPlaylistsCollapsed").and_then(|v| v.as_bool()) {
+                g.settings.sidebar_playlists_collapsed = b;
+            }
+            if let Some(b) = obj.get("apiEnabled").and_then(|v| v.as_bool()) {
+                g.settings.api_enabled = b;
+            }
+            if let Some(v) = obj.get("apiPort").and_then(|v| v.as_u64()) {
+                if let Ok(port) = u16::try_from(v) {
+                    if port > 0 {
+                        g.settings.api_port = port;
+                    }
+                }
+            }
+            if let Some(s) = obj.get("apiToken").and_then(|v| v.as_str()) {
+                g.settings.api_token = s.to_string();
+            }
+            if let Some(b) = obj.get("lyricsAutoScroll").and_then(|v| v.as_bool()) {
+                g.settings.lyrics_auto_scroll = b;
+            }
+            if let Some(v) = obj.get("lyricsFontSize").and_then(|v| v.as_u64()) {
+                g.settings.lyrics_font_size = (v as u32).clamp(12, 24);
+            }
+            if let Some(s) = obj.get("accentColor").and_then(|v| v.as_str()) {
+                g.settings.accent_color = s.to_string();
+            }
+            if let Some(s) = obj.get("downloadDir").and_then(|v| v.as_str()) {
+                g.settings.download_dir = s.to_string();
             }
             if let Some(b) = obj.get("autoCheckUpdates").and_then(|v| v.as_bool()) {
                 g.settings.auto_check_updates = b;
             }
-            if let Some(b) = obj.get("ytmHistorySync").and_then(|v| v.as_bool()) {
+            if let Some(b) = obj
+                .get("recordYtmHistory")
+                .or_else(|| obj.get("ytmHistorySync"))
+                .and_then(|v| v.as_bool())
+            {
                 g.settings.ytm_history_sync = b;
             }
-            if let Some(b) = obj.get("sponsorBlock").and_then(|v| v.as_bool()) {
+            if let Some(b) = obj.get("resumePlayback").and_then(|v| v.as_bool()) {
+                g.settings.resume_playback = b;
+            }
+            if let Some(b) = obj.get("recordSearchHistory").and_then(|v| v.as_bool()) {
+                g.settings.record_search_history = b;
+            }
+            if let Some(b) = obj.get("showRecentPlays").and_then(|v| v.as_bool()) {
+                g.settings.show_recent_plays = b;
+            }
+            if let Some(b) = obj
+                .get("discordPresence")
+                .or_else(|| obj.get("discordRpc"))
+                .and_then(|v| v.as_bool())
+            {
+                g.settings.discord_presence = b;
+            }
+            if let Some(s) = obj.get("discordClientId").and_then(|v| v.as_str()) {
+                g.settings.discord_client_id = s.to_string();
+            }
+            if let Some(s) = obj.get("discordStatusDisplay").and_then(|v| v.as_str()) {
+                g.settings.discord_status_display = s.to_string();
+            }
+            if let Some(b) = obj.get("discordHideWhenPaused").and_then(|v| v.as_bool()) {
+                g.settings.discord_hide_when_paused = b;
+            }
+            if let Some(b) = obj.get("discordShowButtons").and_then(|v| v.as_bool()) {
+                g.settings.discord_show_buttons = b;
+            }
+            if let Some(b) = obj
+                .get("sponsorBlockEnabled")
+                .or_else(|| obj.get("sponsorBlock"))
+                .and_then(|v| v.as_bool())
+            {
                 g.settings.sponsor_block_enabled = b;
+            }
+            if let Some(arr) = obj.get("sponsorBlockCategories").and_then(|v| v.as_array()) {
+                g.settings.sponsor_block_categories = arr
+                    .iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect();
             }
             if let Some(b) = obj.get("lastfmEnabled").and_then(|v| v.as_bool()) {
                 g.settings.lastfm_enabled = b;
+            }
+            if let Some(s) = obj.get("lastfmApiKey").and_then(|v| v.as_str()) {
+                g.settings.lastfm_api_key = s.to_string();
+            }
+            if let Some(s) = obj.get("lastfmApiSecret").and_then(|v| v.as_str()) {
+                g.settings.lastfm_api_secret = s.to_string();
             }
             if let Some(kb) = obj.get("keyBindings").and_then(|v| v.as_object()) {
                 g.settings.key_bindings.clear();
@@ -957,16 +1763,23 @@ pub fn pick_download_dir(state: State<'_, Arc<TauriAppState>>) -> Value {
 }
 
 #[tauri::command]
-pub fn download_current(state: State<'_, Arc<TauriAppState>>) -> Value {
+pub async fn download_current(
+    app: AppHandle,
+    state: State<'_, Arc<TauriAppState>>,
+) -> Result<Value, String> {
     let cur = state.engine.snapshot().current_track;
     let Some(t) = cur else {
-        return json!({ "ok": false, "error": "再生中の曲がありません" });
+        return Ok(json!({ "ok": false, "error": "再生中の曲がありません" }));
     };
-    download_track(state, t.id)
+    download_track(app, state, t.id).await
 }
 
 #[tauri::command]
-pub fn download_track(state: State<'_, Arc<TauriAppState>>, id: String) -> Value {
+pub async fn download_track(
+    app: AppHandle,
+    state: State<'_, Arc<TauriAppState>>,
+    id: String,
+) -> Result<Value, String> {
     let (dir, title) = {
         let g = state.inner.lock().unwrap();
         let title = state
@@ -976,15 +1789,39 @@ pub fn download_track(state: State<'_, Arc<TauriAppState>>, id: String) -> Value
             .filter(|t| t.id == id)
             .map(|t| t.title)
             .unwrap_or_else(|| id.clone());
-        (g.settings.download_dir.clone(), title)
+        let resolved = resolve_download_dir(&g.settings.download_dir)
+            .to_string_lossy()
+            .to_string();
+        (resolved, title)
     };
     let cookie_file = state.auth_store.materialize_temp_cookie_file().ok().flatten();
-    match state
-        .download_mgr
-        .start_download(&state.rt, id, title, &dir, cookie_file)
-    {
-        Ok(()) => json!({ "ok": true, "dir": dir }),
-        Err(e) => json!({ "ok": false, "error": e }),
+    let st_arc = Arc::clone(&*state);
+    let app_prog = app.clone();
+    let dir_clone = dir.clone();
+    let res = state
+        .rt
+        .spawn_blocking(move || {
+            st_arc
+                .download_mgr
+                .download_blocking(id, title, &dir_clone, cookie_file, move |pct| {
+                    let _ = app_prog.emit_to("main", "download-progress", pct);
+                })
+        })
+        .await
+        .map_err(|e| format!("download task join error: {}", e))?;
+
+    match res {
+        Ok(dr) => {
+            let _ = app.emit_to("main", "download-progress", 100.0);
+            let dir_str = dr.dir.to_string_lossy().to_string();
+            let path_str = dr
+                .file_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| dir_str.clone());
+            Ok(json!({ "ok": true, "dir": dir_str, "path": path_str }))
+        }
+        Err(e) => Ok(json!({ "ok": false, "error": e })),
     }
 }
 
@@ -1217,6 +2054,7 @@ pub fn auth_sync_login_window(app: AppHandle, state: State<'_, Arc<TauriAppState
 #[tauri::command]
 pub fn auth_logout(state: State<'_, Arc<TauriAppState>>) -> AuthStatusResponse {
     let _ = state.auth_store.clear();
+    state.resolver.set_cookie_path(None);
     {
         let mut g = state.inner.lock().unwrap();
         g.auth_jar = None;
