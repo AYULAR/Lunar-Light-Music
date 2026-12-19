@@ -593,21 +593,28 @@ export function renderSettingsPage(deps) {
   if (window.lunar && typeof window.lunar.authGetStatus === 'function') {
     const authGroup = group('YouTube Music 認証 (3段ハイブリッド)');
     const authStatusRow = row(authGroup, '認証状態');
+    authStatusRow.classList.add('setting-row--block');
+    const authStatusHead = document.createElement('div');
+    authStatusHead.className = 'setting-block-head';
     const authStatusText = document.createElement('span');
-    authStatusText.className = 's-val';
+    authStatusText.className = 's-block-val';
+    authStatusText.style.width = 'auto';
+    authStatusText.style.flex = '1 1 220px';
     authStatusText.textContent = '確認中...';
     const logoutBtn = document.createElement('button');
     logoutBtn.type = 'button';
     logoutBtn.className = 'chip';
     logoutBtn.textContent = 'ログアウト';
     logoutBtn.hidden = true;
-    authStatusRow.append(authStatusText, logoutBtn);
+    authStatusHead.append(authStatusText, logoutBtn);
+    authStatusRow.appendChild(authStatusHead);
 
     const diagRow = row(authGroup, 'Cookie 診断 (値は非表示)');
-    const diagText = document.createElement('span');
-    diagText.className = 's-val';
-    diagText.textContent = '—';
-    diagRow.appendChild(diagText);
+    diagRow.classList.add('setting-row--block');
+    const diagBox = document.createElement('div');
+    diagBox.className = 'auth-diag-lines';
+    diagBox.textContent = '—';
+    diagRow.appendChild(diagBox);
 
     const renderAuthState = (info) => {
       if (!info || !info.authenticated) {
@@ -620,13 +627,48 @@ export function renderSettingsPage(deps) {
         authStatusText.textContent = `認証済み${acct} [${prov} / ${backend}]`;
         logoutBtn.hidden = false;
       }
+      diagBox.textContent = '';
       if (info && info.diagnostic) {
         const d = info.diagnostic;
-        const present = (d.presentKeys || []).join(', ') || 'なし';
-        const missing = (d.missingKeys || []).slice(0, 4).join(', ');
-        diagText.textContent = `計${d.totalYoutubeCookies || 0}件 (HttpOnly:${d.httpOnlyCount || 0}) | 検出: ${present}${missing ? ` | 不足例: ${missing}` : ''}`;
+        const summaryLine = document.createElement('div');
+        summaryLine.className = 'auth-diag-line';
+        summaryLine.textContent = `合計: ${d.totalYoutubeCookies || 0} 件 (HttpOnly: ${d.httpOnlyCount || 0} 件)`;
+        diagBox.appendChild(summaryLine);
+
+        const presentKeys = Array.isArray(d.presentKeys) ? d.presentKeys : [];
+        const presentLine = document.createElement('div');
+        presentLine.className = 'auth-diag-chips';
+        const presentLabel = document.createElement('span');
+        presentLabel.className = 'auth-diag-line';
+        presentLabel.textContent = '検出キー:';
+        presentLine.appendChild(presentLabel);
+        if (presentKeys.length) {
+          for (const k of presentKeys) {
+            const chip = document.createElement('span');
+            chip.className = 'auth-diag-chip';
+            chip.textContent = k;
+            presentLine.appendChild(chip);
+          }
+        } else {
+          const none = document.createElement('span');
+          none.className = 'auth-diag-line';
+          none.textContent = 'なし';
+          presentLine.appendChild(none);
+        }
+        diagBox.appendChild(presentLine);
+
+        const missingKeys = Array.isArray(d.missingKeys) ? d.missingKeys : [];
+        if (missingKeys.length) {
+          const missingLine = document.createElement('div');
+          missingLine.className = 'auth-diag-line';
+          missingLine.textContent = `不足キー: ${missingKeys.join(', ')}`;
+          diagBox.appendChild(missingLine);
+        }
       } else {
-        diagText.textContent = 'Cookie なし';
+        const empty = document.createElement('div');
+        empty.className = 'auth-diag-line';
+        empty.textContent = 'Cookie なし';
+        diagBox.appendChild(empty);
       }
     };
 
