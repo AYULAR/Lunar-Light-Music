@@ -395,8 +395,9 @@ export function renderSettingsPage(deps) {
       clearInterval(discordPoll);
       return;
     }
+    if (document.hidden) return;
     refreshDiscordStatus();
-  }, 3000);
+  }, 5000);
   const discordDispRow = row(privacy, 'Discordの表示テキスト');
   const discordDispSelect = createGlassSelect({
     options: [

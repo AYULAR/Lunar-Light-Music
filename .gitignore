@@ -34,6 +34,9 @@ cookies.txt
 .DS_Store
 Thumbs.db
 
+# Local verification & benchmark scripts
+scripts/
+
 # Bundled yt-dlp / ffmpeg binaries (fetched in CI / local packaging)
 crates/llm-tauri/resources/yt-dlp/yt-dlp*
 crates/llm-tauri/resources/yt-dlp/ffmpeg*

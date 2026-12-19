@@ -8,6 +8,7 @@ use symphonia::core::io::MediaSource;
 use tokio::sync::Notify;
 
 pub const CHUNK_SIZE: u64 = 512 * 1024; // 512 KiB per Range request
+pub const MAX_IN_MEMORY_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB cap for in-memory chunk buffers
 
 pub struct CacheState {
     pub chunks: BTreeMap<u64, Vec<u8>>,
@@ -50,6 +51,9 @@ impl ChunkedRangeCache {
         let (lock, cvar) = &*self.shared;
         if let Ok(mut state) = lock.lock() {
             state.cancelled = true;
+            state.chunks.clear();
+            state.downloaded_bytes = 0;
+            state.priority_chunk = None;
             cvar.notify_all();
         }
         self.notify.notify_one();
@@ -283,6 +287,23 @@ pub async fn download_chunks_task(
                 state.downloaded_bytes += chunk_vec.len() as u64;
                 state.chunks.insert(chunk_idx, chunk_vec);
             }
+            // Keep in-memory buffers bounded for very long tracks/videos.
+            while state.downloaded_bytes > MAX_IN_MEMORY_BYTES && state.chunks.len() > 2 {
+                let prio = state.priority_chunk;
+                let victim = state
+                    .chunks
+                    .keys()
+                    .copied()
+                    .filter(|&k| k != chunk_idx && Some(k) != prio)
+                    .max_by_key(|&k| k.abs_diff(chunk_idx));
+                if let Some(v) = victim {
+                    if let Some(removed) = state.chunks.remove(&v) {
+                        state.downloaded_bytes = state.downloaded_bytes.saturating_sub(removed.len() as u64);
+                    }
+                } else {
+                    break;
+                }
+            }
             if state.priority_chunk == Some(chunk_idx) {
                 state.priority_chunk = None;
             }
@@ -409,6 +430,24 @@ impl MediaSource for ChunkedMediaSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_releases_in_memory_chunks() {
+        let cache = ChunkedRangeCache::new(Some(CHUNK_SIZE * 2));
+        {
+            let (lock, _) = &*cache.shared;
+            let mut state = lock.lock().unwrap();
+            state.chunks.insert(0, vec![0xAA; 1024]);
+            state.chunks.insert(1, vec![0xBB; 1024]);
+            state.downloaded_bytes = 2048;
+        }
+        cache.cancel();
+        let (lock, _) = &*cache.shared;
+        let state = lock.lock().unwrap();
+        assert!(state.cancelled);
+        assert!(state.chunks.is_empty());
+        assert_eq!(state.downloaded_bytes, 0);
+    }
 
     #[test]
     fn parse_content_range_extracts_total() {

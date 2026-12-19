@@ -16,10 +16,11 @@
 | **Pear Desktop** (Official WebView) | 1.21 s | 1,562.2 MB | 1,342.5 MB | 17.1% | 9 / 8 | — |
 | **本家 Lunar Music** (Guest Engine) | 0.35 s | 1,987.1 MB | 1,798.7 MB | 14.7% | 10 / 10 | — |
 | **本家 Lunar Music** (Direct Engine) | 0.92 s | 1,416.1 MB | 1,507.2 MB | 9.5% | 8 / 10 | — |
-| **Lunar Light Music** (Tauri v2 通常) | **0.20 s** | **882.0 MB** | **891.3 MB** | **8.0%** | **3 / 3** | **0 回** |
-| **Lunar Light Music** (Tauri v2 軽量) | **0.11 s** | **833.4 MB** | **838.6 MB** | **8.1%** | **3 / 3** | **0 回** |
+| **Lunar Light Music** (Tauri v2 通常) | **0.22 s** | **882.9 MB** | **888.0 MB** | **5.9%** | **3 / 3** | **0 回** |
+| **Lunar Light Music** (Tauri v2 軽量) | **0.11 s** | **848.7 MB** | **852.0 MB** | **4.5%** | **3 / 3** | **0 回** |
 
-> 計測は `Lunar-Music/scripts/benchmark.mjs` および `scripts/benchmark-tauri.mjs` を使用。`起動時間` は Electron/Pear では CDP ターゲット準備完了、Tauri ではローカル API 応答準備完了までの時間です。
+> 計測条件：`起動時間` は Electron/Pear では CDP ターゲット準備完了、Tauri ではローカル API 応答準備完了までの時間です。  
+> バックグラウンド（非表示・最小化）時はビジュアライザー描画・FFT 送信・UI ポーリングを自動停止し、音声再生のみ低負荷で継続します。  
 > 過去の `egui` 単体版フロントエンドは git タグ [`archive-egui`](../../tree/archive-egui) に保存されています（`git checkout archive-egui` で参照可能）。
 
 ---
@@ -116,7 +117,7 @@ Lunar-Light-Music/
 │   ├── llm-storage/   # SQLite 履歴・統計 + AuthStore (Keyring / 0600) + ディスクキャッシュ
 │   ├── llm-api/       # Pear 互換ローカル HTTP API (127.0.0.1:26538) + Discord RPC + Last.fm
 │   └── llm-tauri/     # Tauri v2 デスクトップアプリ & 本家 Lunar-Music UI 移植
-└── scripts/           # 起動検証・ベンチマークスクリプト
+└── packaging/         # Linux デスクトップエントリ定義
 ```
 
 ---
@@ -126,7 +127,7 @@ Lunar-Light-Music/
 **Lunar Light Music** is an ultra-lightweight unofficial YouTube Music desktop client built with a **Rust backend + Tauri v2 frontend**, ported from [AYULAR/Lunar-Music](https://github.com/AYULAR/Lunar-Music).
 
 - **Why**: Keeps the glassmorphic UI and features of Lunar Music while replacing Chromium/Electron with OS-native WebView (Tauri v2) and a pure Rust audio pipeline (`symphonia`, `opus`, `cpal`, `ringbuf`, `rubato`).
-- **Performance**: `0.19s` startup, `692.6 MB` RSS during playback, `8.0%` CPU, `3` processes, `0` audio underruns (vs Electron: `0.88s`, `1,456.3 MB`, `9.4%` CPU, `10` processes).
+- **Performance**: `0.22s` startup (`0.11s` lightweight), `888.0 MB` RSS (`852.0 MB` lightweight), `5.9%` CPU (`4.5%` lightweight), `3` processes, `0` audio underruns (vs Lunar Music Direct/Electron: `0.92s`, `1,507.2 MB`, `9.5%` CPU, `10` processes).
 - **Archive**: The legacy standalone `egui` frontend is preserved at the [`archive-egui`](../../tree/archive-egui) git tag.
 - **Prerequisites**: `yt-dlp` must be available in `PATH` at runtime.
 

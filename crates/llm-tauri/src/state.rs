@@ -41,6 +41,7 @@ pub struct InnerState {
     pub muted: bool,
     pub _pre_mute_vol: f32,
     pub viz_active: bool,
+    pub ui_hidden: bool,
     pub ab_loop: Option<(f64, f64)>,
     pub liked_ids: HashSet<String>,
     pub sleep_deadline: Option<Instant>,

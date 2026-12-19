@@ -1941,6 +1941,11 @@ pub fn viz_active(state: State<'_, Arc<TauriAppState>>, on: bool) {
     state.inner.lock().unwrap().viz_active = on;
 }
 
+#[tauri::command(async)]
+pub fn ui_hidden(state: State<'_, Arc<TauriAppState>>, hidden: bool) {
+    state.inner.lock().unwrap().ui_hidden = hidden;
+}
+
 #[tauri::command]
 pub fn window_show(app: AppHandle) {
     if let Some(win) = app.get_webview_window("main") {

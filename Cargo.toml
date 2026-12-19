@@ -11,7 +11,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
-version = "0.1.0"
+version = "0.1.1"
 license = "MIT"
 
 [workspace.dependencies]
@@ -39,4 +39,4 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-strip = "symbols"
+strip = true

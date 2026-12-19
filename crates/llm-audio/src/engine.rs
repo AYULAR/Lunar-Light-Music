@@ -38,6 +38,7 @@ const PREBUFFER_MS: usize = 60;
 const NO_SEEK_MS: u64 = u64::MAX;
 const NO_AB_MS: u64 = u64::MAX;
 const PREFETCH_TTL: Duration = Duration::from_secs(15 * 60);
+const PREFETCH_MAX_ENTRIES: usize = 4;
 
 struct PrefetchedStream {
     resolved: ResolvedAudioStream,
@@ -384,6 +385,18 @@ impl AudioEngine {
             let resolved = Self::resolve_with_fallback(&resolver, &vid, pref).await;
             if let Ok(stream) = resolved {
                 let mut pc = prefetch_cache.lock().unwrap();
+                pc.retain(|_, v| v.fetched_at.elapsed() < PREFETCH_TTL);
+                while pc.len() >= PREFETCH_MAX_ENTRIES {
+                    let oldest_key = pc
+                        .iter()
+                        .min_by_key(|(_, v)| v.fetched_at)
+                        .map(|(k, _)| k.clone());
+                    if let Some(k) = oldest_key {
+                        pc.remove(&k);
+                    } else {
+                        break;
+                    }
+                }
                 pc.insert(
                     video_id.clone(),
                     PrefetchedStream {

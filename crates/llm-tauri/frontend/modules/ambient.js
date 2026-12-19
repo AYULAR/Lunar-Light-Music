@@ -17,9 +17,11 @@ export function makeStars(starsEl) {
   starsEl.appendChild(frag);
 }
 
-export function startAmbientClock(ambientTimeEl, ambientDateEl) {
+export function startAmbientClock(ambientTimeEl, ambientDateEl, shouldUpdate = () => true) {
   function update() {
     if (!ambientTimeEl) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (typeof shouldUpdate === 'function' && !shouldUpdate()) return;
     const d = new Date();
     ambientTimeEl.textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     if (ambientDateEl) {
@@ -27,7 +29,13 @@ export function startAmbientClock(ambientTimeEl, ambientDateEl) {
     }
   }
   update();
-  return setInterval(update, 5000);
+  const id = setInterval(update, 15000);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) update();
+    });
+  }
+  return id;
 }
 
 /* Tonight's moon phase (astronomical approximation). */

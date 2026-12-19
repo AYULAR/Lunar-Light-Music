@@ -1,4 +1,4 @@
-import { barePlId, hiResThumb, greeting } from './utils.js';
+import { barePlId, hiResThumb, listThumb, greeting } from './utils.js';
 
 const KIND_LABELS = {
   song: '曲',
@@ -182,7 +182,7 @@ export function createLibraryViews(deps) {
       img.loading = 'lazy';
       img.decoding = 'async';
       if (item.kind === 'artist') img.className = 'circle';
-      img.src = item.thumbnail;
+      img.src = listThumb(item.thumbnail, 120);
       const play = document.createElement('span');
       play.className = 'thumb-play';
       play.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
@@ -257,7 +257,7 @@ export function createLibraryViews(deps) {
       img.loading = 'lazy';
       img.decoding = 'async';
       if (item.kind === 'artist') img.className = 'circle';
-      img.src = item.thumbnail;
+      img.src = listThumb(item.thumbnail, 280);
       btn.appendChild(img);
     } else {
       const ph = document.createElement('div');
@@ -531,7 +531,7 @@ export function createLibraryViews(deps) {
     els.pageDescription.textContent = desc;
     els.pageDescription.hidden = !desc;
     if (page.thumbnail) {
-      els.pageThumb.src = hiResThumb(page.thumbnail, 1600);
+      els.pageThumb.src = hiResThumb(page.thumbnail, 800);
       els.pageThumb.style.display = '';
       els.pageThumb.style.borderRadius = page.kind === 'artist' ? '' : '16px';
     } else {
@@ -589,7 +589,8 @@ export function createLibraryViews(deps) {
           const img = document.createElement('img');
           img.alt = '';
           img.loading = 'lazy';
-          img.src = item.thumbnail;
+          img.decoding = 'async';
+          img.src = listThumb(item.thumbnail, 120);
           tile.appendChild(img);
         }
         const meta = document.createElement('span');
@@ -825,7 +826,9 @@ export function createLibraryViews(deps) {
       const img = document.createElement('img');
       img.className = 'top-thumb' + (item.kind === 'artist' ? ' circle' : '');
       img.alt = '';
-      img.src = hiResThumb(item.thumbnail, 480);
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.src = listThumb(item.thumbnail, 320);
       thumbWrap.appendChild(img);
       if (playable) {
         const thumbPlay = document.createElement('button');
@@ -1010,7 +1013,9 @@ export function createLibraryViews(deps) {
     if (thumb) {
       const img = document.createElement('img');
       img.alt = '';
-      img.src = thumb;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.src = listThumb(thumb, 120);
       b.appendChild(img);
     }
     const meta = document.createElement('span');

@@ -107,6 +107,7 @@
     onState: (cb) => listenEvent('player-state', cb),
     onVisualizer: (cb) => listenEvent('visualizer-levels', cb),
     setVizActive: (on) => invoke('viz_active', { on: !!on }),
+    setUiHidden: (hidden) => invoke('ui_hidden', { hidden: !!hidden }),
 
     setSleepTimerMinutes: (m) => invoke('sleep_timer_set_minutes', { minutes: m }),
     setSleepTimerTrackEnd: () => invoke('sleep_timer_set_track_end'),

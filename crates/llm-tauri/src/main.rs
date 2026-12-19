@@ -102,6 +102,7 @@ fn main() {
             muted: false,
             _pre_mute_vol: 0.8,
             viz_active: false,
+            ui_hidden: false,
             ab_loop: None,
             liked_ids: HashSet::new(),
             sleep_deadline: None,
@@ -199,6 +200,7 @@ fn main() {
             commands::download_current,
             commands::download_track,
             commands::viz_active,
+            commands::ui_hidden,
             commands::window_show,
             commands::window_mini_mode,
             commands::sleep_timer_set_minutes,
@@ -357,6 +359,18 @@ fn main() {
             std::thread::spawn(move || {
                 let _keep_api_ctrl = api_ctrl;
                 let mut last_state_emit = Instant::now() - Duration::from_secs(1);
+                let mut last_emitted_sig: Option<(
+                    Option<String>,
+                    u8,
+                    bool,
+                    bool,
+                    llm_core::RepeatMode,
+                    usize,
+                    Option<usize>,
+                    u32,
+                    u32,
+                    i32,
+                )> = None;
                 let mut last_viz_emit = Instant::now() - Duration::from_secs(1);
                 let mut last_playback_save = Instant::now();
                 let mut last_playback_sig: Option<(String, bool, bool, llm_core::RepeatMode, usize, Option<usize>)> = None;
@@ -410,14 +424,16 @@ fn main() {
                     }
 
                     // A-B loop + Sleep timer + Ended auto-advance + debounced volume persistence
-                    let (ab_loop, sleep_hit, sleep_track_end, viz_want, flush_settings, auth_ytm, record_ytm_history, discord_settings) = {
+                    let (ab_loop, sleep_hit, sleep_track_end, viz_want, ui_hidden, flush_settings, auth_ytm, record_ytm_history, discord_settings, queue_sig) = {
                         let mut g = state_arc.inner.lock().unwrap();
                         let sleep_hit = g.sleep_deadline.is_some_and(|d| now >= d);
                         if sleep_hit {
                             g.sleep_deadline = None;
                         }
-                        let viz_want =
-                            g.viz_active && g.settings.visualizer_enabled && !g.settings.lightweight_mode;
+                        let viz_want = !g.ui_hidden
+                            && g.viz_active
+                            && g.settings.visualizer_enabled
+                            && !g.settings.lightweight_mode;
                         let flush_settings = if g
                             .settings_dirty_at
                             .is_some_and(|t| t.elapsed() >= Duration::from_millis(400))
@@ -427,15 +443,25 @@ fn main() {
                         } else {
                             None
                         };
+                        let queue_sig = (
+                            g.queue.shuffle,
+                            g.queue.repeat,
+                            g.queue.items.len(),
+                            g.queue.current_index,
+                            (g.settings.playback_speed * 100.0).round() as u32,
+                            g.settings.pitch_semitones,
+                        );
                         (
                             g.ab_loop,
                             sleep_hit,
                             g.sleep_track_end,
                             viz_want,
+                            g.ui_hidden,
                             flush_settings,
                             g.auth_ytm.clone(),
                             g.settings.ytm_history_sync,
                             g.settings.clone(),
+                            queue_sig,
                         )
                     };
 
@@ -524,20 +550,44 @@ fn main() {
                         }
                     }
 
-                    // Emit player-state (100ms playing / 250ms idle)
-                    let state_interval = if is_playing {
-                        Duration::from_millis(100)
-                    } else {
-                        Duration::from_millis(250)
+                    // Emit player-state immediately on state change, otherwise low-frequency sync.
+                    let status_code = match snap.status {
+                        PlaybackStatus::Idle => 0,
+                        PlaybackStatus::Loading => 1,
+                        PlaybackStatus::Playing => 2,
+                        PlaybackStatus::Paused => 3,
+                        PlaybackStatus::Ended => 4,
+                        PlaybackStatus::Error(_) => 5,
                     };
-                    if last_state_emit.elapsed() >= state_interval {
+                    let state_sig = (
+                        snap.current_track.as_ref().map(|t| t.id.clone()),
+                        status_code,
+                        snap.muted,
+                        queue_sig.0,
+                        queue_sig.1,
+                        queue_sig.2,
+                        queue_sig.3,
+                        (snap.volume * 100.0).round() as u32,
+                        queue_sig.4,
+                        queue_sig.5,
+                    );
+                    let state_sig_changed = last_emitted_sig.as_ref() != Some(&state_sig);
+                    let state_interval = if ui_hidden {
+                        Duration::from_millis(2000)
+                    } else if is_playing {
+                        Duration::from_millis(500)
+                    } else {
+                        Duration::from_millis(1000)
+                    };
+                    if state_sig_changed || last_state_emit.elapsed() >= state_interval {
+                        last_emitted_sig = Some(state_sig);
                         last_state_emit = Instant::now();
                         let payload = state_arc.build_player_state_json();
                         let _ = app_handle.emit_to("main", "player-state", payload);
                     }
 
-                    // Emit visualizer-levels (~30fps when active)
-                    if is_playing && viz_want && last_viz_emit.elapsed() >= Duration::from_millis(30) {
+                    // Emit visualizer-levels (~30fps when active and visible)
+                    if is_playing && viz_want && !ui_hidden && last_viz_emit.elapsed() >= Duration::from_millis(33) {
                         last_viz_emit = Instant::now();
                         if let Some((bands, bass)) = state_arc.engine.poll_viz_bands() {
                             let _ = app_handle.emit_to(
@@ -548,7 +598,14 @@ fn main() {
                         }
                     }
 
-                    std::thread::sleep(Duration::from_millis(33));
+                    let sleep_ms = if is_playing && !ui_hidden && (viz_want || ab_loop.is_some()) {
+                        33
+                    } else if ui_hidden {
+                        250
+                    } else {
+                        100
+                    };
+                    std::thread::sleep(Duration::from_millis(sleep_ms));
                 }
             });
 

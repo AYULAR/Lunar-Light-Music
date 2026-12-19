@@ -212,7 +212,14 @@ const applyVisualizer = (on) => {
   syncBackendVizActive();
   directPlayer.syncVizLoop();
 };
-document.addEventListener('visibilitychange', syncBackendVizActive);
+const syncBackendUiState = () => {
+  if (typeof window.lunar.setUiHidden === 'function') {
+    window.lunar.setUiHidden(!!document.hidden).catch(() => {});
+  }
+  syncBackendVizActive();
+};
+document.addEventListener('visibilitychange', syncBackendUiState);
+if (document.hidden) syncBackendUiState();
 window.lunar.onDirectCmd((cmd) => directPlayer.handleCommand(cmd));
 window.lunar.onDirectStreamMeta((meta) => directPlayer.handleStreamMeta(meta));
 window.lunar.onDirectStreamChunk((streamId, chunk) => directPlayer.handleStreamChunk(streamId, chunk));
@@ -301,7 +308,11 @@ function applyAmbientClock(on) {
 function applyMoonPhase(on) {
   document.body.classList.toggle('hide-moon', !on);
 }
-startAmbientClock(document.getElementById('ambientTime'), document.getElementById('ambientDate'));
+startAmbientClock(
+  document.getElementById('ambientTime'),
+  document.getElementById('ambientDate'),
+  () => document.body.classList.contains('expanded') && !lowPowerSetting && !document.hidden
+);
 function setRepeatMode(btn, label) {
   if (!btn) return;
   const text = label || '';
@@ -1750,8 +1761,11 @@ function estimatedPositionSec() {
   const est = currentTimeSec + ((Date.now() - lastStateAt) / 1000) * currentRate;
   return duration ? Math.min(duration, est) : est;
 }
+let progressTickCount = 0;
 setInterval(() => {
   if (document.hidden || !isPlayingState || !duration || playerControls.isSeeking()) return;
+  progressTickCount = (progressTickCount + 1) & 3;
+  if (lowPowerSetting && progressTickCount !== 0) return;
   const est = estimatedPositionSec();
   const pct = (est / duration) * 100;
   if (document.body.classList.contains('expanded')) {

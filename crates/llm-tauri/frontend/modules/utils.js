@@ -33,6 +33,15 @@ export function hiResThumb(url, size = 1200) {
   return url.replace(/=([sw])\d+(?:-h\d+)?/, (_m, kind) => (kind === 's' ? `=s${size}` : `=w${size}-h${size}`));
 }
 
+export function listThumb(url, size = 240) {
+  if (!url) return url;
+  if (/i\.ytimg\.com\//.test(url)) {
+    const target = size <= 180 ? '/mqdefault.jpg' : '/hqdefault.jpg';
+    return url.replace(/\/(maxresdefault|sddefault|hqdefault|mqdefault|default)\.jpg/, target);
+  }
+  return url.replace(/=([sw])\d+(?:-h\d+)?/, (_m, kind) => (kind === 's' ? `=s${size}` : `=w${size}-h${size}`));
+}
+
 export function ytimgDowngrade(url) {
   if (/\/maxresdefault\.jpg/.test(url)) return url.replace('/maxresdefault.jpg', '/sddefault.jpg');
   if (/\/sddefault\.jpg/.test(url)) return url.replace('/sddefault.jpg', '/hqdefault.jpg');
