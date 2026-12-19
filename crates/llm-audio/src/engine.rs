@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use llm_core::{
-    AudioSourceResolver, DspSettings, PlaybackSnapshot, PlaybackStatus, ResolvedAudioStream, Track,
+    AudioCodecPreference, AudioSourceResolver, DspSettings, PlaybackSnapshot, PlaybackStatus,
+    ResolvedAudioStream, Track,
 };
 use llm_storage::{CachedAudioEntry, CachedAudioMeta, DiskLruCache};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -32,8 +33,8 @@ use crate::dsp::MasterDspChain;
 use crate::pitch_tempo::PitchTempoProcessor;
 use crate::visualizer::{VizAnalyzer, VIZ_BANDS};
 
-const RING_BUFFER_SECONDS: usize = 4;
-const PREBUFFER_MS: usize = 250;
+const RING_BUFFER_MS: usize = 160;
+const PREBUFFER_MS: usize = 60;
 const NO_SEEK_MS: u64 = u64::MAX;
 const NO_AB_MS: u64 = u64::MAX;
 const PREFETCH_TTL: Duration = Duration::from_secs(15 * 60);
@@ -54,6 +55,7 @@ struct DeckMetrics {
     underrun_count: AtomicU64,
     pcm_buffered_samples: AtomicU64,
     speed_bits: AtomicU32,
+    detected_duration_ms: AtomicU64,
     decode_error: Mutex<Option<String>>,
 }
 
@@ -70,6 +72,7 @@ impl DeckMetrics {
             underrun_count: AtomicU64::new(0),
             pcm_buffered_samples: AtomicU64::new(0),
             speed_bits: AtomicU32::new(speed.to_bits()),
+            detected_duration_ms: AtomicU64::new(0),
             decode_error: Mutex::new(None),
         }
     }
@@ -91,9 +94,11 @@ struct SharedControl {
     volume_bits: AtomicU32,
     muted: AtomicBool,
     dsp_gen: AtomicU64,
+    pitch_tempo_gen: AtomicU64,
     dsp_settings: Mutex<DspSettings>,
     ab_a_ms: AtomicU64,
     ab_b_ms: AtomicU64,
+    preferred_codec: AtomicU8,
 }
 
 impl SharedControl {
@@ -102,9 +107,11 @@ impl SharedControl {
             volume_bits: AtomicU32::new(volume.to_bits()),
             muted: AtomicBool::new(false),
             dsp_gen: AtomicU64::new(1),
+            pitch_tempo_gen: AtomicU64::new(1),
             dsp_settings: Mutex::new(DspSettings::default()),
             ab_a_ms: AtomicU64::new(NO_AB_MS),
             ab_b_ms: AtomicU64::new(NO_AB_MS),
+            preferred_codec: AtomicU8::new(0),
         }
     }
 }
@@ -130,8 +137,6 @@ struct CrossfadeProgress {
 
 struct EngineState {
     next_session_id: u64,
-    volume: f32,
-    muted: bool,
     status: PlaybackStatus,
     current_track: Option<Track>,
     codec_label: String,
@@ -212,8 +217,6 @@ impl AudioEngine {
             resolver,
             state: Arc::new(Mutex::new(EngineState {
                 next_session_id: 1,
-                volume: 0.85,
-                muted: false,
                 status: PlaybackStatus::Idle,
                 current_track: None,
                 codec_label: String::new(),
@@ -250,15 +253,50 @@ impl AudioEngine {
     }
 
     pub fn apply_dsp_settings(&self, settings: DspSettings) {
-        if let Ok(mut st) = self.shared.dsp_settings.lock() {
+        let (mixer_changed, pt_changed) = if let Ok(mut st) = self.shared.dsp_settings.lock() {
+            let prev = *st;
+            let mixer_changed = prev.eq_enabled != settings.eq_enabled
+                || prev.eq_gains_db != settings.eq_gains_db
+                || (prev.preamp_db - settings.preamp_db).abs() > 1e-4
+                || prev.limiter_enabled != settings.limiter_enabled
+                || prev.loudness_normalize != settings.loudness_normalize;
+            let pt_changed = (prev.playback_speed - settings.playback_speed).abs() > 1e-4
+                || prev.pitch_semitones != settings.pitch_semitones
+                || prev.pitch_preserve_formant != settings.pitch_preserve_formant
+                || prev.skip_silence != settings.skip_silence;
             *st = settings;
+            (mixer_changed, pt_changed)
+        } else {
+            (false, false)
+        };
+        if mixer_changed {
+            self.shared.dsp_gen.fetch_add(1, Ordering::Release);
         }
-        self.shared.dsp_gen.fetch_add(1, Ordering::Release);
+        if pt_changed {
+            self.shared.pitch_tempo_gen.fetch_add(1, Ordering::Release);
+        }
         let st = self.state.lock().unwrap();
         if let Some(ref sess) = st.session {
             sess.metrics
                 .speed_bits
                 .store(settings.playback_speed.clamp(0.5, 2.0).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_preferred_codec(&self, pref: AudioCodecPreference) {
+        let code = match pref {
+            AudioCodecPreference::Auto => 0,
+            AudioCodecPreference::Opus => 1,
+            AudioCodecPreference::Aac => 2,
+        };
+        self.shared.preferred_codec.store(code, Ordering::Relaxed);
+    }
+
+    fn current_preferred_codec(&self) -> AudioCodecPreference {
+        match self.shared.preferred_codec.load(Ordering::Relaxed) {
+            1 => AudioCodecPreference::Opus,
+            2 => AudioCodecPreference::Aac,
+            _ => AudioCodecPreference::Auto,
         }
     }
 
@@ -279,28 +317,36 @@ impl AudioEngine {
         }
     }
 
-    /// Drains audio samples from the mixer's lock-free ringbuffer and returns 48 FFT bands + bass.
+    /// Drains all currently buffered audio samples from the mixer's lock-free ringbuffer
+    /// and returns 48 FFT bands + bass energy reflecting live playback.
     pub fn poll_viz_bands(&self) -> Option<([f32; VIZ_BANDS], f32)> {
         let mut tmp = [0.0f32; 2048];
-        let mut count = 0usize;
+        let mut total_count = 0usize;
+        let mut analyzer = self.viz_analyzer.lock().unwrap();
         {
             let Ok(mut cons) = self.viz_cons.try_lock() else {
                 return None;
             };
-            while count < tmp.len() {
-                if let Some(s) = cons.try_pop() {
-                    tmp[count] = s;
-                    count += 1;
-                } else {
+            loop {
+                let mut count = 0usize;
+                while count < tmp.len() {
+                    if let Some(s) = cons.try_pop() {
+                        tmp[count] = s;
+                        count += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if count == 0 {
                     break;
                 }
+                analyzer.push_samples(&tmp[..count]);
+                total_count += count;
             }
         }
-        if count == 0 {
+        if total_count == 0 {
             return None;
         }
-        let mut analyzer = self.viz_analyzer.lock().unwrap();
-        analyzer.push_samples(&tmp[..count]);
         Some(analyzer.compute_bands())
     }
 
@@ -331,10 +377,11 @@ impl AudioEngine {
         let resolver = Arc::clone(&self.resolver);
         let prefetch_cache = Arc::clone(&self.prefetch_cache);
         let prefetch_in_flight = Arc::clone(&self.prefetch_in_flight);
+        let pref = self.current_preferred_codec();
 
         self.rt.spawn(async move {
             let vid = video_id.clone();
-            let resolved = Self::resolve_with_fallback(&resolver, &vid).await;
+            let resolved = Self::resolve_with_fallback(&resolver, &vid, pref).await;
             if let Ok(stream) = resolved {
                 let mut pc = prefetch_cache.lock().unwrap();
                 pc.insert(
@@ -352,22 +399,24 @@ impl AudioEngine {
     async fn resolve_with_fallback(
         resolver: &Arc<dyn AudioSourceResolver>,
         video_id: &str,
+        pref: AudioCodecPreference,
     ) -> Result<ResolvedAudioStream, String> {
-        let opus_res = {
+        let prefer_aac_first = pref == AudioCodecPreference::Aac;
+        let first_res = {
             let res_clone = Arc::clone(resolver);
             let vid = video_id.to_string();
-            tokio::task::spawn_blocking(move || res_clone.resolve(&vid, false)).await
+            tokio::task::spawn_blocking(move || res_clone.resolve(&vid, prefer_aac_first)).await
         };
-        match opus_res {
+        match first_res {
             Ok(Ok(stream)) => Ok(stream),
-            Ok(Err(opus_err)) => {
+            Ok(Err(first_err)) => {
                 let res_clone = Arc::clone(resolver);
                 let vid = video_id.to_string();
-                match tokio::task::spawn_blocking(move || res_clone.resolve(&vid, true)).await {
-                    Ok(Ok(aac_stream)) => Ok(aac_stream),
-                    Ok(Err(aac_err)) => Err(format!(
-                        "URL resolve failed: {} / AAC fallback: {}",
-                        opus_err, aac_err
+                match tokio::task::spawn_blocking(move || res_clone.resolve(&vid, !prefer_aac_first)).await {
+                    Ok(Ok(fallback_stream)) => Ok(fallback_stream),
+                    Ok(Err(fallback_err)) => Err(format!(
+                        "URL resolve failed: {} / fallback: {}",
+                        first_err, fallback_err
                     )),
                     Err(e) => Err(format!("Resolver task panicked: {}", e)),
                 }
@@ -439,8 +488,9 @@ impl AudioEngine {
         let out_rate = self.out_rate;
         let out_channels = self.out_channels;
 
+        let pref = self.current_preferred_codec();
         let task = self.rt.spawn(async move {
-            let resolved = match Self::resolve_with_fallback(&resolver, &track.id).await {
+            let resolved = match Self::resolve_with_fallback(&resolver, &track.id, pref).await {
                 Ok(stream) => stream,
                 Err(err) => {
                     Self::set_session_error(&state_arc, session_id, err);
@@ -503,7 +553,8 @@ impl AudioEngine {
             (metrics, xf)
         };
 
-        let rb = HeapRb::<f32>::new(out_rate as usize * out_channels * RING_BUFFER_SECONDS);
+        let rb_samples = ((out_rate as usize * out_channels * RING_BUFFER_MS) / 1000).max(out_channels * 2048);
+        let rb = HeapRb::<f32>::new(rb_samples);
         let (prod, cons) = rb.split();
         {
             let mut cp = cmd_prod.lock().unwrap();
@@ -668,6 +719,10 @@ impl AudioEngine {
             (metrics, xf)
         };
 
+        if let Some(d) = resolved.duration_secs.filter(|&d| d > 0) {
+            metrics.detected_duration_ms.store(d * 1000, Ordering::Relaxed);
+        }
+
         let cache = Arc::new(ChunkedRangeCache::new(resolved.size));
         let dl_shared = Arc::clone(&cache.shared);
         let dl_notify = Arc::clone(&cache.notify);
@@ -694,7 +749,8 @@ impl AudioEngine {
             }
         });
 
-        let rb = HeapRb::<f32>::new(out_rate as usize * out_channels * RING_BUFFER_SECONDS);
+        let rb_samples = ((out_rate as usize * out_channels * RING_BUFFER_MS) / 1000).max(out_channels * 2048);
+        let rb = HeapRb::<f32>::new(rb_samples);
         let (prod, cons) = rb.split();
         {
             let mut cp = cmd_prod.lock().unwrap();
@@ -841,8 +897,13 @@ impl AudioEngine {
     pub fn seek(&self, target_secs: f64) {
         let st = self.state.lock().unwrap();
         if let Some(ref sess) = st.session {
-            let ms = (target_secs.max(0.0) * 1000.0).round() as u64;
+            let clamped = target_secs.max(0.0);
+            let ms = (clamped * 1000.0).round() as u64;
             sess.metrics.pending_seek_ms.store(ms, Ordering::Release);
+            let new_milli = (clamped * self.out_rate as f64 * 1000.0).round() as u64;
+            sess.metrics
+                .played_milli_frames
+                .store(new_milli, Ordering::Relaxed);
         }
     }
 
@@ -851,14 +912,14 @@ impl AudioEngine {
         self.shared
             .volume_bits
             .store(clamped.to_bits(), Ordering::Relaxed);
-        let mut st = self.state.lock().unwrap();
-        st.volume = clamped;
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.muted.store(muted, Ordering::Relaxed);
     }
 
     pub fn toggle_mute(&self) {
-        let mut st = self.state.lock().unwrap();
-        st.muted = !st.muted;
-        self.shared.muted.store(st.muted, Ordering::Relaxed);
+        self.shared.muted.fetch_xor(true, Ordering::Relaxed);
     }
 
     pub fn stop(&self) {
@@ -873,11 +934,19 @@ impl AudioEngine {
 
     pub fn snapshot(&self) -> PlaybackSnapshot {
         let st = self.state.lock().unwrap();
-        let duration_secs = st
+        let track_dur = st
             .current_track
             .as_ref()
             .and_then(|t| t.duration_secs)
-            .unwrap_or(0) as f64;
+            .filter(|&d| d > 0)
+            .map(|d| d as f64);
+        let detected_dur = st
+            .session
+            .as_ref()
+            .map(|s| s.metrics.detected_duration_ms.load(Ordering::Relaxed))
+            .filter(|&ms| ms > 0)
+            .map(|ms| ms as f64 / 1000.0);
+        let duration_secs = track_dur.or(detected_dur).unwrap_or(0.0);
 
         let out_rate = self.out_rate.max(1) as f64;
         let out_ch = self.out_channels.max(1) as f64;
@@ -904,8 +973,8 @@ impl AudioEngine {
             current_track: st.current_track.clone(),
             position_secs,
             duration_secs,
-            volume: st.volume,
-            muted: st.muted,
+            volume: f32::from_bits(self.shared.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0),
+            muted: self.shared.muted.load(Ordering::Relaxed),
             codec_label: st.codec_label.clone(),
             buffered_secs,
             underrun_count,
@@ -973,6 +1042,11 @@ struct MixerCallbackState {
     dsp: MasterDspChain,
     last_dsp_gen: u64,
     channels: usize,
+    pause_gain: f32,
+    pause_fade_step: f32,
+    was_fully_paused: bool,
+    smoothed_vol: f32,
+    vol_smooth_alpha: f32,
 }
 
 impl MixerCallbackState {
@@ -1008,6 +1082,8 @@ impl MixerCallbackState {
                         self.xfade = None;
                         self.active = Some(MixerDeckSlot { cons, metrics });
                         self.dsp.reset_state();
+                        self.pause_gain = 0.0;
+                        self.was_fully_paused = true;
                     }
                 }
                 MixerCommand::StopAll => {
@@ -1016,6 +1092,8 @@ impl MixerCallbackState {
                     let prev_act = self.active.take();
                     self.recycle_slot(prev_act);
                     self.xfade = None;
+                    self.pause_gain = 0.0;
+                    self.was_fully_paused = true;
                 }
             }
         }
@@ -1032,10 +1110,41 @@ impl MixerCallbackState {
     }
 
     fn render_frame(&mut self) -> (f32, f32) {
+        let target_vol = if self.shared.muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            f32::from_bits(self.shared.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+        };
+        self.smoothed_vol += self.vol_smooth_alpha * (target_vol - self.smoothed_vol);
+
         let active_ready = self
             .active
             .as_ref()
             .is_some_and(|a| a.metrics.prebuffered.load(Ordering::Acquire));
+        let active_paused = self
+            .active
+            .as_ref()
+            .is_none_or(|a| a.metrics.paused.load(Ordering::Relaxed));
+
+        // Handle clean micro-fade-out & freeze DSP state while paused (no crackle on resume).
+        if active_ready && active_paused && self.outgoing.is_none() {
+            if self.pause_gain > 0.0 {
+                let (act_l, act_r) = pop_deck_frame_force(self.active.as_mut(), self.channels);
+                self.pause_gain = (self.pause_gain - self.pause_fade_step).max(0.0);
+                let (dsp_l, dsp_r) =
+                    self.dsp
+                        .process_frame(act_l * self.pause_gain, act_r * self.pause_gain);
+                if self.pause_gain == 0.0 {
+                    self.dsp.reset_filters();
+                    self.was_fully_paused = true;
+                }
+                return (
+                    (dsp_l * self.smoothed_vol).clamp(-0.99, 0.99),
+                    (dsp_r * self.smoothed_vol).clamp(-0.99, 0.99),
+                );
+            }
+            return (0.0, 0.0);
+        }
 
         let (out_gain, in_gain) = if let Some(ref mut xf) = self.xfade {
             if active_ready {
@@ -1049,8 +1158,14 @@ impl MixerCallbackState {
             (0.0, 1.0)
         };
 
-        let (act_l, act_r) = if active_ready {
-            pop_deck_frame(self.active.as_mut(), self.channels)
+        let (act_l, act_r) = if active_ready && !active_paused {
+            if self.was_fully_paused {
+                self.dsp.reset_filters();
+                self.was_fully_paused = false;
+            }
+            self.pause_gain = (self.pause_gain + self.pause_fade_step).min(1.0);
+            let (l, r) = pop_deck_frame(self.active.as_mut(), self.channels);
+            (l * self.pause_gain, r * self.pause_gain)
         } else {
             (0.0, 0.0)
         };
@@ -1070,22 +1185,40 @@ impl MixerCallbackState {
 
         let (dsp_l, dsp_r) = self.dsp.process_frame(mixed_l, mixed_r);
 
-        // Feed lock-free mono downmix to visualizer (pre-volume or post-DSP)
-        let active_playing = self
-            .active
-            .as_ref()
-            .is_some_and(|a| active_ready && !a.metrics.paused.load(Ordering::Relaxed));
-        if active_playing {
+        // Feed lock-free mono downmix to visualizer (pre-volume, post-DSP)
+        if active_ready && !active_paused {
             let _ = self.viz_prod.try_push(0.5 * (dsp_l + dsp_r));
         }
 
-        let vol = if self.shared.muted.load(Ordering::Relaxed) {
-            0.0
-        } else {
-            f32::from_bits(self.shared.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
-        };
+        (
+            (dsp_l * self.smoothed_vol).clamp(-0.99, 0.99),
+            (dsp_r * self.smoothed_vol).clamp(-0.99, 0.99),
+        )
+    }
+}
 
-        (dsp_l * vol, dsp_r * vol)
+#[inline]
+fn pop_deck_frame_force(slot_opt: Option<&mut MixerDeckSlot>, channels: usize) -> (f32, f32) {
+    let Some(slot) = slot_opt else {
+        return (0.0, 0.0);
+    };
+    let occupied = slot.cons.occupied_len();
+    if occupied >= channels {
+        let l = slot.cons.try_pop().unwrap_or(0.0);
+        let r = if channels >= 2 {
+            slot.cons.try_pop().unwrap_or(l)
+        } else {
+            l
+        };
+        for _ in 2..channels {
+            let _ = slot.cons.try_pop();
+        }
+        slot.metrics
+            .pcm_buffered_samples
+            .store(slot.cons.occupied_len() as u64, Ordering::Relaxed);
+        (l, r)
+    } else {
+        (0.0, 0.0)
     }
 }
 
@@ -1208,6 +1341,11 @@ fn run_mixer_owner(
     let out_rate = cfg.sample_rate.0.max(8000);
     let out_channels = (cfg.channels as usize).max(1);
 
+    let init_vol = if shared.muted.load(Ordering::Relaxed) {
+        0.0
+    } else {
+        f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    };
     let mixer = MixerCallbackState {
         shared,
         cmd_cons,
@@ -1219,6 +1357,11 @@ fn run_mixer_owner(
         dsp: MasterDspChain::new(out_rate),
         last_dsp_gen: 0,
         channels: out_channels,
+        pause_gain: 0.0,
+        pause_fade_step: 1.0 / (out_rate as f32 * 0.010).max(64.0),
+        was_fully_paused: true,
+        smoothed_vol: init_vol,
+        vol_smooth_alpha: 1.0 - (-1.0 / (0.005 * out_rate as f32)).exp(),
     };
 
     let stream_res = match sample_format {
@@ -1266,7 +1409,7 @@ fn push_interleaved_samples(
         }
 
         if idx < samples.len() {
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 }
@@ -1329,6 +1472,22 @@ fn decode_deck<M: MediaSource + 'static>(
         .unwrap_or(2)
         .min(2);
 
+    if metrics.detected_duration_ms.load(Ordering::Relaxed) == 0 {
+        if let Some(n_frames) = track.codec_params.n_frames {
+            let dur_secs = time_base
+                .map(|tb| {
+                    let t = tb.calc_time(n_frames);
+                    t.seconds as f64 + t.frac
+                })
+                .unwrap_or_else(|| n_frames as f64 / source_rate.max(1) as f64);
+            if dur_secs > 0.0 {
+                metrics
+                    .detected_duration_ms
+                    .store((dur_secs * 1000.0).round() as u64, Ordering::Relaxed);
+            }
+        }
+    }
+
     let mut resampler = if out_rate != source_rate {
         match FftFixedInOut::<f32>::new(source_rate as usize, out_rate as usize, 1024, out_channels)
         {
@@ -1387,7 +1546,7 @@ fn decode_deck<M: MediaSource + 'static>(
     let mut pt_out = Vec::new();
 
     let prebuffer_target_samples = (out_rate as usize * out_channels * PREBUFFER_MS) / 1000;
-    let mut last_dsp_gen = 0u64;
+    let mut last_pt_gen = u64::MAX;
     let mut skip_silence_enabled = false;
     let mut silent_frames_streak: usize = 0;
 
@@ -1396,13 +1555,17 @@ fn decode_deck<M: MediaSource + 'static>(
             break;
         }
 
-        // Sync DSP speed/pitch/skip-silence params if updated
-        let dsp_gen = shared.dsp_gen.load(Ordering::Acquire);
-        if dsp_gen != last_dsp_gen {
-            if let Ok(dsp_st) = shared.dsp_settings.try_lock() {
-                pitch_tempo.set_params(dsp_st.playback_speed, dsp_st.pitch_semitones);
+        // Sync speed/pitch/formant/skip-silence params only when pitch_tempo_gen changes
+        let pt_gen = shared.pitch_tempo_gen.load(Ordering::Acquire);
+        if pt_gen != last_pt_gen {
+            if let Ok(dsp_st) = shared.dsp_settings.lock() {
+                pitch_tempo.set_params(
+                    dsp_st.playback_speed,
+                    dsp_st.pitch_semitones,
+                    dsp_st.pitch_preserve_formant,
+                );
                 skip_silence_enabled = dsp_st.skip_silence;
-                last_dsp_gen = dsp_gen;
+                last_pt_gen = pt_gen;
             }
         }
 
@@ -1651,6 +1814,11 @@ fn emit_processed_chunk(
 
     pitch_tempo.process(pcm, pt_out);
     if !pt_out.is_empty() {
-        push_interleaved_samples(prod, pt_out, metrics, prebuffer_target_samples);
+        push_interleaved_samples(
+            prod,
+            pt_out,
+            metrics,
+            prebuffer_target_samples,
+        );
     }
 }

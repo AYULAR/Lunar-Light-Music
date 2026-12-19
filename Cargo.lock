@@ -2530,6 +2530,7 @@ name = "llm-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "libc",
  "llm-core",
  "llm-storage",
  "opus",

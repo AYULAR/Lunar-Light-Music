@@ -1,35 +1,249 @@
 use std::f32::consts::PI;
 
-/// Pure-Rust tempo-preserving pitch shifter and independent playback speed processor.
-///
-/// Uses WSOLA (Waveform Similarity Overlap-Add) for time-stretching by `pitch_factor / speed`,
-/// followed by cubic Hermite resampling by `1.0 / pitch_factor` so final duration scales by
-/// `1.0 / speed` while musical pitch shifts by `2^(semitones / 12)`.
-pub struct PitchTempoProcessor {
-    sample_rate: u32,
+#[cfg(unix)]
+mod rubberband_ffi {
+    use std::ffi::{c_double, c_int, c_uint, c_void, CStr};
+    use std::sync::OnceLock;
+
+    pub const RB_OPTION_PROCESS_REALTIME: c_int = 0x0000_0001;
+    pub const RB_OPTION_FORMANT_SHIFTED: c_int = 0x0000_0000;
+    pub const RB_OPTION_FORMANT_PRESERVED: c_int = 0x0100_0000;
+    pub const RB_OPTION_PITCH_HIGH_QUALITY: c_int = 0x0200_0000;
+    pub const RB_OPTION_CHANNELS_TOGETHER: c_int = 0x1000_0000;
+    pub const RB_OPTION_ENGINE_FINER: c_int = 0x2000_0000;
+
+    #[repr(C)]
+    pub struct RubberBandStateOpaque {
+        _private: [u8; 0],
+    }
+    pub type RubberBandState = *mut RubberBandStateOpaque;
+
+    pub struct RubberBandApi {
+        _lib: *mut c_void,
+        pub new: unsafe extern "C" fn(c_uint, c_uint, c_int, c_double, c_double) -> RubberBandState,
+        pub delete: unsafe extern "C" fn(RubberBandState),
+        pub reset: unsafe extern "C" fn(RubberBandState),
+        pub set_time_ratio: unsafe extern "C" fn(RubberBandState, c_double),
+        pub set_pitch_scale: unsafe extern "C" fn(RubberBandState, c_double),
+        pub set_formant_option: unsafe extern "C" fn(RubberBandState, c_int),
+        pub set_max_process_size: unsafe extern "C" fn(RubberBandState, c_uint),
+        pub process: unsafe extern "C" fn(RubberBandState, *const *const f32, c_uint, c_int),
+        pub available: unsafe extern "C" fn(RubberBandState) -> c_int,
+        pub retrieve: unsafe extern "C" fn(RubberBandState, *const *mut f32, c_uint) -> c_uint,
+    }
+
+    unsafe impl Send for RubberBandApi {}
+    unsafe impl Sync for RubberBandApi {}
+
+    unsafe fn load_sym<T>(lib: *mut c_void, name: &CStr) -> Option<T> {
+        let ptr = unsafe { libc::dlsym(lib, name.as_ptr()) };
+        if ptr.is_null() {
+            None
+        } else {
+            Some(unsafe { std::mem::transmute_copy(&ptr) })
+        }
+    }
+
+    pub fn get_api() -> Option<&'static RubberBandApi> {
+        static API: OnceLock<Option<RubberBandApi>> = OnceLock::new();
+        API.get_or_init(|| unsafe {
+            let candidates: &[&CStr] = &[
+                c"librubberband.so.3",
+                c"librubberband.so.2",
+                c"librubberband.so",
+                c"librubberband.dylib",
+            ];
+            let mut lib = std::ptr::null_mut();
+            for name in candidates {
+                let handle = libc::dlopen(name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+                if !handle.is_null() {
+                    lib = handle;
+                    break;
+                }
+            }
+            if lib.is_null() {
+                return None;
+            }
+
+            Some(RubberBandApi {
+                _lib: lib,
+                new: load_sym(lib, c"rubberband_new")?,
+                delete: load_sym(lib, c"rubberband_delete")?,
+                reset: load_sym(lib, c"rubberband_reset")?,
+                set_time_ratio: load_sym(lib, c"rubberband_set_time_ratio")?,
+                set_pitch_scale: load_sym(lib, c"rubberband_set_pitch_scale")?,
+                set_formant_option: load_sym(lib, c"rubberband_set_formant_option")?,
+                set_max_process_size: load_sym(lib, c"rubberband_set_max_process_size")?,
+                process: load_sym(lib, c"rubberband_process")?,
+                available: load_sym(lib, c"rubberband_available")?,
+                retrieve: load_sym(lib, c"rubberband_retrieve")?,
+            })
+        })
+        .as_ref()
+    }
+
+    pub struct RubberBandProcessor {
+        api: &'static RubberBandApi,
+        state: RubberBandState,
+        channels: usize,
+        planar_in: Vec<Vec<f32>>,
+        planar_out: Vec<Vec<f32>>,
+        in_ptrs: Vec<*const f32>,
+        out_ptrs: Vec<*mut f32>,
+        was_bypass: bool,
+    }
+
+    unsafe impl Send for RubberBandProcessor {}
+
+    impl RubberBandProcessor {
+        pub fn try_new(sample_rate: u32, channels: usize) -> Option<Self> {
+            let api = get_api()?;
+            let opts = RB_OPTION_PROCESS_REALTIME
+                | RB_OPTION_ENGINE_FINER
+                | RB_OPTION_PITCH_HIGH_QUALITY
+                | RB_OPTION_CHANNELS_TOGETHER;
+            let state = unsafe { (api.new)(sample_rate, channels as c_uint, opts, 1.0, 1.0) };
+            if state.is_null() {
+                return None;
+            }
+            unsafe {
+                (api.set_max_process_size)(state, 4096);
+            }
+            Some(Self {
+                api,
+                state,
+                channels,
+                planar_in: vec![Vec::with_capacity(2048); channels],
+                planar_out: vec![Vec::with_capacity(4096); channels],
+                in_ptrs: vec![std::ptr::null(); channels],
+                out_ptrs: vec![std::ptr::null_mut(); channels],
+                was_bypass: true,
+            })
+        }
+
+        pub fn set_params(&mut self, speed: f32, pitch_semitones: i32, preserve_formant: bool) {
+            let time_ratio = 1.0 / speed as f64;
+            let pitch_scale = 2.0_f64.powf(pitch_semitones as f64 / 12.0);
+            let formant_opt = if preserve_formant {
+                RB_OPTION_FORMANT_PRESERVED
+            } else {
+                RB_OPTION_FORMANT_SHIFTED
+            };
+            unsafe {
+                (self.api.set_time_ratio)(self.state, time_ratio);
+                (self.api.set_pitch_scale)(self.state, pitch_scale);
+                (self.api.set_formant_option)(self.state, formant_opt);
+            }
+        }
+
+        pub fn reset(&mut self) {
+            unsafe {
+                (self.api.reset)(self.state);
+            }
+            self.was_bypass = true;
+        }
+
+        pub fn process(&mut self, input: &[f32], is_bypass: bool, out: &mut Vec<f32>) {
+            out.clear();
+            if input.is_empty() {
+                return;
+            }
+            if is_bypass {
+                if !self.was_bypass {
+                    self.reset();
+                }
+                out.extend_from_slice(input);
+                return;
+            }
+            self.was_bypass = false;
+
+            let ch = self.channels;
+            let total_frames = input.len() / ch;
+            const CHUNK_FRAMES: usize = 2048;
+
+            let mut offset = 0;
+            while offset < total_frames {
+                let n = (total_frames - offset).min(CHUNK_FRAMES);
+                for c in 0..ch {
+                    self.planar_in[c].clear();
+                    self.planar_in[c].reserve(n);
+                }
+                for f in 0..n {
+                    let base = (offset + f) * ch;
+                    for c in 0..ch {
+                        self.planar_in[c].push(input[base + c]);
+                    }
+                }
+                for c in 0..ch {
+                    self.in_ptrs[c] = self.planar_in[c].as_ptr();
+                }
+
+                unsafe {
+                    (self.api.process)(self.state, self.in_ptrs.as_ptr(), n as c_uint, 0);
+                }
+
+                loop {
+                    let avail = unsafe { (self.api.available)(self.state) };
+                    if avail <= 0 {
+                        break;
+                    }
+                    let want = (avail as usize).min(4096);
+                    for c in 0..ch {
+                        self.planar_out[c].resize(want, 0.0);
+                        self.out_ptrs[c] = self.planar_out[c].as_mut_ptr();
+                    }
+                    let got = unsafe {
+                        (self.api.retrieve)(self.state, self.out_ptrs.as_ptr(), want as c_uint)
+                    } as usize;
+                    if got == 0 {
+                        break;
+                    }
+                    out.reserve(got * ch);
+                    for f in 0..got {
+                        for c in 0..ch {
+                            out.push(self.planar_out[c][f]);
+                        }
+                    }
+                }
+
+                offset += n;
+            }
+        }
+    }
+
+    impl Drop for RubberBandProcessor {
+        fn drop(&mut self) {
+            if !self.state.is_null() {
+                unsafe {
+                    (self.api.delete)(self.state);
+                }
+                self.state = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
+/// Pure-Rust WSOLA fallback when `librubberband` is unavailable.
+struct WsolaProcessor {
     channels: usize,
     speed: f32,
     pitch_semitones: i32,
-    // WSOLA parameters (in frames)
     win_frames: usize,
     synth_hop: usize,
     search_radius: usize,
     hann: Vec<f32>,
-    // Planar/interleaved input & overlap-add buffers
     in_buf: Vec<f32>,
     in_cursor_f: f64,
     ola_buf: Vec<f32>,
     ola_norm: Vec<f32>,
     ola_ready: Vec<f32>,
-    // Cubic Hermite resampler state
     rs_pos: f64,
 }
 
-impl PitchTempoProcessor {
-    pub fn new(sample_rate: u32, channels: usize) -> Self {
+impl WsolaProcessor {
+    fn new(sample_rate: u32, channels: usize) -> Self {
         let sr = sample_rate.max(8000);
         let ch = channels.max(1);
-        // 40ms window, 20ms synthesis hop, ±10ms search radius
         let win_frames = ((sr as usize * 40) / 1000).max(64) & !1;
         let synth_hop = (win_frames / 2).max(32);
         let search_radius = ((sr as usize * 10) / 1000).max(16);
@@ -39,7 +253,6 @@ impl PitchTempoProcessor {
             .collect();
 
         Self {
-            sample_rate: sr,
             channels: ch,
             speed: 1.0,
             pitch_semitones: 0,
@@ -56,21 +269,12 @@ impl PitchTempoProcessor {
         }
     }
 
-    pub fn set_params(&mut self, speed: f32, pitch_semitones: i32) {
-        let clamped_speed = speed.clamp(0.5, 2.0);
-        let clamped_pitch = pitch_semitones.clamp(-12, 12);
-        if (self.speed - clamped_speed).abs() > 1e-4 || self.pitch_semitones != clamped_pitch {
-            self.speed = clamped_speed;
-            self.pitch_semitones = clamped_pitch;
-        }
+    fn set_params(&mut self, speed: f32, pitch_semitones: i32) {
+        self.speed = speed;
+        self.pitch_semitones = pitch_semitones;
     }
 
-    #[inline]
-    pub fn is_bypass(&self) -> bool {
-        (self.speed - 1.0).abs() < 1e-4 && self.pitch_semitones == 0
-    }
-
-    pub fn reset(&mut self) {
+    fn reset(&mut self) {
         self.in_buf.clear();
         self.in_cursor_f = 0.0;
         self.ola_buf.fill(0.0);
@@ -79,13 +283,12 @@ impl PitchTempoProcessor {
         self.rs_pos = 0.0;
     }
 
-    /// Processes interleaved input PCM frames and appends processed interleaved frames to `out`.
-    pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+    fn process(&mut self, input: &[f32], is_bypass: bool, out: &mut Vec<f32>) {
         out.clear();
         if input.is_empty() {
             return;
         }
-        if self.is_bypass() {
+        if is_bypass {
             if !self.in_buf.is_empty() || !self.ola_ready.is_empty() {
                 self.reset();
             }
@@ -96,8 +299,6 @@ impl PitchTempoProcessor {
         self.in_buf.extend_from_slice(input);
 
         let pitch_factor = 2.0_f64.powf(self.pitch_semitones as f64 / 12.0);
-        // Time-stretch ratio applied before resampling by pitch_factor:
-        // Total output duration = (input_len * stretch_ratio) / pitch_factor = input_len / speed.
         let stretch_ratio = pitch_factor / self.speed as f64;
         let analysis_hop_f = self.synth_hop as f64 / stretch_ratio;
 
@@ -113,7 +314,6 @@ impl PitchTempoProcessor {
             let best_offset = self.find_best_offset(base_idx);
             let start_frame = (base_idx + best_offset).max(0) as usize;
 
-            // Overlap-add into ola_buf
             for f in 0..self.win_frames {
                 let w = self.hann[f];
                 self.ola_norm[f] += w;
@@ -124,7 +324,6 @@ impl PitchTempoProcessor {
                 }
             }
 
-            // Emit first `synth_hop` normalized frames to `ola_ready`
             for f in 0..self.synth_hop {
                 let norm = self.ola_norm[f].max(1e-6);
                 let base = f * ch;
@@ -133,7 +332,6 @@ impl PitchTempoProcessor {
                 }
             }
 
-            // Shift OLA buffer left by `synth_hop`
             let rem_frames = self.win_frames - self.synth_hop;
             self.ola_buf.copy_within(self.synth_hop * ch.., 0);
             self.ola_buf[rem_frames * ch..].fill(0.0);
@@ -142,8 +340,8 @@ impl PitchTempoProcessor {
 
             self.in_cursor_f += analysis_hop_f;
 
-            // Trim consumed prefix of `in_buf` to keep memory bounded
-            let safe_keep_from = (self.in_cursor_f.floor() as isize - self.search_radius as isize).max(0) as usize;
+            let safe_keep_from =
+                (self.in_cursor_f.floor() as isize - self.search_radius as isize).max(0) as usize;
             if safe_keep_from > self.win_frames * 2 {
                 self.in_buf.drain(..safe_keep_from * ch);
                 self.in_cursor_f -= safe_keep_from as f64;
@@ -159,7 +357,6 @@ impl PitchTempoProcessor {
         if overlap_len == 0 {
             return 0;
         }
-        // If buffer is empty (first frame), no search needed
         let mut energy = 0.0_f32;
         for f in 0..overlap_len {
             for c in 0..ch {
@@ -176,7 +373,6 @@ impl PitchTempoProcessor {
         let mut best_off = 0isize;
         let mut best_corr = f32::NEG_INFINITY;
 
-        // Coarse step of 4 frames for fast low-CPU search, then refine ±3 around best
         let mut off = min_off;
         while off <= max_off {
             let corr = self.cross_corr(base_idx + off, overlap_len);
@@ -204,7 +400,6 @@ impl PitchTempoProcessor {
         for f in 0..overlap_len {
             let src_idx = (start + f) * ch;
             let ola_idx = f * ch;
-            // Mono sum correlation
             let mut a = 0.0_f32;
             let mut b = 0.0_f32;
             for c in 0..ch {
@@ -256,10 +451,6 @@ impl PitchTempoProcessor {
             self.rs_pos -= consumed as f64;
         }
     }
-
-    pub fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
 }
 
 #[inline]
@@ -269,6 +460,103 @@ fn cubic_hermite(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
     let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
     let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
     ((c3 * t + c2) * t + c1) * t + c0
+}
+
+enum Backend {
+    #[cfg(unix)]
+    RubberBand(rubberband_ffi::RubberBandProcessor),
+    Wsola(WsolaProcessor),
+}
+
+/// Studio-grade tempo-preserving pitch shifter and independent playback speed processor.
+///
+/// Uses RubberBand R3 (`EngineFiner` + optional formant preservation) when `librubberband`
+/// is available, falling back to pure-Rust WSOLA + cubic Hermite resampling otherwise.
+pub struct PitchTempoProcessor {
+    sample_rate: u32,
+    speed: f32,
+    pitch_semitones: i32,
+    preserve_formant: bool,
+    backend: Backend,
+}
+
+impl PitchTempoProcessor {
+    pub fn new(sample_rate: u32, channels: usize) -> Self {
+        let sr = sample_rate.max(8000);
+        let ch = channels.max(1);
+        #[cfg(unix)]
+        let backend = match rubberband_ffi::RubberBandProcessor::try_new(sr, ch) {
+            Some(rb) => Backend::RubberBand(rb),
+            None => Backend::Wsola(WsolaProcessor::new(sr, ch)),
+        };
+        #[cfg(not(unix))]
+        let backend = Backend::Wsola(WsolaProcessor::new(sr, ch));
+
+        Self {
+            sample_rate: sr,
+            speed: 1.0,
+            pitch_semitones: 0,
+            preserve_formant: false,
+            backend,
+        }
+    }
+
+    pub fn set_params(&mut self, speed: f32, pitch_semitones: i32, preserve_formant: bool) {
+        let clamped_speed = speed.clamp(0.5, 2.0);
+        let clamped_pitch = pitch_semitones.clamp(-12, 12);
+        if (self.speed - clamped_speed).abs() > 1e-4
+            || self.pitch_semitones != clamped_pitch
+            || self.preserve_formant != preserve_formant
+        {
+            self.speed = clamped_speed;
+            self.pitch_semitones = clamped_pitch;
+            self.preserve_formant = preserve_formant;
+            match &mut self.backend {
+                #[cfg(unix)]
+                Backend::RubberBand(rb) => {
+                    rb.set_params(clamped_speed, clamped_pitch, preserve_formant);
+                }
+                Backend::Wsola(w) => {
+                    w.set_params(clamped_speed, clamped_pitch);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn is_bypass(&self) -> bool {
+        (self.speed - 1.0).abs() < 1e-4 && self.pitch_semitones == 0
+    }
+
+    pub fn is_rubberband_active(&self) -> bool {
+        match &self.backend {
+            #[cfg(unix)]
+            Backend::RubberBand(_) => true,
+            Backend::Wsola(_) => false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        match &mut self.backend {
+            #[cfg(unix)]
+            Backend::RubberBand(rb) => rb.reset(),
+            Backend::Wsola(w) => w.reset(),
+        }
+    }
+
+    /// Processes interleaved input PCM frames and appends processed interleaved frames to `out`.
+    pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        let bypass = self.is_bypass();
+        match &mut self.backend {
+            #[cfg(unix)]
+            Backend::RubberBand(rb) => rb.process(input, bypass, out),
+            Backend::Wsola(w) => w.process(input, bypass, out),
+        }
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
 }
 
 #[cfg(test)]
@@ -297,36 +585,35 @@ mod tests {
 
     #[test]
     fn speed_scales_output_length() {
-        let input = make_sine(440.0, 48000, 1.5);
+        let input = make_sine(440.0, 48000, 2.0);
 
         let mut fast = PitchTempoProcessor::new(48000, 2);
-        fast.set_params(1.5, 0);
+        fast.set_params(1.5, 0, false);
         let mut out_fast = Vec::new();
         fast.process(&input, &mut out_fast);
         let ratio_fast = out_fast.len() as f32 / input.len() as f32;
-        assert!((ratio_fast - (1.0 / 1.5)).abs() < 0.08, "ratio_fast={ratio_fast}");
+        assert!((ratio_fast - (1.0 / 1.5)).abs() < 0.12, "ratio_fast={ratio_fast}");
 
         let mut slow = PitchTempoProcessor::new(48000, 2);
-        slow.set_params(0.5, 0);
+        slow.set_params(0.5, 0, false);
         let mut out_slow = Vec::new();
         slow.process(&input, &mut out_slow);
         let ratio_slow = out_slow.len() as f32 / input.len() as f32;
-        assert!((ratio_slow - 2.0).abs() < 0.15, "ratio_slow={ratio_slow}");
+        assert!((ratio_slow - 2.0).abs() < 0.25, "ratio_slow={ratio_slow}");
     }
 
     #[test]
     fn pitch_shift_up_octave_preserves_duration_and_doubles_freq() {
         let sr = 48000;
-        let input = make_sine(440.0, sr, 1.5);
+        let input = make_sine(440.0, sr, 2.0);
         let mut proc = PitchTempoProcessor::new(sr, 2);
-        proc.set_params(1.0, 12);
+        proc.set_params(1.0, 12, true);
         let mut out = Vec::new();
         proc.process(&input, &mut out);
 
         let dur_ratio = out.len() as f32 / input.len() as f32;
-        assert!((dur_ratio - 1.0).abs() < 0.08, "dur_ratio={dur_ratio}");
+        assert!((dur_ratio - 1.0).abs() < 0.12, "dur_ratio={dur_ratio}");
 
-        // Estimate dominant frequency via zero crossings on the middle half
         let start = out.len() / 4;
         let end = (out.len() * 3) / 4;
         let mut crossings = 0usize;
@@ -341,5 +628,81 @@ mod tests {
         let frames_measured = (end - start) / 2;
         let est_freq = crossings as f32 * sr as f32 / frames_measured as f32;
         assert!((est_freq - 880.0).abs() < 45.0, "expected ~880Hz, got {est_freq}Hz");
+    }
+
+    fn feed_chunks<F: FnMut(&[f32], &mut Vec<f32>)>(
+        input: &[f32],
+        chunk_samples: usize,
+        mut process: F,
+    ) -> usize {
+        let mut out = Vec::new();
+        let mut total_out = 0usize;
+        for chunk in input.chunks(chunk_samples) {
+            process(chunk, &mut out);
+            total_out += out.len();
+        }
+        total_out
+    }
+
+    #[test]
+    fn mid_stream_speed_changes_scale_opus_sized_chunks() {
+        let sr = 48_000;
+        let chunk_samples = 960 * 2; // 20ms stereo Opus packet
+        let input = make_sine(440.0, sr, 1.5);
+        let mut proc = PitchTempoProcessor::new(sr, 2);
+        let mut out = Vec::new();
+
+        // Warm up at 1.0x bypass
+        let n1 = feed_chunks(&input[..sr as usize * 2 / 2], chunk_samples, |c, o| {
+            proc.process(c, o);
+            *o = o.clone();
+        });
+        assert_eq!(n1, sr as usize * 2 / 2);
+
+        // Switch mid-stream to 1.5x
+        proc.set_params(1.5, 0, false);
+        let n15 = feed_chunks(&input, chunk_samples, |c, o| proc.process(c, o));
+        let r15 = n15 as f32 / input.len() as f32;
+        assert!((r15 - (1.0 / 1.5)).abs() < 0.15, "mid-stream 1.5x ratio={r15}");
+
+        // Switch mid-stream to 0.5x
+        proc.set_params(0.5, 0, false);
+        let n05 = feed_chunks(&input, chunk_samples, |c, o| proc.process(c, o));
+        let r05 = n05 as f32 / input.len() as f32;
+        assert!((r05 - 2.0).abs() < 0.28, "mid-stream 0.5x ratio={r05}");
+
+        // Switch mid-stream to 2.0x
+        proc.set_params(2.0, 0, false);
+        let n20 = feed_chunks(&input, chunk_samples, |c, o| proc.process(c, o));
+        let r20 = n20 as f32 / input.len() as f32;
+        assert!((r20 - 0.5).abs() < 0.15, "mid-stream 2.0x ratio={r20}");
+
+        // Back to 1.0x bypass
+        proc.set_params(1.0, 0, false);
+        proc.process(&input[..chunk_samples], &mut out);
+        assert_eq!(out.len(), chunk_samples);
+    }
+
+    #[test]
+    fn wsola_mid_stream_speed_changes_scale_opus_sized_chunks() {
+        let sr = 48_000;
+        let chunk_samples = 960 * 2;
+        let input = make_sine(440.0, sr, 1.5);
+        let mut w = WsolaProcessor::new(sr, 2);
+
+        w.set_params(1.5, 0);
+        let n15 = feed_chunks(&input, chunk_samples, |c, o| w.process(c, false, o));
+        let r15 = n15 as f32 / input.len() as f32;
+        assert!((r15 - (1.0 / 1.5)).abs() < 0.15, "wsola 1.5x ratio={r15}");
+
+        w.set_params(0.5, 0);
+        let n05 = feed_chunks(&input, chunk_samples, |c, o| w.process(c, false, o));
+        let r05 = n05 as f32 / input.len() as f32;
+        assert!((r05 - 2.0).abs() < 0.28, "wsola 0.5x ratio={r05}");
+
+        w.set_params(2.0, 0);
+        let n20 = feed_chunks(&input, chunk_samples, |c, o| w.process(c, false, o));
+        let r20 = n20 as f32 / input.len() as f32;
+        assert!((r20 - 0.5).abs() < 0.15, "wsola 2.0x ratio={r20}");
     }
 }

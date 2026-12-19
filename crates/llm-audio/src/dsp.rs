@@ -133,9 +133,12 @@ pub struct MasterDspChain {
     bands: [StereoBiquad; 5],
     preamp_gain: f32,
     rms_sq_env: f32,
+    gate_sq_env: f32,
     norm_gain: f32,
     rms_alpha: f32,
-    gain_smooth_alpha: f32,
+    gate_alpha: f32,
+    gain_attack_alpha: f32,
+    gain_release_alpha: f32,
 }
 
 impl MasterDspChain {
@@ -146,10 +149,13 @@ impl MasterDspChain {
             settings: DspSettings::default(),
             bands: [StereoBiquad::default(); 5],
             preamp_gain: 1.0,
-            rms_sq_env: 0.04,
+            rms_sq_env: 0.0324,
+            gate_sq_env: 0.0,
             norm_gain: 1.0,
-            rms_alpha: 1.0 - (-1.0 / (1.5 * sr)).exp(),
-            gain_smooth_alpha: 1.0 - (-1.0 / (0.05 * sr)).exp(),
+            rms_alpha: 1.0 - (-1.0 / (8.0 * sr)).exp(),
+            gate_alpha: 1.0 - (-1.0 / (0.25 * sr)).exp(),
+            gain_attack_alpha: 1.0 - (-1.0 / (1.5 * sr)).exp(),
+            gain_release_alpha: 1.0 - (-1.0 / (8.0 * sr)).exp(),
         };
         chain.recompute_coeffs();
         chain
@@ -168,11 +174,16 @@ impl MasterDspChain {
         }
     }
 
-    pub fn reset_state(&mut self) {
+    pub fn reset_filters(&mut self) {
         for b in &mut self.bands {
             b.reset();
         }
-        self.rms_sq_env = 0.04;
+    }
+
+    pub fn reset_state(&mut self) {
+        self.reset_filters();
+        self.rms_sq_env = 0.0324;
+        self.gate_sq_env = 0.0;
         self.norm_gain = 1.0;
     }
 
@@ -211,15 +222,19 @@ impl MasterDspChain {
 
         if self.settings.loudness_normalize {
             let energy = 0.5 * (l * l + r * r);
-            self.rms_sq_env += self.rms_alpha * (energy - self.rms_sq_env);
-            let rms = self.rms_sq_env.sqrt();
-            // Target -14 dBFS (~0.20 RMS), silence-gated below ~-48 dBFS
-            let target_gain = if rms > 0.004 {
-                (0.20 / rms).clamp(0.25, 3.0)
-            } else {
-                self.norm_gain
-            };
-            self.norm_gain += self.gain_smooth_alpha * (target_gain - self.norm_gain);
+            self.gate_sq_env += self.gate_alpha * (energy - self.gate_sq_env);
+            // Freeze AGC envelope during quiet breaks/pauses (~-36 dBFS gate) to avoid pumping.
+            if self.gate_sq_env > 0.000225 {
+                self.rms_sq_env += self.rms_alpha * (energy - self.rms_sq_env);
+                let rms = self.rms_sq_env.sqrt().max(0.015);
+                let target_gain = (0.18 / rms).clamp(0.35, 1.8);
+                let alpha = if target_gain < self.norm_gain {
+                    self.gain_attack_alpha
+                } else {
+                    self.gain_release_alpha
+                };
+                self.norm_gain += alpha * (target_gain - self.norm_gain);
+            }
             l *= self.norm_gain;
             r *= self.norm_gain;
         }
@@ -296,13 +311,53 @@ mod tests {
             ..DspSettings::default()
         });
         let mut last_out = 0.0_f32;
-        for i in 0..240_000 {
+        for i in 0..960_000 {
             let s = (2.0 * PI * 440.0 * i as f32 / 48000.0).sin() * 0.05;
             let (l, _) = norm_chain.process_frame(s, s);
-            if i > 200_000 {
+            if i > 920_000 {
                 last_out = last_out.max(l.abs());
             }
         }
-        assert!(last_out > 0.14, "expected normalizer to boost quiet signal: peak={last_out}");
+        assert!(
+            last_out > 0.075 && last_out <= 0.11,
+            "expected normalizer to gently boost quiet signal: peak={last_out}"
+        );
+    }
+
+    #[test]
+    fn normalizer_does_not_pump_during_silence_gap() {
+        let sr = 48_000;
+        let mut chain = MasterDspChain::new(sr);
+        chain.update_settings(DspSettings {
+            loudness_normalize: true,
+            limiter_enabled: true,
+            ..DspSettings::default()
+        });
+
+        // Feed 2s of loud 440Hz sine (amp 0.5)
+        for i in 0..(sr * 2) {
+            let s = (2.0 * PI * 440.0 * i as f32 / sr as f32).sin() * 0.5;
+            let (l, r) = chain.process_frame(s, s);
+            assert!(l.abs() <= 0.98 && r.abs() <= 0.98);
+        }
+        let gain_before_silence = chain.norm_gain;
+
+        // Feed 2s of silence
+        for _ in 0..(sr * 2) {
+            let (l, r) = chain.process_frame(0.0, 0.0);
+            assert!(l.abs() <= 0.98 && r.abs() <= 0.98);
+        }
+        let gain_after_silence = chain.norm_gain;
+        assert!(
+            gain_after_silence <= gain_before_silence + 1e-4,
+            "normalizer pumped upward during silence: before={gain_before_silence}, after={gain_after_silence}"
+        );
+
+        // Resume loud audio and ensure no clipping
+        for i in 0..sr {
+            let s = (2.0 * PI * 440.0 * i as f32 / sr as f32).sin() * 0.5;
+            let (l, r) = chain.process_frame(s, s);
+            assert!(l.abs() <= 0.98 && r.abs() <= 0.98);
+        }
     }
 }
