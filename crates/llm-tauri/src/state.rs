@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -9,7 +10,10 @@ use llm_core::{
     AlbumSummary, AppSettings, ArtistSummary, PlaybackStatus, PlaylistSummary, QueueState,
     RepeatMode, SearchResultItem, Track,
 };
-use llm_storage::{AuthMeta, AuthStore, DiskLruCache, SettingsStore, SqliteStore};
+use llm_storage::{
+    AuthMeta, AuthStore, DiskLruCache, PlaybackStateStore, SavedPlaybackState, SettingsStore,
+    SqliteStore,
+};
 use llm_ytm::cookies::{AuthenticatedYtmClient, CookieDiagnostic, CookieJar};
 use llm_ytm::download::DownloadManager;
 use llm_ytm::sponsorblock::SponsorBlockClient;
@@ -57,6 +61,8 @@ pub struct TauriAppState {
     pub auth_store: AuthStore,
     pub auth_ready: tokio::sync::watch::Sender<bool>,
     pub settings_store: Option<SettingsStore>,
+    pub playback_state_store: Option<PlaybackStateStore>,
+    pub restore_pending: AtomicBool,
     pub sqlite_store: Option<Arc<SqliteStore>>,
     pub _audio_cache: Option<Arc<DiskLruCache>>,
     pub updater: UpdateController,
@@ -77,6 +83,51 @@ impl TauriAppState {
             rx.wait_for(|ready| *ready),
         )
         .await;
+    }
+
+    pub fn save_playback_state_now(&self) {
+        if self.restore_pending.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(ref store) = self.playback_state_store else {
+            return;
+        };
+        let snap = self.engine.snapshot();
+        if !matches!(snap.status, PlaybackStatus::Playing | PlaybackStatus::Paused) {
+            return;
+        }
+        let Some(track) = snap.current_track else {
+            return;
+        };
+        let (resume_enabled, queue, queue_index, shuffle, repeat, playlist_id) = {
+            let g = self.inner.lock().unwrap();
+            (
+                g.settings.resume_playback,
+                g.queue.items.clone(),
+                g.queue.current_index,
+                g.queue.shuffle,
+                g.queue.repeat,
+                g.queue_playlist_id.clone(),
+            )
+        };
+        if !resume_enabled {
+            return;
+        }
+        let saved_at = chrono::Utc::now().timestamp();
+        let saved = SavedPlaybackState {
+            track,
+            position_secs: snap.position_secs.max(0.0),
+            duration_secs: snap.duration_secs.max(0.0),
+            queue,
+            queue_index,
+            shuffle,
+            repeat,
+            playlist_id,
+            saved_at,
+        };
+        if let Err(e) = store.save(&saved) {
+            eprintln!("Failed to save playback state: {}", e);
+        }
     }
     pub fn auth_status(&self) -> AuthStatusResponse {
         let g = self.inner.lock().unwrap();

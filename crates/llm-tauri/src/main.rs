@@ -5,19 +5,20 @@ mod state;
 mod stats_session;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use llm_api::{ApiCommand, ApiSearchFn, ApiServerController, ApiSnapshot, LastfmController, UpdateController};
 use llm_audio::AudioEngine;
 use llm_core::{PlaybackStatus, QueueState};
-use llm_storage::{AuthStore, DiskLruCache, SettingsStore, SqliteStore};
+use llm_storage::{AuthStore, DiskLruCache, PlaybackStateStore, SettingsStore, SqliteStore};
 use llm_ytm::cookies::{AuthenticatedYtmClient, CookieJar};
 use llm_ytm::download::DownloadManager;
 use llm_ytm::sponsorblock::SponsorBlockClient;
 use llm_ytm::{YtDlpResolver, YtmClient};
 use state::{InnerState, TauriAppState};
-use tauri::{Emitter, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::mpsc;
 
 fn main() {
@@ -28,11 +29,17 @@ fn main() {
     let rt_handle = rt.handle().clone();
 
     let settings_store = SettingsStore::new_default().ok();
+    let playback_state_store = PlaybackStateStore::new_default().ok();
     let sqlite_store = SqliteStore::new_default().ok().map(Arc::new);
     let mut initial_settings = settings_store
         .as_ref()
         .map(|s| s.load())
         .unwrap_or_default();
+    let has_saved_playback = initial_settings.resume_playback
+        && playback_state_store
+            .as_ref()
+            .and_then(|s| s.load())
+            .is_some();
 
     if std::env::var_os("LLM_VERIFY_LIGHTWEIGHT").is_some() {
         initial_settings.lightweight_mode = true;
@@ -69,6 +76,8 @@ fn main() {
         auth_store,
         auth_ready: auth_ready_tx,
         settings_store,
+        playback_state_store,
+        restore_pending: AtomicBool::new(has_saved_playback),
         sqlite_store,
         _audio_cache: audio_cache,
         updater,
@@ -123,6 +132,7 @@ fn main() {
     );
 
     let bg_state = Arc::clone(&app_state);
+    let exit_state = Arc::clone(&app_state);
     let verify_login_url = std::env::var("LLM_VERIFY_LOGIN_WINDOW").ok();
 
     tauri::Builder::default()
@@ -235,6 +245,61 @@ fn main() {
                 }
                 let _ = auth_state.auth_ready.send(true);
                 let _ = auth_handle.emit_to("main", "auth-ready", true);
+
+                // Restore last playback session (paused at saved position) after cookies are ready.
+                let saved_opt = if auth_state.restore_pending.load(Ordering::Acquire) {
+                    let resume_enabled = auth_state.inner.lock().unwrap().settings.resume_playback;
+                    if resume_enabled {
+                        auth_state
+                            .playback_state_store
+                            .as_ref()
+                            .and_then(|s| s.load())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(saved) = saved_opt {
+                    let target_pos = if saved.position_secs > 2.0 {
+                        if saved.duration_secs > 2.0 {
+                            saved.position_secs.min((saved.duration_secs - 2.0).max(0.0))
+                        } else {
+                            saved.position_secs
+                        }
+                    } else {
+                        0.0
+                    };
+                    {
+                        let mut g = auth_state.inner.lock().unwrap();
+                        if !saved.queue.is_empty() {
+                            g.queue.items = saved.queue.clone();
+                            g.queue.current_index = saved
+                                .queue_index
+                                .filter(|&idx| idx < g.queue.items.len())
+                                .or_else(|| {
+                                    g.queue.items.iter().position(|t| t.id == saved.track.id)
+                                });
+                        } else {
+                            g.queue.items = vec![saved.track.clone()];
+                            g.queue.current_index = Some(0);
+                        }
+                        g.queue.shuffle = saved.shuffle;
+                        g.queue.repeat = saved.repeat;
+                        g.queue_playlist_id = saved.playlist_id.clone();
+                    }
+                    auth_state.play_track(saved.track.clone());
+                    auth_state.engine.set_paused(true);
+                    if target_pos > 0.0 {
+                        auth_state.engine.seek(target_pos);
+                    }
+                    let _ = auth_handle.emit_to("main", "queue-updated", true);
+                    eprintln!(
+                        "[lunar] playback state restored (paused): {} @ {:.1}s",
+                        saved.track.id, target_pos
+                    );
+                }
+                auth_state.restore_pending.store(false, Ordering::Release);
             });
 
             if let Some(target) = verify_login_url {
@@ -262,6 +327,8 @@ fn main() {
                 let _keep_api_ctrl = api_ctrl;
                 let mut last_state_emit = Instant::now() - Duration::from_secs(1);
                 let mut last_viz_emit = Instant::now() - Duration::from_secs(1);
+                let mut last_playback_save = Instant::now();
+                let mut last_playback_sig: Option<(String, bool, bool, llm_core::RepeatMode, usize, Option<usize>)> = None;
                 let mut last_tick = Instant::now();
                 let mut stats_tracker = stats_session::ListenSessionTracker::new();
                 let mut ytm_history = llm_ytm::cookies::YtmHistorySyncer::new();
@@ -387,6 +454,31 @@ fn main() {
                         }
                     }
 
+                    // Persist playback state on signature change or every 5s while playing.
+                    if matches!(snap.status, PlaybackStatus::Playing | PlaybackStatus::Paused) {
+                        if let Some(ref cur) = snap.current_track {
+                            let sig = {
+                                let g = state_arc.inner.lock().unwrap();
+                                (
+                                    cur.id.clone(),
+                                    snap.status == PlaybackStatus::Paused,
+                                    g.queue.shuffle,
+                                    g.queue.repeat,
+                                    g.queue.items.len(),
+                                    g.queue.current_index,
+                                )
+                            };
+                            let sig_changed = last_playback_sig.as_ref() != Some(&sig);
+                            if sig_changed
+                                || (is_playing && last_playback_save.elapsed() >= Duration::from_secs(5))
+                            {
+                                last_playback_sig = Some(sig);
+                                last_playback_save = Instant::now();
+                                state_arc.save_playback_state_now();
+                            }
+                        }
+                    }
+
                     // Emit player-state (100ms playing / 250ms idle)
                     let state_interval = if is_playing {
                         Duration::from_millis(100)
@@ -417,6 +509,11 @@ fn main() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(move |_app, event| {
+            if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+                exit_state.save_playback_state_now();
+            }
+        });
 }

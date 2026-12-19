@@ -1757,6 +1757,11 @@ pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value
             }
             if let Some(b) = obj.get("resumePlayback").and_then(|v| v.as_bool()) {
                 g.settings.resume_playback = b;
+                if !b {
+                    if let Some(ref store) = state.playback_state_store {
+                        store.clear();
+                    }
+                }
             }
             if let Some(b) = obj.get("recordSearchHistory").and_then(|v| v.as_bool()) {
                 g.settings.record_search_history = b;
