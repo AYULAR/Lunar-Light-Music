@@ -152,9 +152,14 @@ function sampleArtworkRgb(url, onRgb) {
   img.src = url;
 }
 
-function applyAccentFromArtwork(url) {
+let accentSeq = 0;
+function applyAccentFromArtwork(url, expectedVideoId) {
   if (currentSettings && currentSettings.accentColor) return; // manual override wins
+  const seq = ++accentSeq;
+  const targetId = expectedVideoId || currentArtVideoId || '';
   sampleArtworkRgb(url, (rgb) => {
+    if (seq !== accentSeq) return;
+    if (targetId && currentArtVideoId && targetId !== currentArtVideoId) return;
     if (currentSettings && currentSettings.accentColor) return;
     const root = document.documentElement.style;
     root.setProperty('--accent-rgb', rgb);
@@ -338,18 +343,20 @@ function applyManualAccent(hex) {
 let activeBlur = els.blurA;
 const rejectedArtUrls = new Set();
 let currentArtVideoId = '';
-function showArtworkUrl(url) {
+function showArtworkUrl(url, videoId) {
   currentArtwork = url;
+  if (videoId) currentArtVideoId = videoId;
   document.body.classList.add('has-art');
   els.art.src = url;
-  applyAccentFromArtwork(url);
+  applyAccentFromArtwork(url, currentArtVideoId);
   setBlurArtwork(url);
 }
 function rejectArtwork(bad) {
   if (bad) rejectedArtUrls.add(bad);
+  if (bad && els.art.src && els.art.src !== bad) return;
   const down = bad ? ytimgDowngrade(bad) : '';
-  if (down && !rejectedArtUrls.has(down)) { showArtworkUrl(down); return; }
-  if (optimisticThumbUrl && optimisticThumbForId && optimisticThumbForId === currentArtVideoId && !rejectedArtUrls.has(optimisticThumbUrl)) { showArtworkUrl(optimisticThumbUrl); return; }
+  if (down && !rejectedArtUrls.has(down)) { showArtworkUrl(down, currentArtVideoId); return; }
+  if (optimisticThumbUrl && optimisticThumbForId && optimisticThumbForId === currentArtVideoId && !rejectedArtUrls.has(optimisticThumbUrl)) { showArtworkUrl(optimisticThumbUrl, currentArtVideoId); return; }
   currentArtwork = '';
   els.art.removeAttribute('src');
   document.body.classList.remove('has-art');
@@ -682,6 +689,7 @@ function optimisticPlay(item) {
   currentArtVideoId = item.id;
   optimisticThumbUrl = item.thumbnail ? hiResThumb(item.thumbnail) : '';
   if (item.thumbnail) {
+    lastStateArtwork = item.thumbnail;
     els.miniArt.src = item.thumbnail;
     // Provisional artwork shows instantly in the expanded frame. For
     // video tracks the same full-frame image is kept after loading, so
@@ -689,10 +697,12 @@ function optimisticPlay(item) {
     currentArtwork = optimisticThumbUrl;
     els.art.src = optimisticThumbUrl;
     document.body.classList.add('has-art');
-    applyAccentFromArtwork(optimisticThumbUrl);
+    applyAccentFromArtwork(optimisticThumbUrl, item.id);
     setBlurArtwork(optimisticThumbUrl);
   } else {
+    lastStateArtwork = '';
     currentArtwork = '';
+    els.miniArt.removeAttribute('src');
     els.art.removeAttribute('src');
     document.body.classList.remove('has-art');
   }
@@ -1642,41 +1652,51 @@ window.lunar.onState((s) => {
     els.album.textContent = s.album || '';
   }
 
-  const art = staleForPending ? lastStateArtwork : (s.artwork || '');
-  if (art && art !== lastStateArtwork) {
-    lastStateArtwork = art;
-    currentArtVideoId = s.videoId || '';
-    if (!rejectedArtUrls.has(art)) els.miniArt.src = art;
-    // Keep the item's own full-frame thumbnail when we have one for
-    // this track: the MediaSession artwork is a cropped variant, which
-    // made the picture appear cropped when it replaced the preview at
-    // playback start (landscape thumbnails on song-kind items too).
-    // Without an optimistic thumbnail (auto-advance, restore, API),
-    // derive the plain full-frame sddefault for ytimg artwork instead
-    // of the cropped signed MediaSession variant.
-    const displayArt = (optimisticThumbUrl && optimisticThumbForId === s.videoId)
-      ? optimisticThumbUrl
-      : (/i\.ytimg\.com\/vi\//.test(art) && s.videoId)
-        ? `https://i.ytimg.com/vi/${s.videoId}/sddefault.jpg`
-        : hiResThumb(art);
-    if (displayArt !== currentArtwork && !rejectedArtUrls.has(displayArt)) {
-      const alreadyShowing = els.art.src === displayArt;
-      currentArtwork = displayArt;
-      document.body.classList.add('has-art');
-      if (!alreadyShowing) {
-        els.art.src = displayArt;
-        els.artFrame.classList.remove('swap');
-        void els.artFrame.offsetWidth; // restart the entrance animation
-        els.artFrame.classList.add('swap');
+  if (!staleForPending) {
+    const art = s.artwork || '';
+    const videoChanged = !!(s.videoId && s.videoId !== currentArtVideoId);
+    if (art && (art !== lastStateArtwork || videoChanged)) {
+      lastStateArtwork = art;
+      currentArtVideoId = s.videoId || '';
+      if (!rejectedArtUrls.has(art)) els.miniArt.src = art;
+      // Keep the item's own full-frame thumbnail when we have one for
+      // this track: the MediaSession artwork is a cropped variant, which
+      // made the picture appear cropped when it replaced the preview at
+      // playback start (landscape thumbnails on song-kind items too).
+      // Without an optimistic thumbnail (auto-advance, restore, API),
+      // derive the plain full-frame sddefault for ytimg artwork instead
+      // of the cropped signed MediaSession variant.
+      const displayArt = (optimisticThumbUrl && optimisticThumbForId === s.videoId)
+        ? optimisticThumbUrl
+        : (/i\.ytimg\.com\/vi\//.test(art) && s.videoId)
+          ? `https://i.ytimg.com/vi/${s.videoId}/sddefault.jpg`
+          : hiResThumb(art);
+      if (!rejectedArtUrls.has(displayArt)) {
+        const alreadyShowing = els.art.src === displayArt;
+        currentArtwork = displayArt;
+        document.body.classList.add('has-art');
+        if (!alreadyShowing) {
+          els.art.src = displayArt;
+          els.artFrame.classList.remove('swap');
+          void els.artFrame.offsetWidth; // restart the entrance animation
+          els.artFrame.classList.add('swap');
+        }
+        if (videoChanged || !alreadyShowing) {
+          applyAccentFromArtwork(displayArt, s.videoId || currentArtVideoId);
+          setBlurArtwork(displayArt);
+        }
       }
-      applyAccentFromArtwork(displayArt);
-      setBlurArtwork(displayArt);
+    } else if (!art && s.videoId && s.videoId !== prevVideoIdForState && optimisticThumbForId !== s.videoId) {
+      // Keep the previous artwork during transient empty-art packets for
+      // the same track (e.g. while the guest reloads); only clear it
+      // when the track actually changed without artwork.
+      currentArtVideoId = s.videoId;
+      lastStateArtwork = '';
+      currentArtwork = '';
+      els.miniArt.removeAttribute('src');
+      els.art.removeAttribute('src');
+      document.body.classList.remove('has-art');
     }
-  } else if (!art && s.videoId && s.videoId !== prevVideoIdForState && optimisticThumbForId !== s.videoId) {
-    // Keep the previous artwork during transient empty-art packets for
-    // the same track (e.g. while the guest reloads); only clear it
-    // when the track actually changed without artwork.
-    document.body.classList.remove('has-art');
   }
 
   const playing = !s.paused && !s.isAd;
