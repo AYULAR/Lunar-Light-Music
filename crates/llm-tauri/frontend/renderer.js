@@ -2078,6 +2078,14 @@ window.lunar.getSettings().then((st) => {
   }
 }).catch(() => {});
 
+requestAnimationFrame(() => {
+  requestAnimationFrame(() => {
+    if (window.lunar && typeof window.lunar.showWindow === 'function') {
+      window.lunar.showWindow().catch(() => {});
+    }
+  });
+});
+
 /* Small handle for automated UI simulation/verification. */
 window.lunarDebug = {
   getView: () => currentView,

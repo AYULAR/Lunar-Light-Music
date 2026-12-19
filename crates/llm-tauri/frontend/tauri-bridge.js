@@ -143,6 +143,7 @@
     lastfmDisconnect: () => invoke('lastfm_disconnect'),
     lastfmGetStatus: () => invoke('lastfm_status'),
     discordStatus: () => invoke('discord_status'),
+    showWindow: () => invoke('window_show'),
 
     // 3-tier Hybrid Auth & Queue sync
     onQueueUpdated: (cb) => listenEvent('queue-updated', cb),

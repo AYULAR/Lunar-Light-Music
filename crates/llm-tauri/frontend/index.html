@@ -8,7 +8,9 @@
 <body>
   <script>
     try {
-      if (localStorage.getItem('lunar-theme') === 'light') document.body.classList.add('light');
+      const isLight = localStorage.getItem('lunar-theme') === 'light';
+      document.documentElement.style.backgroundColor = isLight ? '#efedf6' : '#0d0c13';
+      if (isLight) document.body.classList.add('light');
     } catch {}
   </script>
   <div id="splash" aria-hidden="true">

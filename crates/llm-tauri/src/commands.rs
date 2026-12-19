@@ -1936,6 +1936,13 @@ pub fn viz_active(state: State<'_, Arc<TauriAppState>>, on: bool) {
 }
 
 #[tauri::command]
+pub fn window_show(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+    }
+}
+
+#[tauri::command]
 pub fn window_mini_mode(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -> Value {
     let next = {
         let mut g = state.inner.lock().unwrap();

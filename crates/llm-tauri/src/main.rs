@@ -21,7 +21,7 @@ use llm_ytm::download::DownloadManager;
 use llm_ytm::sponsorblock::SponsorBlockClient;
 use llm_ytm::{YtDlpResolver, YtmClient};
 use state::{InnerState, TauriAppState};
-use tauri::{Emitter, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::mpsc;
 
 fn main() {
@@ -199,6 +199,7 @@ fn main() {
             commands::download_current,
             commands::download_track,
             commands::viz_active,
+            commands::window_show,
             commands::window_mini_mode,
             commands::sleep_timer_set_minutes,
             commands::sleep_timer_set_track_end,
@@ -221,6 +222,25 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+
+            // Match native WebView background to saved theme before showing to prevent white flash.
+            if let Some(win) = app.get_webview_window("main") {
+                let bg = match bg_state.inner.lock().unwrap().settings.theme {
+                    llm_core::ThemeMode::Light => tauri::window::Color(239, 237, 246, 255),
+                    _ => tauri::window::Color(13, 12, 19, 255),
+                };
+                let _ = win.set_background_color(Some(bg));
+            }
+            // Safety net: ensure main window becomes visible even if frontend script fails early.
+            let show_handle = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(600));
+                if let Some(win) = show_handle.get_webview_window("main") {
+                    if !win.is_visible().unwrap_or(true) {
+                        let _ = win.show();
+                    }
+                }
+            });
 
             // Delay update check so it never competes with first paint / splash animation.
             if should_check_updates {
