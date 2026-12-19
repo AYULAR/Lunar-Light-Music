@@ -46,6 +46,13 @@ export function createPlayerControls(deps) {
     return (pendingPlaybackRate && pendingPlaybackRate.value) || currentPlaybackRate || 1;
   }
 
+  function setSpeedBtnText(text) {
+    if (!els.speedBtn) return;
+    const label = els.speedBtn.querySelector('#speedBtnLabel');
+    if (label) label.textContent = text;
+    else els.speedBtn.textContent = text;
+  }
+
   function applySpeedSetting(rate) {
     const r = Number(rate);
     if (!Number.isFinite(r) || r < 0.5 || r > 2.0) return;
@@ -59,7 +66,7 @@ export function createPlayerControls(deps) {
       }
     }
     currentPlaybackRate = r;
-    if (els.speedBtn) els.speedBtn.textContent = fmtSpeed(r);
+    setSpeedBtnText(fmtSpeed(r));
   }
 
   function setSpeedOptimistic(rate) {
@@ -67,7 +74,7 @@ export function createPlayerControls(deps) {
     const seq = ++speedSeq;
     currentPlaybackRate = r;
     pendingPlaybackRate = { value: r, at: Date.now(), seq, inFlight: true };
-    if (els.speedBtn) els.speedBtn.textContent = fmtSpeed(r);
+    setSpeedBtnText(fmtSpeed(r));
     mergeSettings({ playbackRate: r });
     speedChain = speedChain
       .catch(() => {})
@@ -573,7 +580,7 @@ export function createPlayerControls(deps) {
         togglePlayerMoreMenu();
       });
       document.addEventListener('click', (e) => {
-        if (!els.playerMoreMenu.hidden && !els.playerMoreMenu.contains(e.target) && e.target !== els.playerMoreBtn) {
+        if (!els.playerMoreMenu.hidden && !els.playerMoreMenu.contains(e.target) && !els.playerMoreBtn.contains(e.target)) {
           togglePlayerMoreMenu(false);
         }
       });
