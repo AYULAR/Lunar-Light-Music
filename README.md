@@ -9,16 +9,17 @@
 
 ## 実測ベンチマーク / Benchmark
 
-同一環境（Linux x64 / Ryzen 7 8840U）での実測比較：
+同一環境（2026-12-19 実測 / Linux 7.3.6-arch1-2 x64 / AMD Ryzen 7 8840U w/ Radeon 780M Graphics / 同一楽曲 `by4SYYWlhEs`）での実測比較：
 
-| 指標 / Metric | 本家 Electron 版 (Direct Engine) | Lunar Light Music (Rust + Tauri v2) |
-| :--- | :---: | :---: |
-| **起動時間 / Startup** | 0.88 s | **0.19 s** |
-| **再生時メモリ / RAM (VmRSS)** | 1,456.3 MB | **692.6 MB** |
-| **再生時 CPU / CPU** | 9.4% | **8.0%** |
-| **プロセス数 / Processes** | 10 プロセス | **3 プロセス** |
-| **音飛び / Underruns** | 0 回 | **0 回** |
+| アプリ / App | 起動時間 / Startup | アイドル RAM (VmRSS) | 再生時 RAM (VmRSS) | 再生時 CPU | プロセス数 (待機 / 再生) | 音飛び / Underruns |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Pear Desktop** (Official WebView) | 1.21 s | 1,562.2 MB | 1,342.5 MB | 17.1% | 9 / 8 | — |
+| **本家 Lunar Music** (Guest Engine) | 0.35 s | 1,987.1 MB | 1,798.7 MB | 14.7% | 10 / 10 | — |
+| **本家 Lunar Music** (Direct Engine) | 0.92 s | 1,416.1 MB | 1,507.2 MB | 9.5% | 8 / 10 | — |
+| **Lunar Light Music** (Tauri v2 通常) | **0.20 s** | **882.0 MB** | **891.3 MB** | **8.0%** | **3 / 3** | **0 回** |
+| **Lunar Light Music** (Tauri v2 軽量) | **0.11 s** | **833.4 MB** | **838.6 MB** | **8.1%** | **3 / 3** | **0 回** |
 
+> 計測は `Lunar-Music/scripts/benchmark.mjs` および `scripts/benchmark-tauri.mjs` を使用。`起動時間` は Electron/Pear では CDP ターゲット準備完了、Tauri ではローカル API 応答準備完了までの時間です。
 > 過去の `egui` 単体版フロントエンドは git タグ [`archive-egui`](../../tree/archive-egui) に保存されています（`git checkout archive-egui` で参照可能）。
 
 ---
