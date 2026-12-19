@@ -91,6 +91,11 @@ impl SqliteStore {
             conn.execute_batch("PRAGMA user_version = 1;")
                 .map_err(|e| format!("Failed to bump DB user_version: {}", e))?;
         }
+        if user_version < 2 {
+            // Clear artist avatars previously cached with a loose `items.first()` fallback.
+            conn.execute_batch("DELETE FROM artist_avatars; PRAGMA user_version = 2;")
+                .map_err(|e| format!("Failed to clear stale artist avatars: {}", e))?;
+        }
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -674,7 +679,7 @@ mod tests {
             .unwrap()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(uv, 1);
+        assert_eq!(uv, 2);
 
         let _ = fs::remove_file(&path);
     }

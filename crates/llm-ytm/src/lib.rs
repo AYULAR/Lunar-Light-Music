@@ -639,32 +639,50 @@ impl YtmClient {
         })
     }
 
-    /// Resolves an artist's profile avatar URL (never falls back to a track cover).
+    /// Resolves an artist's profile avatar URL (never falls back to a track cover
+    /// or an unrelated search result).
     pub async fn resolve_artist_avatar(
         &self,
         artist_name: &str,
         artist_id: Option<&str>,
     ) -> Option<(Option<String>, String)> {
-        if let Ok(res) = self.rp.query().music_search_artists(artist_name).await {
-            let items = res.items.items;
-            let exact = artist_id
-                .and_then(|id| items.iter().find(|a| a.id == id))
-                .or_else(|| {
-                    items
-                        .iter()
-                        .find(|a| a.name.eq_ignore_ascii_case(artist_name))
-                })
-                .or_else(|| items.first());
-            if let Some(a) = exact {
-                if let Some(url) = best_thumbnail(&a.avatar) {
-                    return Some((Some(a.id.clone()), url));
+        let trimmed_id = artist_id.map(str::trim).filter(|s| !s.is_empty());
+        let norm_name = artist_name.trim().to_lowercase();
+
+        if let Some(id) = trimmed_id {
+            // Prefer exact artist_id match in search results to get a square avatar
+            // rather than a wide header banner, without ever matching a different artist.
+            if !norm_name.is_empty() {
+                if let Ok(res) = self.rp.query().music_search_artists(artist_name).await {
+                    if let Some(a) = res.items.items.iter().find(|a| a.id == id) {
+                        if let Some(url) = best_thumbnail(&a.avatar) {
+                            return Some((Some(a.id.clone()), url));
+                        }
+                    }
                 }
             }
-        }
-        if let Some(id) = artist_id {
+            // Fall back to direct artist lookup by channel ID.
             if let Ok(detail) = self.rp.query().music_artist(id, false).await {
                 if let Some(url) = best_thumbnail(&detail.header_image) {
                     return Some((Some(detail.id), url));
+                }
+            }
+            return None;
+        }
+
+        if norm_name.is_empty() {
+            return None;
+        }
+        // Without an artist_id, require an exact normalized name match (never `items.first()`).
+        if let Ok(res) = self.rp.query().music_search_artists(artist_name).await {
+            if let Some(a) = res
+                .items
+                .items
+                .iter()
+                .find(|a| a.name.trim().to_lowercase() == norm_name)
+            {
+                if let Some(url) = best_thumbnail(&a.avatar) {
+                    return Some((Some(a.id.clone()), url));
                 }
             }
         }

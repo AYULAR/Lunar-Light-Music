@@ -1,5 +1,3 @@
-import { listThumb } from './utils.js';
-
 /**
  * Create the Up Next / Queue side-panel controller with drag-to-reorder support.
  */
@@ -45,7 +43,7 @@ export function createQueuePanel(deps) {
       img.alt = '';
       img.loading = 'lazy';
       img.decoding = 'async';
-      img.src = listThumb(item.thumbnail, 120);
+      img.src = item.thumbnail;
       wrap.appendChild(img);
     }
     const meta = document.createElement('span');

@@ -531,7 +531,7 @@ body:not(.has-art) #miniArt { visibility: hidden; }
 .card-item:hover { transform: translateY(-3px); }
 .card-item:active { transform: scale(.98); }
 .card-item img {
-  width: 100%; height: auto; object-fit: cover; border-radius: 16px;
+  width: 100%; aspect-ratio: 1 / 1; height: auto; flex: none; object-fit: cover; border-radius: 16px;
   border: 1px solid var(--line); background: rgba(255,255,255,.06);
   box-shadow: 0 10px 24px rgba(0,0,0,.34);
 }
@@ -590,7 +590,7 @@ body:not(.has-art) #miniArt { visibility: hidden; }
 .card-carousel::-webkit-scrollbar-track { background: transparent; }
 .thumb-wrap { position: relative; flex: none; height: 48px; display: flex; }
 .thumb-wrap img { height: 48px; width: auto; max-width: 96px; border-radius: 10px; object-fit: cover; display: block; background: rgba(255,255,255,.06); }
-.thumb-wrap img.circle { border-radius: 50%; }
+.thumb-wrap img.circle { width: 48px; height: 48px; aspect-ratio: 1 / 1; border-radius: 50%; }
 .thumb-play {
   position: absolute; inset: 0; border-radius: 10px;
   display: grid; place-items: center;
