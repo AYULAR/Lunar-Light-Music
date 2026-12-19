@@ -986,17 +986,86 @@ pub async fn get_history(state: State<'_, Arc<TauriAppState>>) -> Result<Value, 
 }
 
 #[tauri::command]
-pub fn stats_get(state: State<'_, Arc<TauriAppState>>, range: Option<String>) -> Value {
-    let rng = match range.as_deref().unwrap_or("30d") {
+pub async fn stats_get(state: State<'_, Arc<TauriAppState>>, range: Option<String>) -> Result<Value, String> {
+    let range_str = range.unwrap_or_else(|| "30d".to_string());
+    let rng = match range_str.as_str() {
         "7d" => StatsRange::Days7,
         "365d" => StatsRange::Days365,
         "all" => StatsRange::All,
         _ => StatsRange::Days30,
     };
     let Some(ref db) = state.sqlite_store else {
-        return json!({ "ok": true, "stats": { "range": range.unwrap_or_else(|| "30d".to_string()), "totalPlays": 0 } });
+        return Ok(json!({
+            "ok": true,
+            "stats": {
+                "range": range_str,
+                "totalPlays": 0,
+                "totalSec": 0,
+                "uniqueTracks": 0,
+                "uniqueArtists": 0,
+                "streakDays": 0,
+                "peakHour": null,
+                "topTracks": [],
+                "topArtists": [],
+                "hourly": vec![0u64; 24],
+                "weekdays": vec![0u64; 7],
+            }
+        }));
     };
-    let summary = db.query_stats(rng).unwrap_or_default();
+    let mut summary = db.query_stats(rng).unwrap_or_default();
+
+    // Concurrently resolve missing artist avatars (cached in SQLite; negative cache 10 min)
+    let miss_ttl = std::time::Duration::from_secs(600);
+    let to_resolve: Vec<(usize, String, Option<String>)> = {
+        let mut g = state.inner.lock().unwrap();
+        g.artist_avatar_misses
+            .retain(|_, ts| ts.elapsed() < miss_ttl);
+        summary
+            .top_artists
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| {
+                a.avatar_url.as_deref().is_none_or(|s| s.is_empty())
+                    && !g.artist_avatar_misses.contains_key(&a.artist_name)
+            })
+            .map(|(idx, a)| (idx, a.artist_name.clone(), a.artist_id.clone()))
+            .collect()
+    };
+
+    if !to_resolve.is_empty() {
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, name, artist_id) in to_resolve {
+            let ytm = state.ytm.clone();
+            set.spawn(async move {
+                let res = tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    ytm.resolve_artist_avatar(&name, artist_id.as_deref()),
+                )
+                .await
+                .ok()
+                .flatten();
+                (idx, name, artist_id, res)
+            });
+        }
+        while let Some(joined) = set.join_next().await {
+            if let Ok((idx, name, fallback_id, res)) = joined {
+                if let Some((resolved_id, url)) = res {
+                    let final_id = resolved_id.or(fallback_id);
+                    let _ = db.put_artist_avatar(&name, final_id.as_deref(), &url);
+                    if let Some(a) = summary.top_artists.get_mut(idx) {
+                        a.avatar_url = Some(url);
+                        if a.artist_id.is_none() {
+                            a.artist_id = final_id;
+                        }
+                    }
+                } else {
+                    let mut g = state.inner.lock().unwrap();
+                    g.artist_avatar_misses.insert(name, std::time::Instant::now());
+                }
+            }
+        }
+    }
+
     let top_tracks: Vec<Value> = summary
         .top_tracks
         .iter()
@@ -1005,9 +1074,10 @@ pub fn stats_get(state: State<'_, Arc<TauriAppState>>, range: Option<String>) ->
                 "id": t.video_id,
                 "title": t.title,
                 "artist": t.artist,
+                "album": "",
                 "thumbnail": t.thumbnail_url.clone().unwrap_or_default(),
                 "plays": t.plays,
-                "totalSec": t.total_secs,
+                "sec": t.total_secs,
                 "duration": fmt_duration(None),
             })
         })
@@ -1018,9 +1088,11 @@ pub fn stats_get(state: State<'_, Arc<TauriAppState>>, range: Option<String>) ->
         .map(|a| {
             json!({
                 "name": a.artist_name,
+                "artistId": a.artist_id.clone().unwrap_or_default(),
                 "plays": a.plays,
-                "totalSec": a.total_secs,
-                "avatar": a.avatar_url.clone().unwrap_or_default(),
+                "sec": a.total_secs,
+                "thumbnail": a.avatar_url.clone().unwrap_or_default(),
+                "trackCount": a.track_count,
             })
         })
         .collect();
@@ -1032,10 +1104,10 @@ pub fn stats_get(state: State<'_, Arc<TauriAppState>>, range: Option<String>) ->
         .filter(|(_, v)| **v > 0)
         .map(|(h, _)| h);
 
-    json!({
+    Ok(json!({
         "ok": true,
         "stats": {
-            "range": range.unwrap_or_else(|| "30d".to_string()),
+            "range": range_str,
             "totalPlays": summary.total_plays,
             "totalSec": summary.total_secs,
             "uniqueTracks": summary.unique_tracks,
@@ -1044,10 +1116,10 @@ pub fn stats_get(state: State<'_, Arc<TauriAppState>>, range: Option<String>) ->
             "peakHour": peak_hour,
             "topTracks": top_tracks,
             "topArtists": top_artists,
-            "hourlySec": summary.hourly_secs,
-            "weekdaySec": summary.weekday_secs,
+            "hourly": summary.hourly_secs,
+            "weekdays": summary.weekday_secs,
         }
-    })
+    }))
 }
 
 #[tauri::command]

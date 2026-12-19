@@ -35,7 +35,7 @@ impl SqliteStore {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create DB dir {:?}: {}", parent, e))?;
         }
-        let conn = Connection::open(&path)
+        let mut conn = Connection::open(&path)
             .map_err(|e| format!("Failed to open SQLite DB {:?}: {}", path, e))?;
         conn.execute_batch(
             "
@@ -83,9 +83,85 @@ impl SqliteStore {
         )
         .map_err(|e| format!("Failed to migrate SQLite schema: {}", e))?;
 
+        let user_version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or(0);
+        if user_version < 1 {
+            Self::migrate_collapse_duplicate_plays(&mut conn)?;
+            conn.execute_batch("PRAGMA user_version = 1;")
+                .map_err(|e| format!("Failed to bump DB user_version: {}", e))?;
+        }
+
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Collapses consecutive rows for the same `video_id` whose gap from the
+    /// previous row of that run is <= 30s into the first row (summing `listened_secs`).
+    fn migrate_collapse_duplicate_plays(conn: &mut Connection) -> Result<(), String> {
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to start dedup transaction: {}", e))?;
+        let rows: Vec<(i64, String, i64, i64)> = {
+            let mut stmt = tx
+                .prepare("SELECT id, video_id, played_at, listened_secs FROM play_history ORDER BY played_at ASC, id ASC")
+                .map_err(|e| e.to_string())?;
+            let iter = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(|e| e.to_string())?;
+            iter.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?
+        };
+
+        let mut keep_id: Option<i64> = None;
+        let mut keep_vid = String::new();
+        let mut keep_secs: i64 = 0;
+        let mut prev_at: i64 = 0;
+        let mut updates: Vec<(i64, i64)> = Vec::new();
+        let mut deletes: Vec<i64> = Vec::new();
+        let mut dirty = false;
+
+        for (id, vid, played_at, secs) in rows {
+            if keep_id.is_some() && vid == keep_vid && (played_at - prev_at).abs() <= 30 {
+                keep_secs += secs.max(0);
+                prev_at = played_at;
+                deletes.push(id);
+                dirty = true;
+            } else {
+                if dirty {
+                    if let Some(kid) = keep_id {
+                        updates.push((kid, keep_secs));
+                    }
+                }
+                keep_id = Some(id);
+                keep_vid = vid;
+                keep_secs = secs.max(0);
+                prev_at = played_at;
+                dirty = false;
+            }
+        }
+        if dirty {
+            if let Some(kid) = keep_id {
+                updates.push((kid, keep_secs));
+            }
+        }
+
+        for (id, secs) in updates {
+            tx.execute(
+                "UPDATE play_history SET listened_secs = ?1 WHERE id = ?2",
+                params![secs, id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        for id in deletes {
+            tx.execute("DELETE FROM play_history WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+        }
+
+        tx.commit()
+            .map_err(|e| format!("Failed to commit dedup transaction: {}", e))?;
+        Ok(())
     }
 
     /// Records a new play session (typically once the track has been listened to for >= 10s).
@@ -539,6 +615,66 @@ mod tests {
         };
         store.put_cached_lyrics("vid1", &data).unwrap();
         assert_eq!(store.get_cached_lyrics("vid1"), Some(data));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn migration_collapses_consecutive_duplicate_play_rows() {
+        let path = test_db_path("dedup");
+        let _ = fs::remove_file(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE play_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    video_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    artist TEXT NOT NULL,
+                    artist_id TEXT,
+                    album TEXT,
+                    thumbnail_url TEXT,
+                    played_at INTEGER NOT NULL,
+                    listened_secs INTEGER NOT NULL,
+                    local_hour INTEGER NOT NULL,
+                    local_weekday INTEGER NOT NULL,
+                    local_date TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+            let now = Local::now().timestamp();
+            let inserts = [
+                ("vidA", now - 200, 10),
+                ("vidA", now - 195, 5),
+                ("vidA", now - 190, 5),
+                ("vidB", now - 180, 10),
+                ("vidB", now - 175, 5),
+                ("vidA", now - 100, 10),
+                ("vidA", now - 95, 5),
+            ];
+            for (vid, ts, secs) in inserts {
+                conn.execute(
+                    "INSERT INTO play_history
+                        (video_id, title, artist, played_at, listened_secs, local_hour, local_weekday, local_date)
+                     VALUES (?1, 'T', 'A', ?2, ?3, 12, 1, '2026-12-19')",
+                    params![vid, ts, secs],
+                )
+                .unwrap();
+            }
+        }
+
+        let store = SqliteStore::with_path(path.clone()).unwrap();
+        let stats = store.query_stats(StatsRange::All).unwrap();
+        assert_eq!(stats.total_plays, 3);
+        assert_eq!(stats.total_secs, 50);
+
+        let uv: i64 = store
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(uv, 1);
 
         let _ = fs::remove_file(&path);
     }

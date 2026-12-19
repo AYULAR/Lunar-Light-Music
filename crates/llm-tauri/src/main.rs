@@ -2,14 +2,15 @@
 
 mod commands;
 mod state;
+mod stats_session;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use llm_api::{ApiCommand, ApiSearchFn, ApiServerController, ApiSnapshot, LastfmController, UpdateController};
 use llm_audio::AudioEngine;
-use llm_core::{PlaybackStatus, QueueState, Track};
+use llm_core::{PlaybackStatus, QueueState};
 use llm_storage::{AuthStore, DiskLruCache, SettingsStore, SqliteStore};
 use llm_ytm::cookies::{AuthenticatedYtmClient, CookieJar};
 use llm_ytm::download::DownloadManager;
@@ -94,6 +95,7 @@ fn main() {
             settings_dirty_at: None,
             radio_seq: 0,
             queue_playlist_id: None,
+            artist_avatar_misses: HashMap::new(),
         }),
     });
 
@@ -253,10 +255,8 @@ fn main() {
                 let _keep_api_ctrl = api_ctrl;
                 let mut last_state_emit = Instant::now() - Duration::from_secs(1);
                 let mut last_viz_emit = Instant::now() - Duration::from_secs(1);
-                let mut active_track: Option<Track> = None;
-                let mut accumulated_play_secs = 0.0_f64;
                 let mut last_tick = Instant::now();
-                let mut recorded_current = false;
+                let mut stats_tracker = stats_session::ListenSessionTracker::new();
                 let mut ytm_history = llm_ytm::cookies::YtmHistorySyncer::new();
 
                 loop {
@@ -275,24 +275,30 @@ fn main() {
                     let snap = state_arc.engine.snapshot();
                     let is_playing = snap.status == PlaybackStatus::Playing;
 
-                    // Local SQLite listening stats (>10s threshold)
-                    if let Some(ref cur) = snap.current_track {
-                        if active_track.as_ref().map(|t| &t.id) != Some(&cur.id) {
-                            active_track = Some(cur.clone());
-                            accumulated_play_secs = 0.0;
-                            recorded_current = false;
-                        }
-                        if is_playing {
-                            accumulated_play_secs += dt;
-                            if !recorded_current && accumulated_play_secs >= 10.0 {
-                                recorded_current = true;
-                                if let Some(ref db) = state_arc.sqlite_store {
-                                    let _ = db.record_play(cur, 10);
+                    // Local SQLite listening stats (one row per session, >=10s threshold)
+                    let stats_actions = stats_tracker.tick(
+                        snap.current_track.as_ref(),
+                        is_playing,
+                        snap.position_secs,
+                        snap.duration_secs,
+                        dt,
+                    );
+                    if let Some(ref db) = state_arc.sqlite_store {
+                        for action in stats_actions {
+                            match action {
+                                stats_session::SessionAction::Insert {
+                                    track,
+                                    listened_secs,
+                                } => {
+                                    if let Ok(row_id) = db.record_play(&track, listened_secs) {
+                                        stats_tracker.set_row_id(&track.id, row_id);
+                                    }
                                 }
-                            } else if recorded_current && accumulated_play_secs >= 15.0 {
-                                accumulated_play_secs -= 5.0;
-                                if let Some(ref db) = state_arc.sqlite_store {
-                                    let _ = db.record_play(cur, 5);
+                                stats_session::SessionAction::Update {
+                                    row_id,
+                                    listened_secs,
+                                } => {
+                                    let _ = db.update_play_duration(row_id, listened_secs);
                                 }
                             }
                         }

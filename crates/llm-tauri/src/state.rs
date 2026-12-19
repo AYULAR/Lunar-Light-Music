@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -46,6 +46,7 @@ pub struct InnerState {
     pub settings_dirty_at: Option<Instant>,
     pub radio_seq: u64,
     pub queue_playlist_id: Option<String>,
+    pub artist_avatar_misses: HashMap<String, Instant>,
 }
 
 pub struct TauriAppState {
