@@ -244,7 +244,6 @@ export function renderSettingsPage(deps) {
     b.textContent = `${v}x`;
     b.addEventListener('click', () => {
       st.playbackRate = v;
-      saveSettingsPatch({ playbackRate: v });
       setSpeed(v);
       speedRow.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === b));
     });

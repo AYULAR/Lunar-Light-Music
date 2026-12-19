@@ -36,14 +36,33 @@ export function createPlayerControls(deps) {
   let barSeekLast = 0;
   let pitchSemitones = 0;
   let currentPlaybackRate = 1;
+  let pendingPlaybackRate = null;
   let sleepTimerState = null;
   let downloadStatusTimer = null;
 
   function applySpeedSetting(rate) {
     const r = Number(rate);
     if (!Number.isFinite(r) || r < 0.5 || r > 2.0) return;
+    if (pendingPlaybackRate) {
+      if (Math.abs(r - pendingPlaybackRate.value) < 0.005) {
+        pendingPlaybackRate = null;
+      } else if (Date.now() - pendingPlaybackRate.at < 2000) {
+        return;
+      } else {
+        pendingPlaybackRate = null;
+      }
+    }
     currentPlaybackRate = r;
     if (els.speedBtn) els.speedBtn.textContent = fmtSpeed(r);
+  }
+
+  function setSpeedOptimistic(rate) {
+    const r = Math.min(2.0, Math.max(0.5, Number(rate) || 1));
+    currentPlaybackRate = r;
+    pendingPlaybackRate = { value: r, at: Date.now() };
+    if (els.speedBtn) els.speedBtn.textContent = fmtSpeed(r);
+    mergeSettings({ playbackRate: r });
+    return window.lunar.setSpeed(r);
   }
 
   function isSeeking() {
@@ -424,13 +443,10 @@ export function createPlayerControls(deps) {
 
     els.speedBtn.addEventListener('click', () => {
       const currentSettings = getCurrentSettings();
-      const cur = (currentSettings && currentSettings.playbackRate) || currentPlaybackRate || 1;
+      const cur = (pendingPlaybackRate && pendingPlaybackRate.value) || currentPlaybackRate || (currentSettings && currentSettings.playbackRate) || 1;
       const curIdx = SPEEDS.findIndex((v) => Math.abs(v - cur) < 0.001);
       const next = SPEEDS[(curIdx + 1) % SPEEDS.length];
-      currentPlaybackRate = next;
-      els.speedBtn.textContent = fmtSpeed(next);
-      mergeSettings({ playbackRate: next });
-      window.lunar.setSpeed(next);
+      setSpeedOptimistic(next);
     });
 
     els.abLoopBtn.addEventListener('click', () => onABLoopClicked());
@@ -553,6 +569,7 @@ export function createPlayerControls(deps) {
     onABLoopClicked,
     applyPitchSettings,
     applySpeedSetting,
+    setSpeedOptimistic,
     setPitchSemitones,
     openPitchModal,
     setDownloadStatus,

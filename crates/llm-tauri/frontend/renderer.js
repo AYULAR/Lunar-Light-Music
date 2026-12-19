@@ -1383,7 +1383,7 @@ function renderSettingsPage() {
     applyAccentFromArtwork,
     openShortcutsModal,
     listAudioOutputs: () => window.lunar.listAudioOutputs(),
-    setSpeed: (v) => window.lunar.setSpeed(v),
+    setSpeed: (v) => playerControls.setSpeedOptimistic(v),
     pickDownloadDir: () => window.lunar.pickDownloadDir(),
     getUpdateState: () => updateState,
     checkForUpdates: () => window.lunar.checkForUpdates(),
@@ -1619,7 +1619,6 @@ window.lunar.onState((s) => {
   // toggle), its state packets carry no videoId; ignoring them keeps
   // the player's title/artwork/play state frozen instead of blanking.
   if (!s.videoId && prevVideoIdForState) return;
-  els.speedBtn.textContent = fmtSpeed(s.playbackRate);
   playerControls.applySpeedSetting(s.playbackRate);
   if (!staleForPending) {
     currentArtistId = s.artistId || '';
