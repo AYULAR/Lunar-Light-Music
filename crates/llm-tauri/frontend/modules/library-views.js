@@ -138,6 +138,7 @@ export function createLibraryViews(deps) {
   let pageShuffleTimer = null;
   let suggestSeq = 0;
   let suggestTimer = null;
+  let suggestBlurTimer = null;
 
   function fillSubtitleSegments(el, item, includeDuration = true) {
     const segments = (item.subtitle || '').split(' • ').map((s) => s.trim()).filter(Boolean);
@@ -943,6 +944,11 @@ export function createLibraryViews(deps) {
   }
 
   function hideSuggestions() {
+    suggestSeq++;
+    clearTimeout(suggestTimer);
+    suggestTimer = null;
+    clearTimeout(suggestBlurTimer);
+    suggestBlurTimer = null;
     els.searchSuggest.hidden = true;
   }
 
@@ -1044,6 +1050,10 @@ export function createLibraryViews(deps) {
   }
 
   async function showSuggestions() {
+    if (document.activeElement !== els.searchInput) {
+      els.searchSuggest.hidden = true;
+      return;
+    }
     const seq = ++suggestSeq;
     const q = els.searchInput.value.trim();
     const panel = els.searchSuggest;
@@ -1075,7 +1085,7 @@ export function createLibraryViews(deps) {
       try {
         if (!(currentSettings && currentSettings.showRecentPlays === false)) {
           const h = await window.lunar.getHistory();
-          if (seq !== suggestSeq) return;
+          if (seq !== suggestSeq || document.activeElement !== els.searchInput) return;
           const items = ((h.page && h.page.sections && h.page.sections[0] && h.page.sections[0].items) || []).slice(0, 5);
           if (items.length) {
             panel.appendChild(suggestLabel('最近再生した曲'));
@@ -1087,11 +1097,12 @@ export function createLibraryViews(deps) {
           }
         }
       } catch { /* history unavailable */ }
+      if (seq !== suggestSeq || document.activeElement !== els.searchInput) return;
       panel.hidden = !panel.children.length;
       return;
     }
     const res = await window.lunar.searchSuggestions(q).catch(() => ({ suggestions: [], rich: [] }));
-    if (seq !== suggestSeq) return;
+    if (seq !== suggestSeq || document.activeElement !== els.searchInput) return;
     const list = res.suggestions || [];
     const rich = res.rich || [];
     if (!list.length && !rich.length) { panel.hidden = true; return; }
@@ -1110,12 +1121,19 @@ export function createLibraryViews(deps) {
         startSearch(els.searchInput.value.trim());
       });
     }
-    els.searchInput.addEventListener('focus', () => showSuggestions());
+    els.searchInput.addEventListener('focus', () => {
+      clearTimeout(suggestBlurTimer);
+      suggestBlurTimer = null;
+      showSuggestions();
+    });
     els.searchInput.addEventListener('input', () => {
       clearTimeout(suggestTimer);
       suggestTimer = setTimeout(showSuggestions, 250);
     });
-    els.searchInput.addEventListener('blur', () => setTimeout(hideSuggestions, 180));
+    els.searchInput.addEventListener('blur', () => {
+      clearTimeout(suggestBlurTimer);
+      suggestBlurTimer = setTimeout(hideSuggestions, 180);
+    });
     els.filterChips.addEventListener('click', (e) => {
       const chip = e.target.closest('.chip');
       const lastQuery = getLastQuery();
