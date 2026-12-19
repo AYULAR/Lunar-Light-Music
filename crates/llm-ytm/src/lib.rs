@@ -40,6 +40,7 @@ struct YtDlpOutput {
     ext: Option<String>,
     abr: Option<f64>,
     tbr: Option<f64>,
+    duration: Option<f64>,
     filesize: Option<u64>,
     filesize_approx: Option<u64>,
     protocol: Option<String>,
@@ -84,12 +85,24 @@ pub fn resolve_bundled_tool(name: &str) -> PathBuf {
 /// Default `AudioSourceResolver` using on-demand `yt-dlp` JSON extraction.
 #[derive(Debug, Default, Clone)]
 pub struct YtDlpResolver {
-    pub cookie_path: Option<PathBuf>,
+    cookie_path: std::sync::Arc<std::sync::RwLock<Option<PathBuf>>>,
 }
 
 impl YtDlpResolver {
     pub fn with_cookies(cookie_path: Option<PathBuf>) -> Self {
-        Self { cookie_path }
+        Self {
+            cookie_path: std::sync::Arc::new(std::sync::RwLock::new(cookie_path)),
+        }
+    }
+
+    pub fn set_cookie_path(&self, cookie_path: Option<PathBuf>) {
+        if let Ok(mut w) = self.cookie_path.write() {
+            *w = cookie_path;
+        }
+    }
+
+    fn current_cookie_path(&self) -> Option<PathBuf> {
+        self.cookie_path.read().ok().and_then(|r| r.clone())
     }
 }
 
@@ -101,12 +114,13 @@ impl AudioSourceResolver for YtDlpResolver {
             "bestaudio[acodec=opus][protocol=https]/bestaudio[acodec=opus]/bestaudio[protocol=https]/bestaudio"
         };
         let watch_url = format!("https://music.youtube.com/watch?v={}", video_id);
+        let cookie_path = self.current_cookie_path();
 
         let run_ytdlp = |with_cookies: bool| {
             let mut cmd = Command::new(resolve_bundled_tool("yt-dlp"));
             cmd.args(["-f", format_sel, "--no-playlist", "-j"]);
             if with_cookies {
-                if let Some(ref cp) = self.cookie_path {
+                if let Some(ref cp) = cookie_path {
                     if cp.exists() {
                         cmd.args(["--cookies", &cp.to_string_lossy()]);
                     }
@@ -117,7 +131,7 @@ impl AudioSourceResolver for YtDlpResolver {
 
         let mut output = run_ytdlp(true)
             .map_err(|e| format!("Failed to execute yt-dlp: {}", e))?;
-        if !output.status.success() && self.cookie_path.as_ref().is_some_and(|p| p.exists()) {
+        if !output.status.success() && cookie_path.as_ref().is_some_and(|p| p.exists()) {
             // Fallback to unauthenticated yt-dlp if cookie-backed resolution fails
             if let Ok(fallback) = run_ytdlp(false) {
                 output = fallback;
@@ -196,6 +210,11 @@ impl AudioSourceResolver for YtDlpResolver {
         };
         let codec_label = format!("{} ({}, {:.0} kbps)", acodec, ext, bitrate_kbps);
 
+        let duration_secs = parsed
+            .duration
+            .filter(|d| *d > 0.0)
+            .map(|d| d.round() as u64);
+
         Ok(ResolvedAudioStream {
             url,
             is_opus,
@@ -204,6 +223,7 @@ impl AudioSourceResolver for YtDlpResolver {
             size,
             headers,
             source_label: "yt-dlp".to_string(),
+            duration_secs,
         })
     }
 }
@@ -518,8 +538,24 @@ impl YtmClient {
 
         feed.quick_picks.truncate(12);
 
+        if feed.quick_picks.is_empty() {
+            if let Ok(res) = self.rp.query().music_search_tracks("top hits").await {
+                let mut seen: HashSet<String> =
+                    feed.quick_picks.iter().map(|t| t.id.clone()).collect();
+                for t in res.items.items.into_iter().take(12) {
+                    let tr = convert_track(t);
+                    if seen.insert(tr.id.clone()) {
+                        feed.quick_picks.push(tr);
+                    }
+                }
+                if !feed.quick_picks.is_empty() {
+                    any_ok = true;
+                }
+            }
+        }
+
         if !any_ok {
-            return Err("ホームフィードの取得に失敗しました".to_string());
+            return Err("ホームフィードの取得に失敗しました（ネットワーク接続を確認してください）".to_string());
         }
         Ok(feed)
     }

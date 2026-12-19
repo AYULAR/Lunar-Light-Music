@@ -45,7 +45,7 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use llm_core::ThemeMode;
+    use llm_core::{AudioCodecPreference, ThemeMode};
 
     #[test]
     fn settings_store_roundtrip() {
@@ -59,7 +59,8 @@ mod tests {
         assert_eq!(store.load(), AppSettings::default());
 
         let custom = AppSettings {
-            theme: ThemeMode::Light,
+            theme: ThemeMode::System,
+            preferred_codec: AudioCodecPreference::Aac,
             lightweight_mode: true,
             volume: 0.42,
             audio_cache_max_mb: 256,
@@ -67,6 +68,9 @@ mod tests {
             eq_gains_db: [4.0, 2.0, 0.0, -1.0, 3.0],
             crossfade_secs: 4,
             pitch_semitones: -2,
+            reduce_motion: true,
+            start_view: "player".to_string(),
+            accent_color: "#c05f8e".to_string(),
             ..AppSettings::default()
         };
         store.save(&custom).unwrap();

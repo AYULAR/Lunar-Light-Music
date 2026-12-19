@@ -45,6 +45,17 @@ pub enum ThemeMode {
     #[default]
     Dark,
     Light,
+    System,
+}
+
+/// Preferred audio codec for yt-dlp stream resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioCodecPreference {
+    #[default]
+    Auto,
+    Opus,
+    Aac,
 }
 
 /// Visualizer rendering style.
@@ -75,6 +86,7 @@ pub struct DspSettings {
     pub skip_silence: bool,
     pub playback_speed: f32,
     pub pitch_semitones: i32,
+    pub pitch_preserve_formant: bool,
 }
 
 impl Default for DspSettings {
@@ -88,6 +100,7 @@ impl Default for DspSettings {
             skip_silence: false,
             playback_speed: 1.0,
             pitch_semitones: 0,
+            pitch_preserve_formant: false,
         }
     }
 }
@@ -170,6 +183,28 @@ pub struct AppSettings {
     // Phase 6: Keybindings & Auto-Update
     pub key_bindings: BTreeMap<String, Vec<String>>,
     pub auto_check_updates: bool,
+    // Tauri v2 full settings parity
+    pub preferred_codec: AudioCodecPreference,
+    pub start_view: String,
+    pub toast_enabled: bool,
+    pub reduce_motion: bool,
+    pub fade_in_sec: f32,
+    pub output_device_id: String,
+    pub notify_on_track_change: bool,
+    pub media_keys: bool,
+    pub show_unofficial_note: bool,
+    pub show_ambient_clock: bool,
+    pub show_moon_phase: bool,
+    pub sidebar_playlists_collapsed: bool,
+    pub lyrics_auto_scroll: bool,
+    pub lyrics_font_size: u32,
+    pub accent_color: String,
+    pub resume_playback: bool,
+    pub record_search_history: bool,
+    pub show_recent_plays: bool,
+    pub viz_preset: String,
+    pub viz_intensity: f32,
+    pub pitch_preserve_formant: bool,
 }
 
 impl Default for AppSettings {
@@ -222,9 +257,30 @@ impl Default for AppSettings {
             download_dir: String::new(),
             cookie_browser: String::new(),
             cookie_file_path: String::new(),
-            ytm_history_sync: false,
+            ytm_history_sync: true,
             key_bindings: BTreeMap::new(),
             auto_check_updates: true,
+            preferred_codec: AudioCodecPreference::Auto,
+            start_view: "home".to_string(),
+            toast_enabled: true,
+            reduce_motion: false,
+            fade_in_sec: 0.0,
+            output_device_id: String::new(),
+            notify_on_track_change: false,
+            media_keys: false,
+            show_unofficial_note: true,
+            show_ambient_clock: true,
+            show_moon_phase: false,
+            sidebar_playlists_collapsed: false,
+            lyrics_auto_scroll: true,
+            lyrics_font_size: 15,
+            accent_color: String::new(),
+            resume_playback: true,
+            record_search_history: true,
+            show_recent_plays: true,
+            viz_preset: "standard".to_string(),
+            viz_intensity: 0.8,
+            pitch_preserve_formant: false,
         }
     }
 }
@@ -241,6 +297,7 @@ impl AppSettings {
             skip_silence: self.skip_silence,
             playback_speed: self.playback_speed.clamp(0.5, 2.0),
             pitch_semitones: self.pitch_semitones.clamp(-12, 12),
+            pitch_preserve_formant: self.pitch_preserve_formant,
         }
     }
 }
@@ -562,6 +619,7 @@ pub struct ResolvedAudioStream {
     pub size: Option<u64>,
     pub headers: Vec<(String, String)>,
     pub source_label: String,
+    pub duration_secs: Option<u64>,
 }
 
 /// Resolves a YouTube video ID to a direct playable audio stream URL.
