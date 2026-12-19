@@ -603,7 +603,12 @@ async function restoreNav(entry) {
       home: greeting(), library: 'ライブラリ', history: '履歴', stats: '統計', settings: '設定',
       artist: 'アーティスト', album: 'アルバム', playlist: 'プレイリスト', queue: 'Up next'
     };
-    await openPage(titles[entry.kind] || entry.title || '', factories[entry.kind] || factories.home, { kind: entry.kind, id: entry.id, push: false });
+    await openPage(titles[entry.kind] || entry.title || '', factories[entry.kind] || factories.home, {
+      kind: entry.kind,
+      id: entry.id,
+      cacheKey: entry.kind === 'stats' ? `stats:${currentStatsRange}` : undefined,
+      push: false
+    });
   }
 }
 function backView() {
@@ -787,7 +792,11 @@ function openContextMenu(item, anchor, pos) {
           artist: res && res.ok ? item.title : (res && res.error) || item.title,
           artwork: item.thumbnail || ''
         });
-        if (res && res.ok) refreshCurrentPlaylistPage();
+        if (res && res.ok) {
+          invalidatePageCache(`playlist:${currentNav.id}`);
+          invalidatePageCache(`playlist:${barePlId(currentNav.id)}`);
+          refreshCurrentPlaylistPage();
+        }
       });
     }
     add('ダウンロード', async () => {
@@ -920,21 +929,25 @@ async function togglePlaylistLibrary(playlistId, title, artwork) {
     updateManageBtn();
     showToast({ title: saved ? 'ライブラリから削除しました' : 'ライブラリに追加しました', artist: title || '', artwork: artwork || '' });
     refreshPlaylistsUI();
+    invalidatePageCache('library:');
     return true;
   }
   showToast({ title: saved ? '削除できませんでした' : '追加できませんでした', artist: (res && res.error) || '', artwork: artwork || '' });
   return false;
 }
 async function refreshPlaylistsUI() {
+  invalidatePageCache('library:');
   await refreshMyPlaylists();
   loadSidebarPlaylists();
   if (currentView === 'page' && currentNav && currentNav.kind === 'library') {
-    openPage('ライブラリ', () => window.lunar.getLibrary(), { kind: 'library', push: false });
+    openPage('ライブラリ', () => window.lunar.getLibrary(), { kind: 'library', push: false, force: true });
   }
 }
 function refreshCurrentPlaylistPage() {
   if (currentView === 'page' && currentNav && currentNav.kind === 'playlist') {
-    openPage('プレイリスト', () => window.lunar.openPlaylist(currentNav.id), { kind: 'playlist', id: currentNav.id, push: false });
+    invalidatePageCache(`playlist:${currentNav.id}`);
+    invalidatePageCache(`playlist:${barePlId(currentNav.id)}`);
+    openPage('プレイリスト', () => window.lunar.openPlaylist(currentNav.id), { kind: 'playlist', id: currentNav.id, push: false, force: true });
   }
 }
 function openPlaylistCreateModal(prefillVideoId, prefillMeta) {
@@ -1019,6 +1032,10 @@ async function openPlaylistPicker(item) {
         closeModal();
         showToast({ title: 'プレイリストに追加しました', artist: `${item.title} → ${pl.title}`, artwork: item.thumbnail || '' });
         if (currentPlaylistId() === barePlId(pl.id)) refreshCurrentPlaylistPage();
+        else {
+          invalidatePageCache(`playlist:${pl.id}`);
+          invalidatePageCache(`playlist:${barePlId(pl.id)}`);
+        }
       } else {
         row.disabled = false;
         showToast({ title: '追加できませんでした', artist: (res && res.error) || '', artwork: item.thumbnail || '' });
@@ -1075,6 +1092,8 @@ function openPlaylistManageModal() {
       }
       closeModal();
       showToast({ title: '保存しました', artist: name || els.pageTitle.textContent, artwork: '' });
+      invalidatePageCache(`playlist:${currentNav.id}`);
+      invalidatePageCache(`playlist:${barePlId(currentNav.id)}`);
       refreshPlaylistsUI();
     } else {
       status.textContent = `保存できませんでした: ${(res && res.error) || ''}`;
@@ -1095,6 +1114,8 @@ function openPlaylistManageModal() {
       localPlaylists = localPlaylists.filter((lp) => barePlId(lp.id) !== barePlId(currentNav.id));
       closeModal();
       showToast({ title: 'プレイリストを削除しました', artist: nameInp.value, artwork: '' });
+      invalidatePageCache(`playlist:${currentNav.id}`);
+      invalidatePageCache(`playlist:${barePlId(currentNav.id)}`);
       backView();
       refreshPlaylistsUI();
     } else {
@@ -1290,10 +1311,11 @@ function renderStatsPage(stats) {
     hiResThumb,
     onRangeChange: async (range) => {
       currentStatsRange = range;
-      const res = await window.lunar.getStats(range).catch(() => null);
-      if (currentView === 'page' && currentNav && currentNav.kind === 'stats') {
-        renderStatsPage(res && res.stats);
-      }
+      await openPage('統計', () => fetchStatsPage(range), {
+        kind: 'stats',
+        cacheKey: `stats:${range}`,
+        push: false
+      });
     },
     onClearStats: () => {
       openModal('統計をリセット');
@@ -1312,6 +1334,7 @@ function renderStatsPage(stats) {
           if (seq !== modal.getSeq()) return;
           confirmBtn.disabled = true;
           await window.lunar.clearStats().catch(() => null);
+          invalidatePageCache('stats:');
           if (seq !== modal.getSeq()) return;
           closeModal();
           showToast({ title: '再生統計をリセットしました', artist: '新しい再生から再び記録されます', artwork: '' });
@@ -1370,7 +1393,8 @@ function renderSettingsPage() {
     lastfmStartAuth: () => window.lunar.lastfmStartAuth(),
     lastfmCompleteAuth: () => window.lunar.lastfmCompleteAuth(),
     lastfmDisconnect: () => window.lunar.lastfmDisconnect(),
-    lastfmGetStatus: () => window.lunar.lastfmGetStatus()
+    lastfmGetStatus: () => window.lunar.lastfmGetStatus(),
+    invalidatePageCache
   });
 }
 
@@ -1490,6 +1514,7 @@ const libraryViews = createLibraryViews({
 });
 libraryViews.bindEvents();
 const openPage = (...args) => libraryViews.openPage(...args);
+const invalidatePageCache = (...args) => libraryViews.invalidatePageCache(...args);
 const doSearch = (...args) => libraryViews.doSearch(...args);
 const hideSuggestions = () => libraryViews.hideSuggestions();
 
@@ -2018,7 +2043,7 @@ els.modeBtn.addEventListener('click', () => {
 els.homeBtn.addEventListener('click', () => openPage(greeting(), () => window.lunar.getHome(), { kind: 'home' }));
 els.libraryBtn.addEventListener('click', () => openPage('ライブラリ', () => window.lunar.getLibrary(), { kind: 'library' }));
 els.historyBtn.addEventListener('click', () => openPage('履歴', () => window.lunar.getHistory(), { kind: 'history' }));
-els.statsBtn.addEventListener('click', () => openPage('統計', () => fetchStatsPage(currentStatsRange), { kind: 'stats' }));
+els.statsBtn.addEventListener('click', () => openPage('統計', () => fetchStatsPage(currentStatsRange), { kind: 'stats', cacheKey: `stats:${currentStatsRange}` }));
 els.settingsBtn.addEventListener('click', () => openPage('設定', async () => {
   const st = await window.lunar.getSettings().catch(() => null);
   mergeSettings(st);

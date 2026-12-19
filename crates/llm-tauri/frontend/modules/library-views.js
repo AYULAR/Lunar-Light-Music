@@ -8,6 +8,20 @@ const KIND_LABELS = {
   playlist: 'プレイリスト'
 };
 
+const PAGE_CACHE_TTL_MS = {
+  home: 60_000,
+  library: 300_000,
+  history: 60_000,
+  stats: 15_000,
+  playlist: 600_000,
+  album: 600_000,
+  artist: 600_000
+};
+const PAGE_CACHE_MAX_AGE_MS = 30 * 60_000;
+const PAGE_CACHE_LS_PREFIX = 'llm_page_cache_v1:';
+const PAGE_CACHE_LS_MAX_BYTES = 1_500_000;
+const PERSIST_CACHE_KINDS = new Set(['home', 'library']);
+
 export function createLibraryViews(deps) {
   const {
     els,
@@ -52,6 +66,73 @@ export function createLibraryViews(deps) {
   let chunkObservers = [];
   let homeMoreObserver = null;
   let homeMoreLoading = false;
+  let homeMoreAppended = false;
+  const pageCache = new Map();
+
+  function loadPersistedCache(key) {
+    try {
+      const raw = localStorage.getItem(PAGE_CACHE_LS_PREFIX + key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.res || !parsed.res.ok || !Number.isFinite(parsed.at)) return null;
+      if (Date.now() - parsed.at > PAGE_CACHE_MAX_AGE_MS) {
+        localStorage.removeItem(PAGE_CACHE_LS_PREFIX + key);
+        return null;
+      }
+      return { at: parsed.at, res: parsed.res, promise: null };
+    } catch {
+      return null;
+    }
+  }
+
+  function persistCacheEntry(kind, key, entry) {
+    if (!PERSIST_CACHE_KINDS.has(kind)) return;
+    try {
+      const raw = JSON.stringify({ at: entry.at, res: entry.res });
+      if (raw.length > PAGE_CACHE_LS_MAX_BYTES) return;
+      localStorage.setItem(PAGE_CACHE_LS_PREFIX + key, raw);
+    } catch {
+      // ignore quota/serialization errors
+    }
+  }
+
+  function invalidatePageCache(prefix) {
+    if (!prefix) {
+      pageCache.clear();
+      try {
+        const toRemove = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith(PAGE_CACHE_LS_PREFIX)) toRemove.push(k);
+        }
+        toRemove.forEach((k) => localStorage.removeItem(k));
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    for (const k of [...pageCache.keys()]) {
+      if (k === prefix || k.startsWith(prefix)) pageCache.delete(k);
+    }
+    try {
+      const toRemove = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(PAGE_CACHE_LS_PREFIX + prefix)) toRemove.push(k);
+      }
+      toRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {
+      // ignore
+    }
+  }
+
+  function isOverlayOpen() {
+    const modal = document.getElementById('modalOverlay');
+    if (modal && !modal.hidden && modal.style.display !== 'none') return true;
+    const ctx = els.contextMenu;
+    if (ctx && !ctx.hidden) return true;
+    return false;
+  }
   let homeHasMore = false;
   let homeSeenSectionKeys = new Set();
   let pageShuffleTimer = null;
@@ -352,6 +433,7 @@ export function createLibraryViews(deps) {
   function stopHomeMore() {
     if (homeMoreObserver) { homeMoreObserver.disconnect(); homeMoreObserver = null; }
     homeMoreLoading = false;
+    homeMoreAppended = false;
     homeHasMore = false;
   }
 
@@ -377,7 +459,10 @@ export function createLibraryViews(deps) {
             homeSeenSectionKeys.add(k);
             return true;
           });
-          if (fresh.length) renderSections(els.pageSections, fresh, { cards: true, twoCol: true, grid: true, append: true });
+          if (fresh.length) {
+            homeMoreAppended = true;
+            renderSections(els.pageSections, fresh, { cards: true, twoCol: true, grid: true, append: true });
+          }
           homeHasMore = !!res.hasMore;
         } else {
           homeHasMore = false;
@@ -564,12 +649,13 @@ export function createLibraryViews(deps) {
         onDeleteItem: async (item, rowEl) => {
           rowEl.remove();
           const res = await window.lunar.deleteHistoryItem(item.id).catch((err) => ({ ok: false, error: err.message }));
+          invalidatePageCache('history:');
           if (!res || !res.ok) {
             showToast({
               title: '履歴から削除できませんでした',
               artist: (res && res.error) || item.title
             });
-            openPage('履歴', () => window.lunar.getHistory(), { kind: 'history', push: false });
+            openPage('履歴', () => window.lunar.getHistory(), { kind: 'history', push: false, force: true });
           }
         }
       });
@@ -584,7 +670,12 @@ export function createLibraryViews(deps) {
   async function openPage(title, factory, opts = {}) {
     const seq = nextNavSeq();
     if (opts.push !== false) pushCurrentNav();
-    setCurrentNav({ type: 'page', kind: opts.kind || '', id: opts.id || '', title });
+    const kind = opts.kind || '';
+    const cacheable = Object.prototype.hasOwnProperty.call(PAGE_CACHE_TTL_MS, kind);
+    const cacheKey = cacheable ? (opts.cacheKey || `${kind}:${opts.id || ''}`) : '';
+    const ttlMs = cacheable ? PAGE_CACHE_TTL_MS[kind] : 0;
+
+    setCurrentNav({ type: 'page', kind, id: opts.id || '', title });
     setView('page');
     els.pageTitle.textContent = title;
     els.pageSubtitle.textContent = '';
@@ -598,18 +689,48 @@ export function createLibraryViews(deps) {
     els.libraryChips.hidden = true;
     els.homeExtras.hidden = true;
     stopHomeMore();
-    els.pageHero.classList.remove('artist-hero');
-    els.pageHero.classList.remove('root-hero');
     els.pageSections.textContent = '';
     els.pageStatus.textContent = '';
-    renderSkeletons(els.pageSections, 6);
-    const res = await factory().catch((err) => ({ ok: false, error: (err && err.message) || '不明なエラー' }));
-    if (opts.afterSplash && typeof waitForSplash === 'function') {
-      await waitForSplash();
-      await new Promise((r) => requestAnimationFrame(r));
+    els.pageHero.classList.remove('artist-hero');
+    els.pageHero.classList.remove('root-hero');
+
+    let entry = null;
+    if (cacheable && !opts.force) {
+      entry = pageCache.get(cacheKey) || null;
+      if (!entry && PERSIST_CACHE_KINDS.has(kind)) {
+        entry = loadPersistedCache(cacheKey);
+        if (entry) pageCache.set(cacheKey, entry);
+      }
+      if (entry && entry.res && Date.now() - entry.at > PAGE_CACHE_MAX_AGE_MS) {
+        pageCache.delete(cacheKey);
+        entry = null;
+      }
     }
-    if (seq !== getNavSeq()) return;
-    if (!res || !res.ok) {
+
+    const startFetch = () => {
+      const existing = cacheable ? pageCache.get(cacheKey) : null;
+      if (existing && existing.promise) return existing.promise;
+      const promise = factory()
+        .catch((err) => ({ ok: false, error: (err && err.message) || '不明なエラー' }))
+        .then((res) => {
+          if (cacheable && res && res.ok) {
+            const nextEntry = { at: Date.now(), res, promise: null };
+            pageCache.set(cacheKey, nextEntry);
+            persistCacheEntry(kind, cacheKey, nextEntry);
+          } else if (cacheable) {
+            const cur = pageCache.get(cacheKey);
+            if (cur && cur.promise === promise) cur.promise = null;
+          }
+          return res;
+        });
+      if (cacheable) {
+        if (existing) existing.promise = promise;
+        else pageCache.set(cacheKey, { at: 0, res: null, promise });
+      }
+      return promise;
+    };
+
+    const showError = (res) => {
       els.pageSections.textContent = '';
       if (res && res.needsLogin) {
         els.pageStatus.textContent = 'ログインが必要です。設定画面の「YouTube Music 認証」からログインしてください。';
@@ -628,9 +749,52 @@ export function createLibraryViews(deps) {
           els.pageSections,
           '読み込みに失敗しました',
           errText,
-          [{ label: '再試行', primary: true, onClick: () => openPage(title, factory, { ...opts, push: false }) }]
+          [{ label: '再試行', primary: true, onClick: () => openPage(title, factory, { ...opts, push: false, force: true }) }]
         );
       }
+    };
+
+    if (entry && entry.res && entry.res.ok) {
+      const renderedJson = (() => {
+        try { return JSON.stringify(entry.res.page); } catch { return ''; }
+      })();
+      if (opts.afterSplash && typeof waitForSplash === 'function') {
+        renderSkeletons(els.pageSections, 6);
+        await waitForSplash();
+        await new Promise((r) => requestAnimationFrame(r));
+        if (seq !== getNavSeq()) return;
+      }
+      els.pageSections.textContent = '';
+      els.pageStatus.textContent = '';
+      renderPage(entry.res.page);
+
+      if (Date.now() - entry.at >= ttlMs) {
+        startFetch().then((res) => {
+          if (!res || !res.ok) return;
+          if (seq !== getNavSeq()) return;
+          if (isOverlayOpen()) return;
+          if (kind === 'home' && homeMoreAppended) return;
+          const freshJson = (() => {
+            try { return JSON.stringify(res.page); } catch { return ''; }
+          })();
+          if (freshJson && freshJson === renderedJson) return;
+          const prevScroll = els.pageSections.scrollTop;
+          renderPage(res.page);
+          els.pageSections.scrollTop = prevScroll;
+        });
+      }
+      return;
+    }
+
+    renderSkeletons(els.pageSections, 6);
+    const res = await startFetch();
+    if (opts.afterSplash && typeof waitForSplash === 'function') {
+      await waitForSplash();
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    if (seq !== getNavSeq()) return;
+    if (!res || !res.ok) {
+      showError(res);
       return;
     }
     els.pageStatus.textContent = '';
@@ -695,6 +859,7 @@ export function createLibraryViews(deps) {
         const res = await window.lunar.saveTrack(item.id).catch(() => null);
         save.disabled = false;
         if (res && res.ok) {
+          invalidatePageCache('library:');
           saveLabel.textContent = '保存済み';
           save.classList.add('active');
           save.setAttribute('aria-pressed', 'true');
@@ -975,6 +1140,7 @@ export function createLibraryViews(deps) {
     renderLibraryFilter,
     renderPage,
     openPage,
+    invalidatePageCache,
     doSearch,
     startSearch,
     hideSuggestions

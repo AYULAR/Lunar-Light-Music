@@ -33,7 +33,8 @@ export function renderSettingsPage(deps) {
     lastfmStartAuth,
     lastfmCompleteAuth,
     lastfmDisconnect,
-    lastfmGetStatus
+    lastfmGetStatus,
+    invalidatePageCache
   } = deps;
 
   const curSettings = getCurrentSettings();
@@ -635,6 +636,7 @@ export function renderSettingsPage(deps) {
 
     logoutBtn.addEventListener('click', async () => {
       const res = await window.lunar.authLogout().catch(() => null);
+      if (typeof invalidatePageCache === 'function') invalidatePageCache();
       renderAuthState(res);
     });
 
@@ -656,7 +658,10 @@ export function renderSettingsPage(deps) {
       authStatusText.textContent = `${selected} から取得中...`;
       const res = await window.lunar.authImportBrowser(selected).catch((e) => ({ ok: false, error: String(e) }));
       browserBtn.disabled = false;
-      if (res && res.ok) renderAuthState(res.status);
+      if (res && res.ok) {
+        if (typeof invalidatePageCache === 'function') invalidatePageCache();
+        renderAuthState(res.status);
+      }
       else authStatusText.textContent = `エラー: ${(res && res.error) || '読込失敗'}`;
     });
     browserRow.append(browserSelect.el, browserBtn);
@@ -677,7 +682,10 @@ export function renderSettingsPage(deps) {
       fileBtn.disabled = true;
       const res = await window.lunar.authImportFile(fileInput.value.trim()).catch((e) => ({ ok: false, error: String(e) }));
       fileBtn.disabled = false;
-      if (res && res.ok) renderAuthState(res.status);
+      if (res && res.ok) {
+        if (typeof invalidatePageCache === 'function') invalidatePageCache();
+        renderAuthState(res.status);
+      }
       else authStatusText.textContent = `エラー: ${(res && res.error) || '読込失敗'}`;
     });
     fileRow.append(fileInput, fileBtn);
@@ -699,7 +707,10 @@ export function renderSettingsPage(deps) {
       const res = await window.lunar.authImportHeader(hdrInput.value).catch((e) => ({ ok: false, error: String(e) }));
       hdrInput.value = '';
       hdrBtn.disabled = false;
-      if (res && res.ok) renderAuthState(res.status);
+      if (res && res.ok) {
+        if (typeof invalidatePageCache === 'function') invalidatePageCache();
+        renderAuthState(res.status);
+      }
       else authStatusText.textContent = `エラー: ${(res && res.error) || '適用失敗'}`;
     });
     hdrRow.append(hdrInput, hdrBtn);
@@ -723,7 +734,10 @@ export function renderSettingsPage(deps) {
       syncWvBtn.disabled = true;
       const res = await window.lunar.authSyncLoginWindow().catch((e) => ({ ok: false, error: String(e) }));
       syncWvBtn.disabled = false;
-      if (res && res.ok) renderAuthState(res.status);
+      if (res && res.ok) {
+        if (typeof invalidatePageCache === 'function') invalidatePageCache();
+        renderAuthState(res.status);
+      }
       else authStatusText.textContent = `エラー: ${(res && res.error) || '同期失敗'}`;
     });
     wvRow.append(openWvBtn, syncWvBtn);
