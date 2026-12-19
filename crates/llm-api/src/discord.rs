@@ -122,13 +122,23 @@ pub fn should_push_activity(
     false
 }
 
-fn pipe_candidates() -> Vec<PathBuf> {
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
+fn pipe_candidates(override_dir: Option<&PathBuf>) -> Vec<PathBuf> {
+    let base = override_dir
+        .cloned()
+        .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("/tmp"));
     (0..=9)
         .map(|i| base.join(format!("discord-ipc-{}", i)))
         .collect()
+}
+
+fn set_status(status: &Arc<Mutex<String>>, text: impl Into<String>) {
+    let next = text.into();
+    let mut g = status.lock().unwrap();
+    if *g != next {
+        eprintln!("[discord] {}", next);
+        *g = next;
+    }
 }
 
 fn is_valid_client_id(id: &str) -> bool {
@@ -154,12 +164,16 @@ pub struct DiscordRpcClient {
 
 impl DiscordRpcClient {
     pub fn new(rt: &Handle) -> Self {
+        Self::new_with_ipc_dir(rt, None)
+    }
+
+    pub fn new_with_ipc_dir(rt: &Handle, ipc_dir: Option<PathBuf>) -> Self {
         let (tx, rx) = watch::channel(DesiredPresence::default());
         let status = Arc::new(Mutex::new("停止中".to_string()));
         let status_clone = Arc::clone(&status);
 
         rt.spawn(async move {
-            discord_worker_loop(rx, status_clone).await;
+            discord_worker_loop(rx, status_clone, ipc_dir).await;
         });
 
         Self {
@@ -167,6 +181,10 @@ impl DiscordRpcClient {
             status,
             last_push_check: Instant::now() - Duration::from_secs(5),
         }
+    }
+
+    pub fn status_handle(&self) -> Arc<Mutex<String>> {
+        Arc::clone(&self.status)
     }
 
     pub fn status_text(&self) -> String {
@@ -238,11 +256,12 @@ impl DiscordRpcClient {
 async fn discord_worker_loop(
     mut rx: watch::Receiver<DesiredPresence>,
     status: Arc<Mutex<String>>,
+    ipc_dir: Option<PathBuf>,
 ) {
     loop {
         let desired = rx.borrow().clone();
         if !desired.enabled {
-            *status.lock().unwrap() = "無効".to_string();
+            set_status(&status, "無効");
             if rx.changed().await.is_err() {
                 break;
             }
@@ -250,7 +269,7 @@ async fn discord_worker_loop(
         }
 
         let mut connected: Option<UnixStream> = None;
-        for path in pipe_candidates() {
+        for path in pipe_candidates(ipc_dir.as_ref()) {
             if let Ok(stream) = UnixStream::connect(&path).await {
                 connected = Some(stream);
                 break;
@@ -258,7 +277,7 @@ async fn discord_worker_loop(
         }
 
         let Some(mut stream) = connected else {
-            *status.lock().unwrap() = "Discord 未検出 (待機中)".to_string();
+            set_status(&status, "Discord 未検出 (待機中)");
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(10)) => {}
                 res = rx.changed() => {
@@ -273,7 +292,7 @@ async fn discord_worker_loop(
             &json!({ "v": 1, "client_id": desired.client_id }),
         );
         if stream.write_all(&handshake).await.is_err() {
-            *status.lock().unwrap() = "ハンドシェイク失敗".to_string();
+            set_status(&status, "ハンドシェイク失敗");
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
@@ -284,7 +303,7 @@ async fn discord_worker_loop(
             .await
             .is_err()
         {
-            *status.lock().unwrap() = "応答タイムアウト".to_string();
+            set_status(&status, "応答タイムアウト");
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
@@ -295,10 +314,42 @@ async fn discord_worker_loop(
                 .await
                 .is_err()
         {
+            set_status(&status, "応答タイムアウト");
+            tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
 
-        *status.lock().unwrap() = "接続済み".to_string();
+        set_status(&status, "接続済み");
+
+        let (mut reader, mut writer) = stream.into_split();
+        let (disc_tx, mut disc_rx) = tokio::sync::oneshot::channel::<()>();
+        let status_for_reader = Arc::clone(&status);
+        let reader_task = tokio::spawn(async move {
+            let mut h = [0u8; 8];
+            loop {
+                if reader.read_exact(&mut h).await.is_err() {
+                    break;
+                }
+                let frame_len =
+                    i32::from_le_bytes([h[4], h[5], h[6], h[7]]).clamp(0, 1_048_576) as usize;
+                let mut body = vec![0u8; frame_len];
+                if frame_len > 0 && reader.read_exact(&mut body).await.is_err() {
+                    break;
+                }
+                if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                    if v.get("evt").and_then(|e| e.as_str()) == Some("ERROR") {
+                        let msg = v
+                            .get("data")
+                            .and_then(|d| d.get("message"))
+                            .and_then(|m| m.as_str())
+                            .unwrap_or("unknown error");
+                        set_status(&status_for_reader, format!("エラー: {}", msg));
+                    }
+                }
+            }
+            let _ = disc_tx.send(());
+        });
+
         let mut prev_key = String::new();
         let mut prev_start: Option<i64> = None;
         let mut active_client_id = desired.client_id.clone();
@@ -324,19 +375,29 @@ async fn discord_worker_loop(
                     "nonce": nonce
                 });
                 let frame = encode_discord_frame(1, &cmd);
-                if stream.write_all(&frame).await.is_err() {
-                    *status.lock().unwrap() = "切断 (再接続待機)".to_string();
+                if writer.write_all(&frame).await.is_err() {
+                    set_status(&status, "切断 (再接続待機)");
                     break;
                 }
             }
 
-            if rx.changed().await.is_err() {
-                return;
+            tokio::select! {
+                res = rx.changed() => {
+                    if res.is_err() {
+                        reader_task.abort();
+                        return;
+                    }
+                    active_client_id = cur.client_id;
+                }
+                _ = &mut disc_rx => {
+                    set_status(&status, "切断 (再接続待機)");
+                    break;
+                }
             }
-            active_client_id = cur.client_id;
         }
 
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        reader_task.abort();
+        tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
 
@@ -344,8 +405,9 @@ async fn discord_worker_loop(
 async fn discord_worker_loop(
     mut rx: watch::Receiver<DesiredPresence>,
     status: Arc<Mutex<String>>,
+    _ipc_dir: Option<PathBuf>,
 ) {
-    *status.lock().unwrap() = "未対応 OS".to_string();
+    set_status(&status, "未対応 OS");
     while rx.changed().await.is_ok() {}
 }
 
@@ -381,5 +443,86 @@ mod tests {
         assert!(should_push_activity("a", "b", None, None));
         assert!(!should_push_activity("a", "a", Some(100), Some(101)));
         assert!(should_push_activity("a", "a", Some(100), Some(104)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discord_worker_handshakes_and_sends_set_activity() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let dir = std::env::temp_dir().join(format!("llm-discord-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock_path = dir.join("discord-ipc-0");
+
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel::<(i32, Value)>();
+        let listener = {
+            let _guard = rt.enter();
+            tokio::net::UnixListener::bind(&sock_path).unwrap()
+        };
+        rt.spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+
+            // 1. Read handshake frame
+            let mut h = [0u8; 8];
+            stream.read_exact(&mut h).await.unwrap();
+            let op = i32::from_le_bytes(h[0..4].try_into().unwrap());
+            let len = i32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
+            let mut buf = vec![0u8; len];
+            stream.read_exact(&mut buf).await.unwrap();
+            let hs: Value = serde_json::from_slice(&buf).unwrap();
+            let _ = seen_tx.send((op, hs));
+
+            // Send READY response
+            let ready = encode_discord_frame(1, &json!({ "cmd": "DISPATCH", "evt": "READY" }));
+            stream.write_all(&ready).await.unwrap();
+
+            // 2. Read SET_ACTIVITY frame
+            stream.read_exact(&mut h).await.unwrap();
+            let op2 = i32::from_le_bytes(h[0..4].try_into().unwrap());
+            let len2 = i32::from_le_bytes(h[4..8].try_into().unwrap()) as usize;
+            let mut buf2 = vec![0u8; len2];
+            stream.read_exact(&mut buf2).await.unwrap();
+            let act_cmd: Value = serde_json::from_slice(&buf2).unwrap();
+            let _ = seen_tx.send((op2, act_cmd));
+        });
+
+        let mut client = DiscordRpcClient::new_with_ipc_dir(rt.handle(), Some(dir.clone()));
+        let mut settings = AppSettings::default();
+        settings.discord_presence = true;
+        settings.discord_client_id = "123456789012".to_string();
+        let track = Track {
+            id: "abc123def45".to_string(),
+            title: "Mock Song Title".to_string(),
+            artists: vec!["Mock Artist".to_string()],
+            artist_id: None,
+            album: Some("Mock Album".to_string()),
+            album_id: None,
+            duration_secs: Some(180),
+            thumbnail_url: None,
+        };
+
+        // Ensure LLM_DISABLE_DISCORD_IPC doesn't suppress this isolated temp-dir test
+        let prev = std::env::var("LLM_DISABLE_DISCORD_IPC").ok();
+        std::env::remove_var("LLM_DISABLE_DISCORD_IPC");
+        client.maybe_update(&settings, Some(&track), false, 12.0, 180.0);
+        if let Some(v) = prev {
+            std::env::set_var("LLM_DISABLE_DISCORD_IPC", v);
+        }
+
+        let (op1, hs) = seen_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(op1, 0);
+        assert_eq!(hs["client_id"], "123456789012");
+
+        let (op2, cmd) = seen_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(op2, 1);
+        assert_eq!(cmd["cmd"], "SET_ACTIVITY");
+        assert_eq!(cmd["args"]["activity"]["details"], "Mock Song Title");
+        assert_eq!(client.status_text(), "接続済み");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

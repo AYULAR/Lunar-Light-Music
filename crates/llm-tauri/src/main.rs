@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use llm_api::{ApiCommand, ApiSearchFn, ApiServerController, ApiSnapshot, LastfmController, UpdateController};
+use llm_api::{
+    ApiCommand, ApiSearchFn, ApiServerController, ApiSnapshot, DiscordRpcClient, LastfmController,
+    UpdateController,
+};
 use llm_audio::AudioEngine;
 use llm_core::{PlaybackStatus, QueueState};
 use llm_storage::{AuthStore, DiskLruCache, PlaybackStateStore, SettingsStore, SqliteStore};
@@ -66,6 +69,9 @@ fn main() {
     let should_check_updates =
         initial_settings.auto_check_updates && std::env::var_os("LLM_DISABLE_UPDATE_CHECK").is_none();
 
+    let mut discord_client = DiscordRpcClient::new(&rt_handle);
+    let discord_status = discord_client.status_handle();
+
     let (auth_ready_tx, _) = tokio::sync::watch::channel(false);
 
     let app_state = Arc::new(TauriAppState {
@@ -84,6 +90,7 @@ fn main() {
         download_mgr: DownloadManager::new(),
         _sponsorblock: SponsorBlockClient::new(),
         _lastfm: LastfmController::new(),
+        discord_status,
         inner: Mutex::new(InnerState {
             settings: initial_settings.clone(),
             queue: QueueState::new(),
@@ -200,6 +207,7 @@ fn main() {
             commands::lastfm_auth_start,
             commands::lastfm_auth_complete,
             commands::lastfm_disconnect,
+            commands::discord_status,
             commands::auth_get_status,
             commands::auth_import_browser,
             commands::auth_import_file,
@@ -379,7 +387,7 @@ fn main() {
                     }
 
                     // A-B loop + Sleep timer + Ended auto-advance + debounced volume persistence
-                    let (ab_loop, sleep_hit, sleep_track_end, viz_want, flush_settings, auth_ytm, record_ytm_history) = {
+                    let (ab_loop, sleep_hit, sleep_track_end, viz_want, flush_settings, auth_ytm, record_ytm_history, discord_settings) = {
                         let mut g = state_arc.inner.lock().unwrap();
                         let sleep_hit = g.sleep_deadline.is_some_and(|d| now >= d);
                         if sleep_hit {
@@ -404,8 +412,22 @@ fn main() {
                             flush_settings,
                             g.auth_ytm.clone(),
                             g.settings.ytm_history_sync,
+                            g.settings.clone(),
                         )
                     };
+
+                    // Update Discord Rich Presence (internally throttled to >= 500ms)
+                    let discord_track = match snap.status {
+                        PlaybackStatus::Idle | PlaybackStatus::Error(_) => None,
+                        _ => snap.current_track.as_ref(),
+                    };
+                    discord_client.maybe_update(
+                        &discord_settings,
+                        discord_track,
+                        snap.status == PlaybackStatus::Paused,
+                        snap.position_secs,
+                        snap.duration_secs,
+                    );
 
                     // Sync playback history to YouTube Music account when enabled
                     let cur_vid = snap.current_track.as_ref().map(|t| t.id.as_str());

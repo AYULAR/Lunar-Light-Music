@@ -69,6 +69,7 @@ pub struct TauriAppState {
     pub download_mgr: DownloadManager,
     pub _sponsorblock: SponsorBlockClient,
     pub _lastfm: LastfmController,
+    pub discord_status: Arc<Mutex<String>>,
     pub inner: Mutex<InnerState>,
 }
 

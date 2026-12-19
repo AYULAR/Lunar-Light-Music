@@ -356,15 +356,48 @@ export function renderSettingsPage(deps) {
   const privacy = group('履歴・プライバシー');
   toggle(privacy, '再生をYouTube Music履歴に記録', st.recordYtmHistory !== false, (v) => { st.recordYtmHistory = v; saveSettingsPatch({ recordYtmHistory: v }); });
   toggle(privacy, '前回の再生状況を復元', st.resumePlayback !== false, (v) => { st.resumePlayback = v; saveSettingsPatch({ resumePlayback: v }); });
-  toggle(privacy, 'Discordのステータスに表示', st.discordPresence === true, (v) => { st.discordPresence = v; saveSettingsPatch({ discordPresence: v }); });
+  toggle(privacy, 'Discordのステータスに表示', st.discordPresence === true, (v) => {
+    st.discordPresence = v;
+    saveSettingsPatch({ discordPresence: v });
+    setTimeout(refreshDiscordStatus, 650);
+  });
   const discordRow = row(privacy, 'Discord Client ID');
   const discordInp = document.createElement('input');
   discordInp.type = 'text';
   discordInp.className = 'settings-select';
   discordInp.placeholder = 'DiscordアプリのClient ID（数字）';
   discordInp.value = st.discordClientId || '';
-  discordInp.addEventListener('change', () => { st.discordClientId = discordInp.value.trim(); saveSettingsPatch({ discordClientId: st.discordClientId }); });
+  discordInp.addEventListener('change', () => {
+    st.discordClientId = discordInp.value.trim();
+    saveSettingsPatch({ discordClientId: st.discordClientId });
+    setTimeout(refreshDiscordStatus, 650);
+  });
   discordRow.appendChild(discordInp);
+  const discordStatusRow = row(privacy, 'Discord 接続状態');
+  discordStatusRow.classList.add('setting-row--block');
+  const discordStatusText = document.createElement('span');
+  discordStatusText.className = 's-block-val';
+  discordStatusText.textContent = '確認中...';
+  discordStatusRow.appendChild(discordStatusText);
+  const refreshDiscordStatus = () => {
+    if (!window.lunar || typeof window.lunar.discordStatus !== 'function') {
+      discordStatusText.textContent = '未対応';
+      return;
+    }
+    window.lunar.discordStatus().then((res) => {
+      discordStatusText.textContent = (res && res.status) || '不明';
+    }).catch(() => {
+      discordStatusText.textContent = '状態取得エラー';
+    });
+  };
+  refreshDiscordStatus();
+  const discordPoll = setInterval(() => {
+    if (!document.body.contains(discordStatusText)) {
+      clearInterval(discordPoll);
+      return;
+    }
+    refreshDiscordStatus();
+  }, 3000);
   const discordDispRow = row(privacy, 'Discordの表示テキスト');
   const discordDispSelect = createGlassSelect({
     options: [

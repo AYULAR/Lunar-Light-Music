@@ -2010,6 +2010,12 @@ pub fn lastfm_disconnect(state: State<'_, Arc<TauriAppState>>) -> Value {
 // ---------------- 3-Tier Hybrid Auth Commands ----------------
 
 #[tauri::command(async)]
+pub fn discord_status(state: State<'_, Arc<TauriAppState>>) -> Value {
+    let status = state.discord_status.lock().unwrap().clone();
+    json!({ "status": status })
+}
+
+#[tauri::command(async)]
 pub fn auth_get_status(state: State<'_, Arc<TauriAppState>>) -> AuthStatusResponse {
     state.auth_status()
 }
