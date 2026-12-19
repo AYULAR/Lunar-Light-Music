@@ -56,10 +56,8 @@ fn main() {
     engine.set_preferred_codec(initial_settings.preferred_codec);
 
     let updater = UpdateController::new(env!("CARGO_PKG_VERSION").to_string());
-    if initial_settings.auto_check_updates && std::env::var_os("LLM_DISABLE_UPDATE_CHECK").is_none()
-    {
-        updater.check_now(&rt_handle);
-    }
+    let should_check_updates =
+        initial_settings.auto_check_updates && std::env::var_os("LLM_DISABLE_UPDATE_CHECK").is_none();
 
     let (auth_ready_tx, _) = tokio::sync::watch::channel(false);
 
@@ -202,6 +200,15 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+
+            // Delay update check so it never competes with first paint / splash animation.
+            if should_check_updates {
+                let upd_state = Arc::clone(&bg_state);
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(3));
+                    upd_state.updater.check_now(&upd_state.rt);
+                });
+            }
 
             // Load keyring/cookie auth in the background so first frame renders immediately.
             let auth_state = Arc::clone(&bg_state);
