@@ -592,7 +592,10 @@ mod tests {
         let mut out_fast = Vec::new();
         fast.process(&input, &mut out_fast);
         let ratio_fast = out_fast.len() as f32 / input.len() as f32;
-        assert!((ratio_fast - (1.0 / 1.5)).abs() < 0.12, "ratio_fast={ratio_fast}");
+        assert!(
+            (ratio_fast - (1.0 / 1.5)).abs() < 0.12,
+            "ratio_fast={ratio_fast}"
+        );
 
         let mut slow = PitchTempoProcessor::new(48000, 2);
         slow.set_params(0.5, 0, false);
@@ -627,7 +630,10 @@ mod tests {
         }
         let frames_measured = (end - start) / 2;
         let est_freq = crossings as f32 * sr as f32 / frames_measured as f32;
-        assert!((est_freq - 880.0).abs() < 45.0, "expected ~880Hz, got {est_freq}Hz");
+        assert!(
+            (est_freq - 880.0).abs() < 45.0,
+            "expected ~880Hz, got {est_freq}Hz"
+        );
     }
 
     fn feed_chunks<F: FnMut(&[f32], &mut Vec<f32>)>(
@@ -663,7 +669,10 @@ mod tests {
         proc.set_params(1.5, 0, false);
         let n15 = feed_chunks(&input, chunk_samples, |c, o| proc.process(c, o));
         let r15 = n15 as f32 / input.len() as f32;
-        assert!((r15 - (1.0 / 1.5)).abs() < 0.15, "mid-stream 1.5x ratio={r15}");
+        assert!(
+            (r15 - (1.0 / 1.5)).abs() < 0.15,
+            "mid-stream 1.5x ratio={r15}"
+        );
 
         // Switch mid-stream to 0.5x
         proc.set_params(0.5, 0, false);

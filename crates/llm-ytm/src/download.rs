@@ -337,8 +337,14 @@ mod tests {
             parse_ytdlp_progress("[download]  45.2% of 3.50MiB at 1.20MiB/s"),
             Some(45.2)
         );
-        assert_eq!(parse_ytdlp_progress("[download] 100% of 3.50MiB"), Some(100.0));
-        assert_eq!(parse_ytdlp_progress("[ExtractAudio] Destination: a.mp3"), None);
+        assert_eq!(
+            parse_ytdlp_progress("[download] 100% of 3.50MiB"),
+            Some(100.0)
+        );
+        assert_eq!(
+            parse_ytdlp_progress("[ExtractAudio] Destination: a.mp3"),
+            None
+        );
     }
 
     #[test]

@@ -94,15 +94,14 @@ impl CookieJar {
             if trimmed.is_empty() {
                 continue;
             }
-            let (http_only, line) = if trimmed.len() >= 10
-                && trimmed[..10].eq_ignore_ascii_case("#HttpOnly_")
-            {
-                (true, &trimmed[10..])
-            } else if trimmed.starts_with('#') {
-                continue;
-            } else {
-                (false, trimmed)
-            };
+            let (http_only, line) =
+                if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("#HttpOnly_") {
+                    (true, &trimmed[10..])
+                } else if trimmed.starts_with('#') {
+                    continue;
+                } else {
+                    (false, trimmed)
+                };
 
             let cols: Vec<&str> = line.split('\t').collect();
             if cols.len() < 7 {
@@ -313,8 +312,7 @@ pub fn import_cookies_from_browser(browser: &str, dest: &Path) -> Result<CookieJ
         return Err("ブラウザを選択してください".to_string());
     }
     if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("設定ディレクトリ作成エラー: {}", e))?;
+        fs::create_dir_all(parent).map_err(|e| format!("設定ディレクトリ作成エラー: {}", e))?;
     }
     let py_script = r##"
 import sys
@@ -350,11 +348,7 @@ if count == 0:
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let msg = stderr
-            .lines()
-            .last()
-            .unwrap_or("unknown error")
-            .trim();
+        let msg = stderr.lines().last().unwrap_or("unknown error").trim();
         return Err(format!("Cookie 取得失敗 ({}): {}", browser, msg));
     }
     set_private_permissions(dest);
@@ -375,8 +369,7 @@ pub fn import_cookies_from_file(src: &Path, dest: &Path) -> Result<CookieJar, St
         return Err("指定ファイルに YouTube 認証 Cookie (SAPISID) が含まれていません".to_string());
     }
     if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("設定ディレクトリ作成エラー: {}", e))?;
+        fs::create_dir_all(parent).map_err(|e| format!("設定ディレクトリ作成エラー: {}", e))?;
     }
     if src != dest {
         fs::copy(src, dest).map_err(|e| format!("Cookie ファイル保存エラー: {}", e))?;
@@ -410,13 +403,28 @@ impl AuthenticatedYtmClient {
             .unwrap_or(0);
         let mut schemes = Vec::new();
         if let Some(s) = self.jar.get_cookie_value("SAPISID") {
-            schemes.push(compute_prefixed_sapisidhash("SAPISIDHASH", s, YTM_ORIGIN, ts));
+            schemes.push(compute_prefixed_sapisidhash(
+                "SAPISIDHASH",
+                s,
+                YTM_ORIGIN,
+                ts,
+            ));
         }
         if let Some(s1p) = self.jar.get_cookie_value("__Secure-1PAPISID") {
-            schemes.push(compute_prefixed_sapisidhash("SAPISID1PHASH", s1p, YTM_ORIGIN, ts));
+            schemes.push(compute_prefixed_sapisidhash(
+                "SAPISID1PHASH",
+                s1p,
+                YTM_ORIGIN,
+                ts,
+            ));
         }
         if let Some(s3p) = self.jar.get_cookie_value("__Secure-3PAPISID") {
-            schemes.push(compute_prefixed_sapisidhash("SAPISID3PHASH", s3p, YTM_ORIGIN, ts));
+            schemes.push(compute_prefixed_sapisidhash(
+                "SAPISID3PHASH",
+                s3p,
+                YTM_ORIGIN,
+                ts,
+            ));
         }
         if schemes.is_empty() {
             return Err("YouTube Music Cookie (SAPISID) が未設定です".to_string());
@@ -564,7 +572,10 @@ impl AuthenticatedYtmClient {
     }
 
     /// Fetches authenticated YouTube Music playback history (`FEmusic_history`) with pagination.
-    pub async fn fetch_history_items(&self, max_pages: usize) -> Result<Vec<YtmHistoryItem>, String> {
+    pub async fn fetch_history_items(
+        &self,
+        max_pages: usize,
+    ) -> Result<Vec<YtmHistoryItem>, String> {
         let mut items = Vec::new();
         let mut seen = HashSet::new();
         let mut token: Option<String> = None;
@@ -638,7 +649,11 @@ impl AuthenticatedYtmClient {
                 for it in arr {
                     let id = it.get("id").and_then(|x| x.as_str()).unwrap_or("");
                     let kind = it.get("kind").and_then(|x| x.as_str()).unwrap_or("");
-                    if !id.is_empty() && kind != "song" && kind != "video" && seen.insert(id.to_string()) {
+                    if !id.is_empty()
+                        && kind != "song"
+                        && kind != "video"
+                        && seen.insert(id.to_string())
+                    {
                         items.push(it.clone());
                     }
                 }
@@ -702,11 +717,7 @@ impl AuthenticatedYtmClient {
     }
 
     pub async fn rate_track(&self, video_id: &str, like: bool) -> Result<(), String> {
-        let endpoint = if like {
-            "like/like"
-        } else {
-            "like/removelike"
-        };
+        let endpoint = if like { "like/like" } else { "like/removelike" };
         let _ = self
             .post_innertube(
                 endpoint,
@@ -735,13 +746,14 @@ impl AuthenticatedYtmClient {
         let (title, subtitle, description, thumbnail, owned) = parse_playlist_header(&first);
         let mut tracks = Vec::new();
         let mut seen = HashSet::new();
-        let mut token = if let Some(shelf) = find_first_object_by_key(&first, "musicPlaylistShelfRenderer") {
-            parse_playlist_tracks(shelf, &mut seen, &mut tracks);
-            find_continuation_token(shelf)
-        } else {
-            parse_playlist_tracks(&first, &mut seen, &mut tracks);
-            find_continuation_token(&first)
-        };
+        let mut token =
+            if let Some(shelf) = find_first_object_by_key(&first, "musicPlaylistShelfRenderer") {
+                parse_playlist_tracks(shelf, &mut seen, &mut tracks);
+                find_continuation_token(shelf)
+            } else {
+                parse_playlist_tracks(&first, &mut seen, &mut tracks);
+                find_continuation_token(&first)
+            };
         let mut guard = 0usize;
         while let Some(tok) = token {
             if guard >= 12 || tracks.len() >= 1000 {
@@ -761,10 +773,14 @@ impl AuthenticatedYtmClient {
                 break;
             };
             let before = tracks.len();
-            token = if let Some(shelf) = find_first_object_by_key(&next, "musicPlaylistShelfContinuation") {
+            token = if let Some(shelf) =
+                find_first_object_by_key(&next, "musicPlaylistShelfContinuation")
+            {
                 parse_playlist_tracks(shelf, &mut seen, &mut tracks);
                 find_continuation_token(shelf)
-            } else if let Some(items) = find_first_object_by_key(&next, "appendContinuationItemsAction") {
+            } else if let Some(items) =
+                find_first_object_by_key(&next, "appendContinuationItemsAction")
+            {
                 parse_playlist_tracks(items, &mut seen, &mut tracks);
                 find_continuation_token(items)
             } else {
@@ -813,7 +829,10 @@ impl AuthenticatedYtmClient {
                     for it in arr {
                         let kind = it.get("kind").and_then(|x| x.as_str()).unwrap_or("");
                         let id = it.get("id").and_then(|x| x.as_str()).unwrap_or("");
-                        if kind == "playlist" && !id.is_empty() && seen.insert(bare_playlist_id(id).to_string()) {
+                        if kind == "playlist"
+                            && !id.is_empty()
+                            && seen.insert(bare_playlist_id(id).to_string())
+                        {
                             let title = it.get("title").and_then(|x| x.as_str()).unwrap_or("");
                             let thumb = it.get("thumbnail").and_then(|x| x.as_str()).unwrap_or("");
                             items.push(json!({
@@ -1057,11 +1076,7 @@ impl AuthenticatedYtmClient {
         Ok((playback, watchtime, visitor_data))
     }
 
-    async fn send_stats_ping(
-        &self,
-        url: &str,
-        visitor_data: Option<&str>,
-    ) -> Result<(), String> {
+    async fn send_stats_ping(&self, url: &str, visitor_data: Option<&str>) -> Result<(), String> {
         let cookie = self.jar.cookie_header();
         let mut req = self
             .http
@@ -1128,8 +1143,7 @@ pub struct YtmPlaylistPage {
 
 /// Rewrites a YouTube stats tracking URL to `https://music.youtube.com`.
 pub fn rewrite_stats_host(raw_url: &str) -> Result<reqwest::Url, String> {
-    let mut u = reqwest::Url::parse(raw_url)
-        .map_err(|e| format!("Invalid tracking URL: {}", e))?;
+    let mut u = reqwest::Url::parse(raw_url).map_err(|e| format!("Invalid tracking URL: {}", e))?;
     let _ = u.set_scheme("https");
     u.set_host(Some("music.youtube.com"))
         .map_err(|e| format!("Invalid tracking host: {}", e))?;
@@ -1142,7 +1156,16 @@ fn apply_common_stats_params(u: &mut reqwest::Url, cpn: &str, video_id: &str) {
         .filter(|(k, _)| {
             !matches!(
                 k.as_ref(),
-                "ver" | "el" | "c" | "cver" | "cplayer" | "cplatform" | "cpn" | "ns" | "afmt" | "referrer"
+                "ver"
+                    | "el"
+                    | "c"
+                    | "cver"
+                    | "cplayer"
+                    | "cplatform"
+                    | "cpn"
+                    | "ns"
+                    | "afmt"
+                    | "referrer"
             )
         })
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
@@ -1183,7 +1206,12 @@ pub fn build_playback_stats_url(
     apply_common_stats_params(&mut u, cpn, video_id);
     let mut pairs: Vec<(String, String)> = u
         .query_pairs()
-        .filter(|(k, _)| !matches!(k.as_ref(), "cmt" | "rt" | "rtn" | "len" | "volume" | "muted"))
+        .filter(|(k, _)| {
+            !matches!(
+                k.as_ref(),
+                "cmt" | "rt" | "rtn" | "len" | "volume" | "muted"
+            )
+        })
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
     pairs.push(("cmt".into(), format!("{:.3}", current_time.max(0.0))));
@@ -1236,7 +1264,10 @@ pub fn build_watchtime_stats_url(
     let mut pairs: Vec<(String, String)> = u
         .query_pairs()
         .filter(|(k, _)| {
-            !matches!(k.as_ref(), "st" | "et" | "cmt" | "rt" | "state" | "len" | "final")
+            !matches!(
+                k.as_ref(),
+                "st" | "et" | "cmt" | "rt" | "state" | "len" | "final"
+            )
         })
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
@@ -1246,7 +1277,12 @@ pub fn build_watchtime_stats_url(
     pairs.push(("rt".into(), format!("{:.3}", rt.max(0.1))));
     pairs.push((
         "state".into(),
-        if state == "paused" { "paused" } else { "playing" }.into(),
+        if state == "paused" {
+            "paused"
+        } else {
+            "playing"
+        }
+        .into(),
     ));
     if duration > 0.0 {
         pairs.push(("len".into(), format!("{:.3}", duration)));
@@ -1446,9 +1482,9 @@ impl YtmHistorySyncer {
                     Ok((pb_base, wt_base, vd)) => {
                         *wt_slot.lock().unwrap() = Some(wt_base);
                         *vd_slot.lock().unwrap() = vd.clone();
-                        if let Ok(url) = build_playback_stats_url(
-                            &pb_base, &cpn, &v, pos, dur, volume, muted,
-                        ) {
+                        if let Ok(url) =
+                            build_playback_stats_url(&pb_base, &cpn, &v, pos, dur, volume, muted)
+                        {
                             if let Err(e) = c.send_stats_ping(&url, vd.as_deref()).await {
                                 eprintln!("[llm] history playback ping failed: {}", e);
                             }
@@ -1582,7 +1618,11 @@ fn parse_duration_str(raw: &str) -> Option<u64> {
         let n = p.trim().parse::<u64>().ok()?;
         total = total.checked_mul(60)?.checked_add(n)?;
     }
-    if total > 0 { Some(total) } else { None }
+    if total > 0 {
+        Some(total)
+    } else {
+        None
+    }
 }
 
 fn collect_tracks_from_json(val: &Value, out: &mut Vec<Track>) {
@@ -1597,13 +1637,17 @@ fn collect_tracks_from_json(val: &Value, out: &mut Vec<Track>) {
                     let title = cols
                         .and_then(|c| c.first())
                         .map(|c| {
-                            extract_runs_text(c.pointer("/musicResponsiveListItemFlexColumnRenderer/text"))
+                            extract_runs_text(
+                                c.pointer("/musicResponsiveListItemFlexColumnRenderer/text"),
+                            )
                         })
                         .unwrap_or_default();
                     let raw_artist = cols
                         .and_then(|c| c.get(1))
                         .map(|c| {
-                            extract_runs_text(c.pointer("/musicResponsiveListItemFlexColumnRenderer/text"))
+                            extract_runs_text(
+                                c.pointer("/musicResponsiveListItemFlexColumnRenderer/text"),
+                            )
                         })
                         .unwrap_or_default();
                     let artist = raw_artist
@@ -1747,8 +1791,8 @@ pub async fn fetch_up_next_public(
     collect_playlist_panel_tracks(&v, &mut out);
 
     if explicit_pl.is_none() && (out.len() <= 1 || extract_playlist_panel_id(&v).is_none()) {
-        let (auto_pl, auto_params) = extract_automix_endpoint(&v)
-            .unwrap_or_else(|| (format!("RDAMVM{}", video_id), None));
+        let (auto_pl, auto_params) =
+            extract_automix_endpoint(&v).unwrap_or_else(|| (format!("RDAMVM{}", video_id), None));
         let mut body2 = json!({
             "context": {
                 "client": {
@@ -1805,7 +1849,10 @@ fn classify_browse_kind(browse_id: &str, nav_ep: &Value) -> Option<&'static str>
         Some("artist")
     } else if browse_id.starts_with("MPREb_") || browse_id.starts_with("OLAK") {
         Some("album")
-    } else if browse_id.starts_with("VL") || browse_id.starts_with("PL") || browse_id.starts_with("RD") {
+    } else if browse_id.starts_with("VL")
+        || browse_id.starts_with("PL")
+        || browse_id.starts_with("RD")
+    {
         Some("playlist")
     } else {
         None
@@ -1826,10 +1873,15 @@ fn extract_artist_and_album_from_runs(val: Option<&Value>) -> (String, String, S
                     .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
                     .and_then(|p| p.as_str())
                     .unwrap_or("");
-                if (pt == "MUSIC_PAGE_TYPE_ARTIST" || bid.starts_with("UC")) && artist_id.is_empty() {
+                if (pt == "MUSIC_PAGE_TYPE_ARTIST" || bid.starts_with("UC")) && artist_id.is_empty()
+                {
                     artist_id = bid.to_string();
                     artist_name = text.to_string();
-                } else if (pt == "MUSIC_PAGE_TYPE_ALBUM" || bid.starts_with("MPREb_") || bid.starts_with("OLAK")) && album_id.is_empty() {
+                } else if (pt == "MUSIC_PAGE_TYPE_ALBUM"
+                    || bid.starts_with("MPREb_")
+                    || bid.starts_with("OLAK"))
+                    && album_id.is_empty()
+                {
                     album_id = bid.to_string();
                     album_name = text.to_string();
                 }
@@ -1853,7 +1905,10 @@ fn parse_music_two_row_item(item: &Value) -> Option<Value> {
         if vid.is_empty() {
             return None;
         }
-        let playlist_id = watch.get("playlistId").and_then(|v| v.as_str()).unwrap_or("");
+        let playlist_id = watch
+            .get("playlistId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let vtype = watch
             .pointer("/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
             .and_then(|v| v.as_str())
@@ -1890,7 +1945,10 @@ fn parse_music_two_row_item(item: &Value) -> Option<Value> {
     }
 
     if let Some(browse) = nav.get("browseEndpoint") {
-        let bid = browse.get("browseId").and_then(|v| v.as_str()).unwrap_or("");
+        let bid = browse
+            .get("browseId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if bid.is_empty() {
             return None;
         }
@@ -1933,7 +1991,9 @@ fn parse_music_responsive_list_item(item: &Value) -> Option<Value> {
             .get("fixedColumns")
             .and_then(|v| v.as_array())
             .and_then(|c| c.first())
-            .map(|c| extract_runs_text(c.pointer("/musicResponsiveListItemFixedColumnRenderer/text")))
+            .map(|c| {
+                extract_runs_text(c.pointer("/musicResponsiveListItemFixedColumnRenderer/text"))
+            })
             .unwrap_or_default();
         let duration_secs = parse_duration_str(&duration_str);
         let (mut artist_name, artist_id, album_name, album_id) =
@@ -1962,7 +2022,10 @@ fn parse_music_responsive_list_item(item: &Value) -> Option<Value> {
     }
 
     if let Some(nav) = item.get("navigationEndpoint") {
-        if let Some(bid) = nav.pointer("/browseEndpoint/browseId").and_then(|v| v.as_str()) {
+        if let Some(bid) = nav
+            .pointer("/browseEndpoint/browseId")
+            .and_then(|v| v.as_str())
+        {
             let kind = classify_browse_kind(bid, nav)?;
             return Some(json!({
                 "id": bid,
@@ -2312,11 +2375,7 @@ fn parse_list_item_track(r: &Value) -> Option<Track> {
     })
 }
 
-fn parse_ytm_history_items(
-    val: &Value,
-    seen: &mut HashSet<String>,
-    out: &mut Vec<YtmHistoryItem>,
-) {
+fn parse_ytm_history_items(val: &Value, seen: &mut HashSet<String>, out: &mut Vec<YtmHistoryItem>) {
     match val {
         Value::Object(map) => {
             if let Some(r) = map.get("musicResponsiveListItemRenderer") {
@@ -2343,11 +2402,7 @@ fn parse_ytm_history_items(
     }
 }
 
-fn parse_playlist_tracks(
-    val: &Value,
-    seen: &mut HashSet<String>,
-    out: &mut Vec<YtmPlaylistTrack>,
-) {
+fn parse_playlist_tracks(val: &Value, seen: &mut HashSet<String>, out: &mut Vec<YtmPlaylistTrack>) {
     match val {
         Value::Object(map) => {
             if let Some(r) = map.get("musicResponsiveListItemRenderer") {
@@ -2413,7 +2468,13 @@ fn parse_playlist_header(root: &Value) -> (String, String, String, String, Optio
         (h, None)
     };
     let Some(h) = header_obj else {
-        return (String::new(), String::new(), String::new(), String::new(), owned);
+        return (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            owned,
+        );
     };
     let title = extract_runs_text(h.get("title"));
     let subtitle = extract_runs_text(h.get("subtitle"));
@@ -2478,12 +2539,12 @@ fn collect_playlist_panel_tracks(val: &Value, out: &mut Vec<Track>) {
     match val {
         Value::Object(map) => {
             if let Some(item) = map.get("playlistPanelVideoRenderer") {
-                let vid = item
-                    .get("videoId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let vid = item.get("videoId").and_then(|v| v.as_str()).unwrap_or("");
                 let title = extract_runs_text(item.get("title"));
-                let raw_artist = extract_runs_text(item.get("longBylineText").or_else(|| item.get("shortBylineText")));
+                let raw_artist = extract_runs_text(
+                    item.get("longBylineText")
+                        .or_else(|| item.get("shortBylineText")),
+                );
                 let artist = raw_artist
                     .split(" • ")
                     .next()
@@ -2564,7 +2625,11 @@ mod tests {
         assert!(pasted.is_authenticated());
         assert_eq!(pasted.get_cookie_value("__Secure-1PAPISID"), Some("def"));
 
-        let hash = compute_sapisidhash("secret_sapisid_val", "https://music.youtube.com", 1700000000);
+        let hash = compute_sapisidhash(
+            "secret_sapisid_val",
+            "https://music.youtube.com",
+            1700000000,
+        );
         assert!(hash.starts_with("SAPISIDHASH 1700000000_"));
         assert_eq!(hash.len(), "SAPISIDHASH 1700000000_".len() + 40);
     }
@@ -2754,7 +2819,10 @@ mod tests {
         assert_eq!(items[0].track.album_id.as_deref(), Some("MPREalbum456"));
         assert_eq!(items[0].track.duration_secs, Some(245));
         assert_eq!(items[0].delete_token.as_deref(), Some("fb_del_tok_123"));
-        assert_eq!(find_continuation_token(&history_json).as_deref(), Some("hist_cont_2"));
+        assert_eq!(
+            find_continuation_token(&history_json).as_deref(),
+            Some("hist_cont_2")
+        );
     }
 
     #[test]

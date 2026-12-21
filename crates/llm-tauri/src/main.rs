@@ -15,7 +15,9 @@ use llm_api::{
 };
 use llm_audio::AudioEngine;
 use llm_core::{PlaybackStatus, QueueState};
-use llm_storage::{AuthStore, DiskLruCache, HomeCacheStore, PlaybackStateStore, SettingsStore, SqliteStore};
+use llm_storage::{
+    AuthStore, DiskLruCache, HomeCacheStore, PlaybackStateStore, SettingsStore, SqliteStore,
+};
 use llm_ytm::cookies::{AuthenticatedYtmClient, CookieJar};
 use llm_ytm::download::DownloadManager;
 use llm_ytm::sponsorblock::SponsorBlockClient;
@@ -56,21 +58,32 @@ fn main() {
 
     let auth_meta = auth_store.load_meta();
 
-    let max_cache_bytes = initial_settings.audio_cache_max_mb.saturating_mul(1024 * 1024);
-    let audio_cache = DiskLruCache::new_default(max_cache_bytes).ok().map(Arc::new);
+    let max_cache_bytes = initial_settings
+        .audio_cache_max_mb
+        .saturating_mul(1024 * 1024);
+    let audio_cache = DiskLruCache::new_default(max_cache_bytes)
+        .ok()
+        .map(Arc::new);
     let ytm = YtmClient::new().expect("Failed to initialize RustyPipe client");
     let resolver = Arc::new(YtDlpResolver::with_cookies(None));
     let engine = match audio_cache {
-        Some(ref cache) => AudioEngine::with_cache(rt_handle.clone(), Arc::clone(&resolver) as Arc<dyn llm_core::AudioSourceResolver>, Arc::clone(cache)),
-        None => AudioEngine::new(rt_handle.clone(), Arc::clone(&resolver) as Arc<dyn llm_core::AudioSourceResolver>),
+        Some(ref cache) => AudioEngine::with_cache(
+            rt_handle.clone(),
+            Arc::clone(&resolver) as Arc<dyn llm_core::AudioSourceResolver>,
+            Arc::clone(cache),
+        ),
+        None => AudioEngine::new(
+            rt_handle.clone(),
+            Arc::clone(&resolver) as Arc<dyn llm_core::AudioSourceResolver>,
+        ),
     };
     engine.set_volume(initial_settings.volume);
     engine.apply_dsp_settings(initial_settings.dsp_settings());
     engine.set_preferred_codec(initial_settings.preferred_codec);
 
     let updater = UpdateController::new(env!("CARGO_PKG_VERSION").to_string());
-    let should_check_updates =
-        initial_settings.auto_check_updates && std::env::var_os("LLM_DISABLE_UPDATE_CHECK").is_none();
+    let should_check_updates = initial_settings.auto_check_updates
+        && std::env::var_os("LLM_DISABLE_UPDATE_CHECK").is_none();
 
     let mut discord_client = DiscordRpcClient::new(&rt_handle);
     let discord_status = discord_client.status_handle();

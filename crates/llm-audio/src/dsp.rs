@@ -57,7 +57,10 @@ impl BiquadCoeffs {
                 )
             }
             FilterKind::LowShelf => {
-                let slope_alpha = sin_w0 / 2.0 * ((a_lin + 1.0 / a_lin) * (1.0 / 0.9 - 1.0) + 2.0).max(0.0).sqrt();
+                let slope_alpha = sin_w0 / 2.0
+                    * ((a_lin + 1.0 / a_lin) * (1.0 / 0.9 - 1.0) + 2.0)
+                        .max(0.0)
+                        .sqrt();
                 let two_sqrt_a_alpha = 2.0 * a_lin.sqrt() * slope_alpha;
                 (
                     a_lin * ((a_lin + 1.0) - (a_lin - 1.0) * cos_w0 + two_sqrt_a_alpha),
@@ -69,7 +72,10 @@ impl BiquadCoeffs {
                 )
             }
             FilterKind::HighShelf => {
-                let slope_alpha = sin_w0 / 2.0 * ((a_lin + 1.0 / a_lin) * (1.0 / 0.9 - 1.0) + 2.0).max(0.0).sqrt();
+                let slope_alpha = sin_w0 / 2.0
+                    * ((a_lin + 1.0 / a_lin) * (1.0 / 0.9 - 1.0) + 2.0)
+                        .max(0.0)
+                        .sqrt();
                 let two_sqrt_a_alpha = 2.0 * a_lin.sqrt() * slope_alpha;
                 (
                     a_lin * ((a_lin + 1.0) + (a_lin - 1.0) * cos_w0 + two_sqrt_a_alpha),
@@ -292,7 +298,10 @@ mod tests {
         });
         let boosted_rms = sine_rms(60.0, 48000, 24000, &mut boosted);
         // At the 60Hz shelf corner frequency, +6dB shelf gives ~+3dB (~1.41x)
-        assert!(boosted_rms > base_rms * 1.35, "expected +6dB low-shelf boost: base={base_rms}, boosted={boosted_rms}");
+        assert!(
+            boosted_rms > base_rms * 1.35,
+            "expected +6dB low-shelf boost: base={base_rms}, boosted={boosted_rms}"
+        );
     }
 
     #[test]

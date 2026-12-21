@@ -60,10 +60,18 @@ mod tests {
 
     #[test]
     fn crossfade_trigger_and_equal_power_gains() {
-        assert!(!should_trigger_crossfade(5, 0.5, 180.0, false, false, false));
-        assert!(!should_trigger_crossfade(5, 176.0, 180.0, true, false, false));
-        assert!(!should_trigger_crossfade(5, 176.0, 180.0, false, true, false));
-        assert!(should_trigger_crossfade(5, 175.5, 180.0, false, false, false));
+        assert!(!should_trigger_crossfade(
+            5, 0.5, 180.0, false, false, false
+        ));
+        assert!(!should_trigger_crossfade(
+            5, 176.0, 180.0, true, false, false
+        ));
+        assert!(!should_trigger_crossfade(
+            5, 176.0, 180.0, false, true, false
+        ));
+        assert!(should_trigger_crossfade(
+            5, 175.5, 180.0, false, false, false
+        ));
 
         for step in 0..=10 {
             let (out_g, in_g) = equal_power_gains(step as f32 / 10.0);

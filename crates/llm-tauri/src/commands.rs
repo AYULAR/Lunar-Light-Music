@@ -101,7 +101,10 @@ fn settings_to_js(s: &llm_core::AppSettings) -> Value {
     map.insert("fadeInSec".into(), json!(s.fade_in_sec));
     map.insert("playbackRate".into(), json!(s.playback_speed));
     map.insert("pitchSemitones".into(), json!(s.pitch_semitones));
-    map.insert("pitchPreserveFormant".into(), json!(s.pitch_preserve_formant));
+    map.insert(
+        "pitchPreserveFormant".into(),
+        json!(s.pitch_preserve_formant),
+    );
     map.insert("crossfadeSec".into(), json!(s.crossfade_secs));
     map.insert("visualizer".into(), json!(s.visualizer_enabled));
     map.insert("vizPreset".into(), json!(s.viz_preset));
@@ -118,12 +121,18 @@ fn settings_to_js(s: &llm_core::AppSettings) -> Value {
     map.insert("vizBarWidth".into(), json!(s.viz_bar_width));
     map.insert("vizBarCount".into(), json!(s.viz_bar_count));
     map.insert("audioCacheMaxMb".into(), json!(s.audio_cache_max_mb));
-    map.insert("notifyOnTrackChange".into(), json!(s.notify_on_track_change));
+    map.insert(
+        "notifyOnTrackChange".into(),
+        json!(s.notify_on_track_change),
+    );
     map.insert("mediaKeys".into(), json!(s.media_keys));
     map.insert("showUnofficialNote".into(), json!(s.show_unofficial_note));
     map.insert("showAmbientClock".into(), json!(s.show_ambient_clock));
     map.insert("showMoonPhase".into(), json!(s.show_moon_phase));
-    map.insert("sidebarPlaylistsCollapsed".into(), json!(s.sidebar_playlists_collapsed));
+    map.insert(
+        "sidebarPlaylistsCollapsed".into(),
+        json!(s.sidebar_playlists_collapsed),
+    );
     map.insert("apiEnabled".into(), json!(s.api_enabled));
     map.insert("apiPort".into(), json!(s.api_port));
     map.insert("apiToken".into(), json!(s.api_token));
@@ -138,19 +147,32 @@ fn settings_to_js(s: &llm_core::AppSettings) -> Value {
     map.insert("discordPresence".into(), json!(s.discord_presence));
     map.insert("discordRpc".into(), json!(s.discord_presence));
     map.insert("discordClientId".into(), json!(s.discord_client_id));
-    map.insert("discordStatusDisplay".into(), json!(s.discord_status_display));
-    map.insert("discordHideWhenPaused".into(), json!(s.discord_hide_when_paused));
+    map.insert(
+        "discordStatusDisplay".into(),
+        json!(s.discord_status_display),
+    );
+    map.insert(
+        "discordHideWhenPaused".into(),
+        json!(s.discord_hide_when_paused),
+    );
     map.insert("discordShowButtons".into(), json!(s.discord_show_buttons));
     map.insert("sponsorBlockEnabled".into(), json!(s.sponsor_block_enabled));
     map.insert("sponsorBlock".into(), json!(s.sponsor_block_enabled));
-    map.insert("sponsorBlockCategories".into(), json!(s.sponsor_block_categories));
+    map.insert(
+        "sponsorBlockCategories".into(),
+        json!(s.sponsor_block_categories),
+    );
     map.insert("lastfmEnabled".into(), json!(s.lastfm_enabled));
     map.insert("lastfmApiKey".into(), json!(s.lastfm_api_key));
     map.insert("lastfmApiSecret".into(), json!(s.lastfm_api_secret));
     map.insert("lastfmUsername".into(), json!(s.lastfm_username));
     map.insert(
         "lastfmSessionKey".into(),
-        json!(if s.lastfm_session_key.is_empty() { "" } else { "connected" }),
+        json!(if s.lastfm_session_key.is_empty() {
+            ""
+        } else {
+            "connected"
+        }),
     );
     map.insert("downloadDir".into(), json!(s.download_dir));
     map.insert("autoCheckUpdates".into(), json!(s.auto_check_updates));
@@ -168,18 +190,28 @@ fn apply_auth_jar(
         return Err("必須 Cookie (SAPISID) が見つかりませんでした".to_string());
     }
     let client = AuthenticatedYtmClient::new(jar.clone());
-    let account = state.rt.block_on(async { client.verify_account().await }).ok();
+    let account = state
+        .rt
+        .block_on(async { client.verify_account().await })
+        .ok();
     let account_name = account
         .as_ref()
         .filter(|a| a.signed_in)
         .and_then(|a| a.account_name.clone());
 
     let netscape = jar.to_netscape();
-    let backend = state
-        .auth_store
-        .save_netscape_cookies(&netscape, provider, browser.clone(), account_name.clone())?;
+    let backend = state.auth_store.save_netscape_cookies(
+        &netscape,
+        provider,
+        browser.clone(),
+        account_name.clone(),
+    )?;
     let meta = state.auth_store.load_meta();
-    let cookie_file = state.auth_store.materialize_temp_cookie_file().ok().flatten();
+    let cookie_file = state
+        .auth_store
+        .materialize_temp_cookie_file()
+        .ok()
+        .flatten();
     state.resolver.set_cookie_path(cookie_file);
 
     {
@@ -448,10 +480,7 @@ pub fn player_play_video(
             if g.radio_seq != seq {
                 return;
             }
-            let cur_matches = g
-                .queue
-                .current()
-                .is_some_and(|t| t.id == vid);
+            let cur_matches = g.queue.current().is_some_and(|t| t.id == vid);
             if !cur_matches || g.queue.items.len() > 1 {
                 None
             } else {
@@ -579,10 +608,8 @@ pub async fn get_home(state: State<'_, Arc<TauriAppState>>) -> Result<Value, Str
     };
 
     if let Some(client) = auth_client {
-        let (feed_res, hist_res) = tokio::join!(
-            client.fetch_home_feed(None),
-            client.fetch_history_tracks()
-        );
+        let (feed_res, hist_res) =
+            tokio::join!(client.fetch_home_feed(None), client.fetch_history_tracks());
         if let Ok((sections, cont)) = feed_res {
             if !sections.is_empty() {
                 {
@@ -713,7 +740,10 @@ pub async fn get_home_more(state: State<'_, Arc<TauriAppState>>) -> Result<Value
 }
 
 #[tauri::command]
-pub async fn open_artist(state: State<'_, Arc<TauriAppState>>, id: String) -> Result<Value, String> {
+pub async fn open_artist(
+    state: State<'_, Arc<TauriAppState>>,
+    id: String,
+) -> Result<Value, String> {
     match state.ytm.fetch_artist_detail(&id).await {
         Ok(a) => {
             let mut sections = Vec::new();
@@ -792,7 +822,10 @@ pub async fn open_album(state: State<'_, Arc<TauriAppState>>, id: String) -> Res
 }
 
 #[tauri::command]
-pub async fn open_playlist(state: State<'_, Arc<TauriAppState>>, id: String) -> Result<Value, String> {
+pub async fn open_playlist(
+    state: State<'_, Arc<TauriAppState>>,
+    id: String,
+) -> Result<Value, String> {
     state.wait_for_auth_ready().await;
     let auth_client = state.inner.lock().unwrap().auth_ytm.clone();
     let bare = bare_playlist_id(&id).to_string();
@@ -939,21 +972,19 @@ pub async fn get_library(state: State<'_, Arc<TauriAppState>>) -> Result<Value, 
         }));
     };
     match client.fetch_library_landing().await {
-        Ok((items, account_name)) => {
-            Ok(json!({
-                "ok": true,
-                "page": {
-                    "title": "ライブラリ",
-                    "subtitle": account_name.unwrap_or_else(|| "認証済み".to_string()),
-                    "thumbnail": "",
-                    "kind": "library",
-                    "sections": [{
-                        "title": "",
-                        "items": items
-                    }]
-                }
-            }))
-        }
+        Ok((items, account_name)) => Ok(json!({
+            "ok": true,
+            "page": {
+                "title": "ライブラリ",
+                "subtitle": account_name.unwrap_or_else(|| "認証済み".to_string()),
+                "thumbnail": "",
+                "kind": "library",
+                "sections": [{
+                    "title": "",
+                    "items": items
+                }]
+            }
+        })),
         Err(e) => Ok(json!({ "ok": false, "error": e })),
     }
 }
@@ -1019,7 +1050,10 @@ pub async fn get_history(state: State<'_, Arc<TauriAppState>>) -> Result<Value, 
 }
 
 #[tauri::command]
-pub async fn stats_get(state: State<'_, Arc<TauriAppState>>, range: Option<String>) -> Result<Value, String> {
+pub async fn stats_get(
+    state: State<'_, Arc<TauriAppState>>,
+    range: Option<String>,
+) -> Result<Value, String> {
     let range_str = range.unwrap_or_else(|| "30d".to_string());
     let rng = match range_str.as_str() {
         "7d" => StatsRange::Days7,
@@ -1093,7 +1127,8 @@ pub async fn stats_get(state: State<'_, Arc<TauriAppState>>, range: Option<Strin
                     }
                 } else {
                     let mut g = state.inner.lock().unwrap();
-                    g.artist_avatar_misses.insert(name, std::time::Instant::now());
+                    g.artist_avatar_misses
+                        .insert(name, std::time::Instant::now());
                 }
             }
         }
@@ -1308,7 +1343,10 @@ pub async fn playlist_remove_videos(
     let Some(c) = client else {
         return Ok(json!({ "ok": false, "error": "ログインが必要です" }));
     };
-    match c.remove_videos_from_playlist(&playlist_id, &valid_ids).await {
+    match c
+        .remove_videos_from_playlist(&playlist_id, &valid_ids)
+        .await
+    {
         Ok(()) => Ok(json!({ "ok": true })),
         Err(e) => Ok(json!({ "ok": false, "error": e })),
     }
@@ -1423,7 +1461,12 @@ pub async fn get_queue(
         let items: Vec<Value> = g.queue.items.iter().map(track_to_js_item).collect();
         let has_multi = g.queue.items.len() > 1
             && (vid.is_empty() || g.queue.items.iter().any(|t| t.id == vid));
-        (items, has_multi, g.auth_ytm.clone(), g.queue_playlist_id.clone())
+        (
+            items,
+            has_multi,
+            g.auth_ytm.clone(),
+            g.queue_playlist_id.clone(),
+        )
     };
     if has_multiple || vid.is_empty() {
         return Ok(json!({
@@ -1453,10 +1496,7 @@ pub async fn get_queue(
     let items = match up_next {
         Ok(tracks) if !tracks.is_empty() => {
             let mut g = state.inner.lock().unwrap();
-            let cur_matches = g
-                .queue
-                .current()
-                .is_some_and(|t| t.id == vid);
+            let cur_matches = g.queue.current().is_some_and(|t| t.id == vid);
             if cur_matches && g.queue.items.len() <= 1 {
                 if let Some(pos) = tracks.iter().position(|t| t.id == vid) {
                     g.queue.items = tracks.clone();
@@ -1639,7 +1679,11 @@ pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value
                 g.settings.lightweight_mode = b;
             }
             if let Some(v) = obj.get("volume").and_then(|v| v.as_f64()) {
-                let vol = if v > 1.0 { (v / 100.0) as f32 } else { v as f32 };
+                let vol = if v > 1.0 {
+                    (v / 100.0) as f32
+                } else {
+                    v as f32
+                };
                 g.settings.volume = vol.clamp(0.0, 1.0);
             }
             if let Some(b) = obj.get("eqEnabled").and_then(|v| v.as_bool()) {
@@ -1751,7 +1795,10 @@ pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value
             if let Some(b) = obj.get("showMoonPhase").and_then(|v| v.as_bool()) {
                 g.settings.show_moon_phase = b;
             }
-            if let Some(b) = obj.get("sidebarPlaylistsCollapsed").and_then(|v| v.as_bool()) {
+            if let Some(b) = obj
+                .get("sidebarPlaylistsCollapsed")
+                .and_then(|v| v.as_bool())
+            {
                 g.settings.sidebar_playlists_collapsed = b;
             }
             if let Some(b) = obj.get("apiEnabled").and_then(|v| v.as_bool()) {
@@ -1900,7 +1947,11 @@ pub async fn download_track(
             .to_string();
         (resolved, title)
     };
-    let cookie_file = state.auth_store.materialize_temp_cookie_file().ok().flatten();
+    let cookie_file = state
+        .auth_store
+        .materialize_temp_cookie_file()
+        .ok()
+        .flatten();
     let st_arc = Arc::clone(&*state);
     let app_prog = app.clone();
     let dir_clone = dir.clone();
@@ -2166,7 +2217,12 @@ pub fn auth_sync_login_window(app: AppHandle, state: State<'_, Arc<TauriAppState
             "diagnostic": diag
         });
     }
-    match apply_auth_jar(&state, jar, AuthProvider::WebViewLogin, Some("WebKitGTK".to_string())) {
+    match apply_auth_jar(
+        &state,
+        jar,
+        AuthProvider::WebViewLogin,
+        Some("WebKitGTK".to_string()),
+    ) {
         Ok(status) => {
             let _ = win.close();
             json!({ "ok": true, "status": status })

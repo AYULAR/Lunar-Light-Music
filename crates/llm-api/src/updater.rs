@@ -220,7 +220,10 @@ mod tests {
         assert_eq!(compare_versions("0.2.0", "v0.1.9"), Ordering::Greater);
         assert_eq!(compare_versions("0.2.0-beta.1", "0.2.0"), Ordering::Less);
         assert_eq!(compare_versions("0.2.0", "0.2.0-rc.1"), Ordering::Greater);
-        assert_eq!(compare_versions("0.2.0-alpha", "0.2.0-beta"), Ordering::Less);
+        assert_eq!(
+            compare_versions("0.2.0-alpha", "0.2.0-beta"),
+            Ordering::Less
+        );
     }
 
     #[test]

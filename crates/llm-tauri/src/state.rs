@@ -96,7 +96,10 @@ impl TauriAppState {
             return;
         };
         let snap = self.engine.snapshot();
-        if !matches!(snap.status, PlaybackStatus::Playing | PlaybackStatus::Paused) {
+        if !matches!(
+            snap.status,
+            PlaybackStatus::Playing | PlaybackStatus::Paused
+        ) {
             return;
         }
         let Some(track) = snap.current_track else {
@@ -134,10 +137,7 @@ impl TauriAppState {
     }
     pub fn auth_status(&self) -> AuthStatusResponse {
         let g = self.inner.lock().unwrap();
-        let authenticated = g
-            .auth_jar
-            .as_ref()
-            .is_some_and(|j| j.is_authenticated());
+        let authenticated = g.auth_jar.as_ref().is_some_and(|j| j.is_authenticated());
         let diagnostic = g.auth_jar.as_ref().map(|j| j.diagnostic());
         let meta = g.auth_meta.as_ref();
         AuthStatusResponse {
@@ -178,15 +178,11 @@ impl TauriAppState {
         let cur = snap.current_track.as_ref().or_else(|| g.queue.current());
         let video_id = cur.map(|t| t.id.as_str()).unwrap_or("");
         let title = cur.map(|t| t.title.as_str()).unwrap_or("");
-        let artist = cur
-            .map(|t| t.artists.join(", "))
-            .unwrap_or_default();
+        let artist = cur.map(|t| t.artists.join(", ")).unwrap_or_default();
         let artist_id = cur.and_then(|t| t.artist_id.as_deref()).unwrap_or("");
         let album = cur.and_then(|t| t.album.as_deref()).unwrap_or("");
         let album_id = cur.and_then(|t| t.album_id.as_deref()).unwrap_or("");
-        let artwork = cur
-            .and_then(|t| t.thumbnail_url.as_deref())
-            .unwrap_or("");
+        let artwork = cur.and_then(|t| t.thumbnail_url.as_deref()).unwrap_or("");
 
         let repeat_label = match g.queue.repeat {
             RepeatMode::Off => "Repeat off",
@@ -523,7 +519,11 @@ pub fn parse_duration_str(raw: &str) -> Option<u64> {
         let n = p.trim().parse::<u64>().ok()?;
         total = total.checked_mul(60)?.checked_add(n)?;
     }
-    if total > 0 { Some(total) } else { None }
+    if total > 0 {
+        Some(total)
+    } else {
+        None
+    }
 }
 
 pub fn js_item_to_track(v: &Value, fallback_id: &str) -> Track {
@@ -582,14 +582,11 @@ pub fn js_item_to_track(v: &Value, fallback_id: &str) -> Track {
         artist_id,
         album,
         album_id,
-        duration_secs: v
-            .get("durationSecs")
-            .and_then(|x| x.as_u64())
-            .or_else(|| {
-                v.get("duration")
-                    .and_then(|x| x.as_str())
-                    .and_then(parse_duration_str)
-            }),
+        duration_secs: v.get("durationSecs").and_then(|x| x.as_u64()).or_else(|| {
+            v.get("duration")
+                .and_then(|x| x.as_str())
+                .and_then(parse_duration_str)
+        }),
         thumbnail_url,
     }
 }

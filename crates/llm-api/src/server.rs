@@ -235,11 +235,18 @@ async fn security_middleware(
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
-    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok());
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok());
     let expected_port = state.expected_port.load(Ordering::Relaxed);
 
     if !is_allowed_host_header(host, expected_port) {
-        let mut resp = (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden host" }))).into_response();
+        let mut resp = (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "forbidden host" })),
+        )
+            .into_response();
         apply_cors_headers(resp.headers_mut(), origin.as_deref());
         return resp;
     }
@@ -509,7 +516,11 @@ async fn handle_search(State(state): State<ApiState>, bytes: Bytes) -> Response 
         .trim()
         .to_string();
     if q.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "query required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "query required" })),
+        )
+            .into_response();
     }
     match (state.search_fn)(q.clone()).await {
         Ok(tracks) => {
@@ -660,10 +671,8 @@ async fn handle_post_queue(State(state): State<ApiState>, bytes: Bytes) -> Respo
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
-    let insert_after = body
-        .get("insertPosition")
-        .and_then(|v| v.as_str())
-        == Some("INSERT_AFTER_CURRENT_VIDEO");
+    let insert_after =
+        body.get("insertPosition").and_then(|v| v.as_str()) == Some("INSERT_AFTER_CURRENT_VIDEO");
 
     let track = Track {
         id: video_id,
@@ -764,7 +773,10 @@ fn build_router(state: ApiState) -> Router {
         .route("/seek-to", post(handle_seek_to))
         .route("/go-back", post(handle_go_back))
         .route("/go-forward", post(handle_go_forward))
-        .route("/shuffle", get(handle_get_shuffle).post(handle_post_shuffle))
+        .route(
+            "/shuffle",
+            get(handle_get_shuffle).post(handle_post_shuffle),
+        )
         .route("/repeat-mode", get(handle_repeat_mode))
         .route("/switch-repeat", post(handle_switch_repeat))
         .route("/volume", get(handle_get_volume).post(handle_post_volume))
@@ -896,7 +908,10 @@ impl ApiServerController {
             let addr = SocketAddr::from(([127, 0, 0, 1], clamped_port));
             match TcpListener::bind(addr).await {
                 Ok(listener) => {
-                    let actual = listener.local_addr().map(|a| a.port()).unwrap_or(clamped_port);
+                    let actual = listener
+                        .local_addr()
+                        .map(|a| a.port())
+                        .unwrap_or(clamped_port);
                     expected_port.store(actual, Ordering::Relaxed);
                     bound_port_ref.store(actual, Ordering::Relaxed);
                     let _ = axum::serve(listener, router)
@@ -944,7 +959,11 @@ mod tests {
     async fn spawn_test_server(
         token: &str,
         snap: ApiSnapshot,
-    ) -> (u16, mpsc::UnboundedReceiver<ApiCommand>, oneshot::Sender<()>) {
+    ) -> (
+        u16,
+        mpsc::UnboundedReceiver<ApiCommand>,
+        oneshot::Sender<()>,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -1010,7 +1029,11 @@ mod tests {
         let base = format!("http://127.0.0.1:{}", port);
 
         // Unauthorized without Bearer token
-        let r = client.get(format!("{}/api/v1/song", base)).send().await.unwrap();
+        let r = client
+            .get(format!("{}/api/v1/song", base))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), 401);
         assert_eq!(
             r.headers()
@@ -1069,7 +1092,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.status(), 204);
-        assert!(matches!(cmd_rx.try_recv(), Ok(ApiCommand::SetVolume(v)) if (v - 0.5).abs() < 0.01));
+        assert!(
+            matches!(cmd_rx.try_recv(), Ok(ApiCommand::SetVolume(v)) if (v - 0.5).abs() < 0.01)
+        );
 
         // POST /api/v1/play-song validation
         let r = client

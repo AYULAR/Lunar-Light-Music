@@ -36,7 +36,8 @@ impl VizAnalyzer {
         let mut log_sum = 0.0_f64;
         for i in 0..VIZ_BANDS {
             let lo = (max_bin0.powf(i as f64 / VIZ_BANDS as f64).floor() as usize).max(1);
-            let hi = (max_bin0.powf((i + 1) as f64 / VIZ_BANDS as f64).floor() as usize).max(lo + 1);
+            let hi =
+                (max_bin0.powf((i + 1) as f64 / VIZ_BANDS as f64).floor() as usize).max(lo + 1);
             band_ranges[i] = (lo, hi);
             let freq = 50.0 * 200.0_f64.powf((i + 1) as f64 / VIZ_BANDS as f64);
             let eq = freq.powf(0.85) / ((hi - lo).max(1) as f64);

@@ -42,7 +42,10 @@ pub struct ChunkedRangeCache {
 impl ChunkedRangeCache {
     pub fn new(initial_total_len: Option<u64>) -> Self {
         Self {
-            shared: Arc::new((Mutex::new(CacheState::new(initial_total_len)), Condvar::new())),
+            shared: Arc::new((
+                Mutex::new(CacheState::new(initial_total_len)),
+                Condvar::new(),
+            )),
             notify: Arc::new(Notify::new()),
         }
     }
@@ -269,7 +272,9 @@ pub async fn download_chunks_task(
                 let take = (slice.len() - offset).min(CHUNK_SIZE as usize);
                 if !state.chunks.contains_key(&idx) {
                     state.downloaded_bytes += take as u64;
-                    state.chunks.insert(idx, slice[offset..offset + take].to_vec());
+                    state
+                        .chunks
+                        .insert(idx, slice[offset..offset + take].to_vec());
                 }
                 offset += take;
                 idx += 1;
@@ -298,7 +303,8 @@ pub async fn download_chunks_task(
                     .max_by_key(|&k| k.abs_diff(chunk_idx));
                 if let Some(v) = victim {
                     if let Some(removed) = state.chunks.remove(&v) {
-                        state.downloaded_bytes = state.downloaded_bytes.saturating_sub(removed.len() as u64);
+                        state.downloaded_bytes =
+                            state.downloaded_bytes.saturating_sub(removed.len() as u64);
                     }
                 } else {
                     break;

@@ -319,10 +319,7 @@ impl ImageDiskCache {
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension(format!(
-        "tmp.{}",
-        std::process::id()
-    ));
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     fs::write(&tmp, bytes).map_err(|e| format!("Failed to write {:?}: {}", tmp, e))?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
@@ -335,11 +332,7 @@ mod tests {
     use super::*;
 
     fn temp_test_dir(label: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!(
-            "llm-storage-test-{}-{}",
-            label,
-            now_ms()
-        ));
+        let p = std::env::temp_dir().join(format!("llm-storage-test-{}-{}", label, now_ms()));
         let _ = fs::remove_dir_all(&p);
         p
     }

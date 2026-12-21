@@ -62,7 +62,9 @@ pub fn resolve_bundled_tool(name: &str) -> PathBuf {
             let candidates = [
                 exe_dir.join("resources").join("yt-dlp").join(&bin_name),
                 exe_dir.join("yt-dlp").join(&bin_name),
-                exe_dir.join("../Resources/resources/yt-dlp").join(&bin_name),
+                exe_dir
+                    .join("../Resources/resources/yt-dlp")
+                    .join(&bin_name),
                 exe_dir.join("../Resources/yt-dlp").join(&bin_name),
                 exe_dir
                     .join("../lib/Lunar Light Music/resources/yt-dlp")
@@ -129,8 +131,7 @@ impl AudioSourceResolver for YtDlpResolver {
             cmd.arg(&watch_url).output()
         };
 
-        let mut output = run_ytdlp(true)
-            .map_err(|e| format!("Failed to execute yt-dlp: {}", e))?;
+        let mut output = run_ytdlp(true).map_err(|e| format!("Failed to execute yt-dlp: {}", e))?;
         if !output.status.success() && cookie_path.as_ref().is_some_and(|p| p.exists()) {
             // Fallback to unauthenticated yt-dlp if cookie-backed resolution fails
             if let Ok(fallback) = run_ytdlp(false) {
@@ -243,10 +244,7 @@ struct LrcLibResponse {
 }
 
 fn best_thumbnail(thumbs: &[Thumbnail]) -> Option<String> {
-    thumbs
-        .iter()
-        .max_by_key(|t| t.width)
-        .map(|t| t.url.clone())
+    thumbs.iter().max_by_key(|t| t.width).map(|t| t.url.clone())
 }
 
 fn album_type_label(t: AlbumType) -> String {
@@ -523,8 +521,7 @@ impl YtmClient {
 
         if let Ok(videos) = videos_res {
             any_ok = true;
-            let mut seen: HashSet<String> =
-                feed.quick_picks.iter().map(|t| t.id.clone()).collect();
+            let mut seen: HashSet<String> = feed.quick_picks.iter().map(|t| t.id.clone()).collect();
             for v in videos {
                 let tr = convert_track(v);
                 if seen.insert(tr.id.clone()) && feed.quick_picks.len() < 12 {
@@ -555,7 +552,10 @@ impl YtmClient {
         }
 
         if !any_ok {
-            return Err("ホームフィードの取得に失敗しました（ネットワーク接続を確認してください）".to_string());
+            return Err(
+                "ホームフィードの取得に失敗しました（ネットワーク接続を確認してください）"
+                    .to_string(),
+            );
         }
         Ok(feed)
     }

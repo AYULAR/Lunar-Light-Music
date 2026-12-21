@@ -96,7 +96,8 @@ pub fn build_discord_activity(
     }
     if !paused && duration_secs > 0.0 {
         let start = ((now_ms as f64 - position_secs * 1000.0) / 1000.0).floor() as i64;
-        let end = ((now_ms as f64 + (duration_secs - position_secs) * 1000.0) / 1000.0).floor() as i64;
+        let end =
+            ((now_ms as f64 + (duration_secs - position_secs) * 1000.0) / 1000.0).floor() as i64;
         activity["timestamps"] = json!({
             "start": start,
             "end": end
@@ -287,10 +288,7 @@ async fn discord_worker_loop(
             continue;
         };
 
-        let handshake = encode_discord_frame(
-            0,
-            &json!({ "v": 1, "client_id": desired.client_id }),
-        );
+        let handshake = encode_discord_frame(0, &json!({ "v": 1, "client_id": desired.client_id }));
         if stream.write_all(&handshake).await.is_err() {
             set_status(&status, "ハンドシェイク失敗");
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -307,7 +305,8 @@ async fn discord_worker_loop(
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
-        let len = i32::from_le_bytes([head[4], head[5], head[6], head[7]]).clamp(0, 1_048_576) as usize;
+        let len =
+            i32::from_le_bytes([head[4], head[5], head[6], head[7]]).clamp(0, 1_048_576) as usize;
         let mut payload = vec![0u8; len];
         if len > 0
             && tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut payload))
@@ -434,8 +433,15 @@ mod tests {
             thumbnail_url: Some("https://img.example/a.jpg".to_string()),
         };
         let settings = AppSettings::default();
-        let act = build_discord_activity(Some(&track), false, 10.0, 200.0, 1_700_000_000_000, &settings)
-            .unwrap();
+        let act = build_discord_activity(
+            Some(&track),
+            false,
+            10.0,
+            200.0,
+            1_700_000_000_000,
+            &settings,
+        )
+        .unwrap();
         assert_eq!(act["details"], "Song Title");
         assert_eq!(act["state"], "Artist");
         assert!(act["timestamps"]["start"].is_i64());

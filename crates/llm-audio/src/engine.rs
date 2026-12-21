@@ -278,9 +278,10 @@ impl AudioEngine {
         }
         let st = self.state.lock().unwrap();
         if let Some(ref sess) = st.session {
-            sess.metrics
-                .speed_bits
-                .store(settings.playback_speed.clamp(0.5, 2.0).to_bits(), Ordering::Relaxed);
+            sess.metrics.speed_bits.store(
+                settings.playback_speed.clamp(0.5, 2.0).to_bits(),
+                Ordering::Relaxed,
+            );
         }
     }
 
@@ -425,7 +426,11 @@ impl AudioEngine {
             Ok(Err(first_err)) => {
                 let res_clone = Arc::clone(resolver);
                 let vid = video_id.to_string();
-                match tokio::task::spawn_blocking(move || res_clone.resolve(&vid, !prefer_aac_first)).await {
+                match tokio::task::spawn_blocking(move || {
+                    res_clone.resolve(&vid, !prefer_aac_first)
+                })
+                .await
+                {
                     Ok(Ok(fallback_stream)) => Ok(fallback_stream),
                     Ok(Err(fallback_err)) => Err(format!(
                         "URL resolve failed: {} / fallback: {}",
@@ -566,7 +571,8 @@ impl AudioEngine {
             (metrics, xf)
         };
 
-        let rb_samples = ((out_rate as usize * out_channels * RING_BUFFER_MS) / 1000).max(out_channels * 2048);
+        let rb_samples =
+            ((out_rate as usize * out_channels * RING_BUFFER_MS) / 1000).max(out_channels * 2048);
         let rb = HeapRb::<f32>::new(rb_samples);
         let (prod, cons) = rb.split();
         {
@@ -733,7 +739,9 @@ impl AudioEngine {
         };
 
         if let Some(d) = resolved.duration_secs.filter(|&d| d > 0) {
-            metrics.detected_duration_ms.store(d * 1000, Ordering::Relaxed);
+            metrics
+                .detected_duration_ms
+                .store(d * 1000, Ordering::Relaxed);
         }
 
         let cache = Arc::new(ChunkedRangeCache::new(resolved.size));
@@ -762,7 +770,8 @@ impl AudioEngine {
             }
         });
 
-        let rb_samples = ((out_rate as usize * out_channels * RING_BUFFER_MS) / 1000).max(out_channels * 2048);
+        let rb_samples =
+            ((out_rate as usize * out_channels * RING_BUFFER_MS) / 1000).max(out_channels * 2048);
         let rb = HeapRb::<f32>::new(rb_samples);
         let (prod, cons) = rb.split();
         {
@@ -883,7 +892,10 @@ impl AudioEngine {
         let was_paused = sess.metrics.paused.load(Ordering::Relaxed);
         let now_paused = !was_paused;
         sess.metrics.paused.store(now_paused, Ordering::Relaxed);
-        if !matches!(st.status, PlaybackStatus::Loading | PlaybackStatus::Error(_)) {
+        if !matches!(
+            st.status,
+            PlaybackStatus::Loading | PlaybackStatus::Error(_)
+        ) {
             st.status = if now_paused {
                 PlaybackStatus::Paused
             } else {
@@ -898,7 +910,10 @@ impl AudioEngine {
             return;
         };
         sess.metrics.paused.store(paused, Ordering::Relaxed);
-        if !matches!(st.status, PlaybackStatus::Loading | PlaybackStatus::Error(_)) {
+        if !matches!(
+            st.status,
+            PlaybackStatus::Loading | PlaybackStatus::Error(_)
+        ) {
             st.status = if paused {
                 PlaybackStatus::Paused
             } else {
@@ -1144,9 +1159,9 @@ impl MixerCallbackState {
             if self.pause_gain > 0.0 {
                 let (act_l, act_r) = pop_deck_frame_force(self.active.as_mut(), self.channels);
                 self.pause_gain = (self.pause_gain - self.pause_fade_step).max(0.0);
-                let (dsp_l, dsp_r) =
-                    self.dsp
-                        .process_frame(act_l * self.pause_gain, act_r * self.pause_gain);
+                let (dsp_l, dsp_r) = self
+                    .dsp
+                    .process_frame(act_l * self.pause_gain, act_r * self.pause_gain);
                 if self.pause_gain == 0.0 {
                     self.dsp.reset_filters();
                     self.was_fully_paused = true;
@@ -1161,7 +1176,8 @@ impl MixerCallbackState {
 
         let (out_gain, in_gain) = if let Some(ref mut xf) = self.xfade {
             if active_ready {
-                let prog = (xf.elapsed_frames as f32 / xf.total_frames.max(1) as f32).clamp(0.0, 1.0);
+                let prog =
+                    (xf.elapsed_frames as f32 / xf.total_frames.max(1) as f32).clamp(0.0, 1.0);
                 xf.elapsed_frames += 1;
                 equal_power_gains(prog)
             } else {
@@ -1246,7 +1262,9 @@ fn pop_deck_frame(slot_opt: Option<&mut MixerDeckSlot>, channels: usize) -> (f32
         if avail > 0 {
             slot.cons.skip(avail);
         }
-        slot.metrics.pcm_buffered_samples.store(0, Ordering::Relaxed);
+        slot.metrics
+            .pcm_buffered_samples
+            .store(0, Ordering::Relaxed);
         return (0.0, 0.0);
     }
 
@@ -1703,8 +1721,7 @@ fn decode_deck<M: MediaSource + 'static>(
             }
             let needed = rs.input_frames_next();
             while resample_in[0].len() >= needed {
-                let chunk_refs: Vec<&[f32]> =
-                    resample_in.iter().map(|v| &v[..needed]).collect();
+                let chunk_refs: Vec<&[f32]> = resample_in.iter().map(|v| &v[..needed]).collect();
                 match rs.process(&chunk_refs, None) {
                     Ok(out_planar) => {
                         for v in &mut resample_in {
@@ -1827,11 +1844,6 @@ fn emit_processed_chunk(
 
     pitch_tempo.process(pcm, pt_out);
     if !pt_out.is_empty() {
-        push_interleaved_samples(
-            prod,
-            pt_out,
-            metrics,
-            prebuffer_target_samples,
-        );
+        push_interleaved_samples(prod, pt_out, metrics, prebuffer_target_samples);
     }
 }

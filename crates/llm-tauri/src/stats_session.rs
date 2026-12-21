@@ -66,11 +66,8 @@ impl ListenSessionTracker {
             return actions;
         };
 
-        let track_changed = self
-            .active_track
-            .as_ref()
-            .map(|t| t.id.as_str())
-            != Some(cur.id.as_str());
+        let track_changed =
+            self.active_track.as_ref().map(|t| t.id.as_str()) != Some(cur.id.as_str());
 
         let repeat_one_restart = !track_changed
             && is_playing
@@ -102,7 +99,8 @@ impl ListenSessionTracker {
                         listened_secs: rounded,
                     });
                 }
-            } else if self.listened_secs - (self.last_persisted_secs as f64) >= UPDATE_INTERVAL_SEC {
+            } else if self.listened_secs - (self.last_persisted_secs as f64) >= UPDATE_INTERVAL_SEC
+            {
                 if let Some(rid) = self.row_id {
                     self.last_persisted_secs = rounded;
                     actions.push(SessionAction::Update {
@@ -180,12 +178,18 @@ mod tests {
             let actions = tr.tick(Some(&t), true, i as f64, 180.0, 1.0);
             for a in actions {
                 match a {
-                    SessionAction::Insert { track, listened_secs } => {
+                    SessionAction::Insert {
+                        track,
+                        listened_secs,
+                    } => {
                         inserts += 1;
                         assert_eq!(listened_secs, 10);
                         tr.set_row_id(&track.id, 42);
                     }
-                    SessionAction::Update { row_id, listened_secs } => {
+                    SessionAction::Update {
+                        row_id,
+                        listened_secs,
+                    } => {
                         updates += 1;
                         assert_eq!(row_id, 42);
                         assert!(listened_secs >= 15);
@@ -220,7 +224,9 @@ mod tests {
         // Jump near end then back to 0 (repeat-one replay)
         let _ = tr.tick(Some(&t), true, 178.0, 180.0, 1.0);
         let flush = tr.tick(Some(&t), true, 1.0, 180.0, 1.0);
-        assert!(flush.iter().any(|a| matches!(a, SessionAction::Update { row_id: 1, .. })));
+        assert!(flush
+            .iter()
+            .any(|a| matches!(a, SessionAction::Update { row_id: 1, .. })));
 
         let mut second_insert = false;
         for i in 1..12 {

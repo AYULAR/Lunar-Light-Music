@@ -147,8 +147,8 @@ impl LastfmController {
             .bytes()
             .await
             .map_err(|e| format!("Last.fm read failed: {}", e))?;
-        let json: Value = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("Last.fm invalid JSON: {}", e))?;
+        let json: Value =
+            serde_json::from_slice(&bytes).map_err(|e| format!("Last.fm invalid JSON: {}", e))?;
         if let Some(err_code) = json.get("error").and_then(|v| v.as_i64()) {
             let msg = json
                 .get("message")
@@ -366,7 +366,10 @@ impl LastfmController {
                 params.insert("album".to_string(), act.album.clone());
             }
             if act.duration >= 1.0 {
-                params.insert("duration".to_string(), (act.duration.round() as u64).to_string());
+                params.insert(
+                    "duration".to_string(),
+                    (act.duration.round() as u64).to_string(),
+                );
             }
             let http = self.http.clone();
             let key_c = key.clone();
@@ -393,7 +396,10 @@ impl LastfmController {
                 params.insert("album".to_string(), act.album.clone());
             }
             if act.duration >= 1.0 {
-                params.insert("duration".to_string(), (act.duration.round() as u64).to_string());
+                params.insert(
+                    "duration".to_string(),
+                    (act.duration.round() as u64).to_string(),
+                );
             }
             let summary = format!("{} — {}", act.title, act.artist);
             let http = self.http.clone();
@@ -423,7 +429,10 @@ mod tests {
         params.insert("api_key".to_string(), "mykey".to_string());
         params.insert("format".to_string(), "json".to_string());
         let sig = sign_lastfm_params(&params, "mysecret");
-        let expected = format!("{:x}", Md5::digest(b"api_keymykeymethodauth.getTokenmysecret"));
+        let expected = format!(
+            "{:x}",
+            Md5::digest(b"api_keymykeymethodauth.getTokenmysecret")
+        );
         assert_eq!(sig, expected);
 
         assert_eq!(clean_artist_for_scrobble("YOASOBI - Topic"), "YOASOBI");
