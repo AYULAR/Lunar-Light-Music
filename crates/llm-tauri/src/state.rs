@@ -69,7 +69,7 @@ pub struct TauriAppState {
     pub _audio_cache: Option<Arc<DiskLruCache>>,
     pub updater: UpdateController,
     pub download_mgr: DownloadManager,
-    pub _sponsorblock: SponsorBlockClient,
+    pub sponsorblock: Mutex<SponsorBlockClient>,
     pub lastfm: Mutex<LastfmController>,
     pub discord_status: Arc<Mutex<String>>,
     /// Abort handle of the MPRIS D-Bus service task (Linux media keys).

@@ -47,7 +47,6 @@ test('every emitted event has a bridge listener (and vice versa, minus known gap
   // Remove an entry here when the emitter is wired up (or the listener removed).
   const listenedButNeverEmitted = new Set([
     'sleep-timer-state',
-    'sponsorblock-skipped',
     'updater-state',
   ]);
   const listens = bridgeListens();

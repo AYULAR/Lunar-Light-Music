@@ -121,7 +121,7 @@ fn main() {
         _audio_cache: audio_cache,
         updater,
         download_mgr: DownloadManager::new(),
-        _sponsorblock: SponsorBlockClient::new(),
+        sponsorblock: Mutex::new(SponsorBlockClient::new()),
         lastfm: Mutex::new(LastfmController::new()),
         discord_status,
         mpris_task: Mutex::new(None),
@@ -550,6 +550,37 @@ fn main() {
                         is_playing,
                         snap.duration_secs,
                     );
+
+                    // SponsorBlock: fetch segments in the background and seek
+                    // past non-music sections while playing.
+                    if discord_settings.sponsor_block_enabled {
+                        if is_playing {
+                            if let Some(cur) = snap.current_track.as_ref() {
+                                let skip = state_arc.sponsorblock.lock().unwrap().check_skip(
+                                    &state_arc.rt,
+                                    &cur.id,
+                                    snap.position_secs,
+                                    snap.duration_secs,
+                                    &discord_settings.sponsor_block_categories,
+                                );
+                                if let Some((seg, target)) = skip {
+                                    state_arc.engine.seek(target);
+                                    let _ = app_handle.emit_to(
+                                        "main",
+                                        "sponsorblock-skipped",
+                                        serde_json::json!({
+                                            "category": seg.category,
+                                            "start": seg.start,
+                                            "end": seg.end,
+                                            "videoId": cur.id,
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+                    } else {
+                        state_arc.sponsorblock.lock().unwrap().reset();
+                    }
 
                     // "Up next" card: announce the queued next track once when
                     // playback enters its final 12 seconds (frontend hides it
