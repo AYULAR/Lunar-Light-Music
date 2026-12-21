@@ -34,7 +34,22 @@ impl SettingsStore {
         let Ok(raw) = fs::read_to_string(&self.path) else {
             return AppSettings::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        match serde_json::from_str::<AppSettings>(&raw) {
+            Ok(settings) => settings,
+            Err(e) => {
+                // Preserve the corrupt file for manual recovery instead of
+                // silently discarding it on the next save.
+                eprintln!(
+                    "[llm-storage] failed to parse {:?} ({}); backing up to .bak and using defaults",
+                    self.path, e
+                );
+                let bak = self.path.with_extension("json.bak");
+                if fs::write(&bak, &raw).is_ok() {
+                    Self::set_private_perms(&bak);
+                }
+                AppSettings::default()
+            }
+        }
     }
 
     /// Loads settings and overlays secret fields from `auth`.
@@ -172,6 +187,31 @@ mod tests {
         let loaded = store.load_with_secrets(&auth);
         assert!(loaded.api_token.is_empty());
         assert_eq!(loaded.lastfm_session_key, "lf-session-secret");
+
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_corrupt_file_is_backed_up_and_defaults_used() {
+        let dir = test_dir("corrupt");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let store = SettingsStore::with_path(path.clone());
+        let auth = AuthStore::with_dir_file_only(dir.clone());
+
+        fs::write(&path, "{ this is not json !!").unwrap();
+        let loaded = store.load_with_secrets(&auth);
+        assert_eq!(loaded, AppSettings::default());
+
+        let bak = path.with_extension("json.bak");
+        assert_eq!(fs::read_to_string(&bak).unwrap(), "{ this is not json !!");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&bak).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
 
         let _ = fs::remove_file(path);
         let _ = fs::remove_dir_all(&dir);
