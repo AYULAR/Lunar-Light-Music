@@ -494,6 +494,11 @@ mod tests {
             stream.read_exact(&mut buf2).await.unwrap();
             let act_cmd: Value = serde_json::from_slice(&buf2).unwrap();
             let _ = seen_tx.send((op2, act_cmd));
+
+            // Hold the connection open: dropping the stream here would EOF
+            // the worker's reader and flip its status to "切断" before the
+            // test asserts "接続済み" (a scheduling race on slow runners).
+            std::future::pending::<()>().await;
         });
 
         let mut client = DiscordRpcClient::new_with_ipc_dir(rt.handle(), Some(dir.clone()));
