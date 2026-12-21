@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Lunar Light Music",
-  "version": "0.1.1",
   "identifier": "com.ayular.lunar-light-music",
   "build": {
     "frontendDist": "frontend"
