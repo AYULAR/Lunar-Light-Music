@@ -2,12 +2,67 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use llm_core::AppSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::cache::atomic_write;
 
 const KEYRING_SERVICE: &str = "lunar-light-music";
 const KEYRING_USER: &str = "ytm-cookies";
+const KEYRING_SECRETS_USER: &str = "app-secrets";
+
+/// Secret settings kept out of `settings.json` (API token, Last.fm credentials).
+/// Stored via `AuthStore` in the OS keyring when available, else a `0600` file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSecrets {
+    pub api_token: String,
+    pub lastfm_api_key: String,
+    pub lastfm_api_secret: String,
+    pub lastfm_session_key: String,
+}
+
+impl AppSecrets {
+    pub fn from_settings(s: &AppSettings) -> Self {
+        Self {
+            api_token: s.api_token.clone(),
+            lastfm_api_key: s.lastfm_api_key.clone(),
+            lastfm_api_secret: s.lastfm_api_secret.clone(),
+            lastfm_session_key: s.lastfm_session_key.clone(),
+        }
+    }
+
+    pub fn apply_to(&self, s: &mut AppSettings) {
+        s.api_token = self.api_token.clone();
+        s.lastfm_api_key = self.lastfm_api_key.clone();
+        s.lastfm_api_secret = self.lastfm_api_secret.clone();
+        s.lastfm_session_key = self.lastfm_session_key.clone();
+    }
+
+    pub fn has_any(&self) -> bool {
+        !self.api_token.is_empty()
+            || !self.lastfm_api_key.is_empty()
+            || !self.lastfm_api_secret.is_empty()
+            || !self.lastfm_session_key.is_empty()
+    }
+
+    /// Fills empty fields from `other` (used for legacy settings.json migration).
+    pub fn fill_missing_from(&mut self, other: &AppSecrets) -> bool {
+        let mut changed = false;
+        for (dst, src) in [
+            (&mut self.api_token, &other.api_token),
+            (&mut self.lastfm_api_key, &other.lastfm_api_key),
+            (&mut self.lastfm_api_secret, &other.lastfm_api_secret),
+            (&mut self.lastfm_session_key, &other.lastfm_session_key),
+        ] {
+            if dst.is_empty() && !src.is_empty() {
+                *dst = src.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +130,10 @@ impl AuthStore {
         self.config_dir.join("auth-cookies.txt")
     }
 
+    pub fn secrets_path(&self) -> PathBuf {
+        self.config_dir.join("auth-secrets.json")
+    }
+
     pub fn legacy_cookie_path(&self) -> PathBuf {
         self.config_dir.join("cookies.txt")
     }
@@ -99,6 +158,57 @@ impl AuthStore {
         Ok(())
     }
 
+    /// Stores `content` in the keyring entry `user` when available, else in the
+    /// `0600` fallback file (removed when the keyring copy succeeds).
+    fn save_secret_blob(
+        &self,
+        user: &str,
+        path: &Path,
+        content: &str,
+    ) -> Result<AuthStorageBackend, String> {
+        fs::create_dir_all(&self.config_dir)
+            .map_err(|e| format!("Failed to create config dir {:?}: {}", self.config_dir, e))?;
+        if self.use_keyring {
+            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, user) {
+                if entry.set_password(content).is_ok() {
+                    // Remove plain fallback file when securely stored in keyring
+                    let _ = fs::remove_file(path);
+                    return Ok(AuthStorageBackend::Keyring);
+                }
+            }
+        }
+        self.write_private_file(path, content)?;
+        Ok(AuthStorageBackend::PrivateFile)
+    }
+
+    fn load_secret_blob(&self, user: &str, path: &Path) -> Option<String> {
+        if self.use_keyring {
+            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, user) {
+                if let Ok(secret) = entry.get_password() {
+                    if !secret.trim().is_empty() {
+                        return Some(secret);
+                    }
+                }
+            }
+        }
+        fs::read_to_string(path)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    pub fn load_secrets(&self) -> AppSecrets {
+        let Some(raw) = self.load_secret_blob(KEYRING_SECRETS_USER, &self.secrets_path()) else {
+            return AppSecrets::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save_secrets(&self, secrets: &AppSecrets) -> Result<AuthStorageBackend, String> {
+        let content = serde_json::to_string(secrets)
+            .map_err(|e| format!("Failed to serialize app secrets: {}", e))?;
+        self.save_secret_blob(KEYRING_SECRETS_USER, &self.secrets_path(), &content)
+    }
+
     pub fn save_netscape_cookies(
         &self,
         netscape_content: &str,
@@ -106,26 +216,8 @@ impl AuthStore {
         browser: Option<String>,
         account_name: Option<String>,
     ) -> Result<AuthStorageBackend, String> {
-        fs::create_dir_all(&self.config_dir)
-            .map_err(|e| format!("Failed to create config dir {:?}: {}", self.config_dir, e))?;
-
-        let mut backend = AuthStorageBackend::PrivateFile;
-        let mut stored_in_keyring = false;
-
-        if self.use_keyring {
-            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
-                if entry.set_password(netscape_content).is_ok() {
-                    stored_in_keyring = true;
-                    backend = AuthStorageBackend::Keyring;
-                    // Remove plain fallback file when securely stored in keyring
-                    let _ = fs::remove_file(self.private_cookie_path());
-                }
-            }
-        }
-
-        if !stored_in_keyring {
-            self.write_private_file(&self.private_cookie_path(), netscape_content)?;
-        }
+        let backend =
+            self.save_secret_blob(KEYRING_USER, &self.private_cookie_path(), netscape_content)?;
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -152,31 +244,14 @@ impl AuthStore {
     }
 
     pub fn load_netscape_cookies(&self) -> Option<String> {
-        if self.use_keyring {
-            if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
-                if let Ok(secret) = entry.get_password() {
-                    if !secret.trim().is_empty() {
-                        return Some(secret);
-                    }
-                }
-            }
-        }
-
-        if let Ok(content) = fs::read_to_string(self.private_cookie_path()) {
-            if !content.trim().is_empty() {
-                return Some(content);
-            }
+        if let Some(content) = self.load_secret_blob(KEYRING_USER, &self.private_cookie_path()) {
+            return Some(content);
         }
 
         // Migrate legacy `cookies.txt` if present
         if let Ok(legacy) = fs::read_to_string(self.legacy_cookie_path()) {
             if !legacy.trim().is_empty() {
-                let _ = self.save_netscape_cookies(
-                    &legacy,
-                    AuthProvider::CookiesFile,
-                    None,
-                    None,
-                );
+                let _ = self.save_netscape_cookies(&legacy, AuthProvider::CookiesFile, None, None);
                 return Some(legacy);
             }
         }
@@ -264,6 +339,45 @@ mod tests {
         assert!(store.load_meta().is_none());
         assert!(!runtime.exists());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auth_store_secrets_file_fallback_roundtrip() {
+        let dir =
+            std::env::temp_dir().join(format!("llm-auth-secrets-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = AuthStore::with_dir_file_only(dir.clone());
+
+        assert!(!store.load_secrets().has_any());
+
+        let secrets = AppSecrets {
+            api_token: "tok-secret".to_string(),
+            lastfm_api_key: "lf-key".to_string(),
+            lastfm_api_secret: "lf-secret".to_string(),
+            lastfm_session_key: "lf-session".to_string(),
+        };
+        let backend = store.save_secrets(&secrets).unwrap();
+        assert_eq!(backend, AuthStorageBackend::PrivateFile);
+        assert_eq!(store.load_secrets(), secrets);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(store.secrets_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Clearing cookies must not wipe app secrets.
+        store.clear().unwrap();
+        assert_eq!(store.load_secrets(), secrets);
+
+        let _ = fs::remove_file(store.secrets_path());
+        assert!(!store.load_secrets().has_any());
         let _ = fs::remove_dir_all(&dir);
     }
 }

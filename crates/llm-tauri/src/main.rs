@@ -31,13 +31,18 @@ fn main() {
         .expect("Failed to create tokio runtime");
     let rt_handle = rt.handle().clone();
 
+    // AuthStore is created first so settings secrets can be overlaid (and any
+    // legacy secrets embedded in settings.json migrated out) at load time.
+    let auth_store = AuthStore::new_default().unwrap_or_else(|_| {
+        AuthStore::with_dir(std::env::temp_dir().join("lunar-light-music-auth"))
+    });
     let settings_store = SettingsStore::new_default().ok();
     let playback_state_store = PlaybackStateStore::new_default().ok();
     let home_cache_store = HomeCacheStore::new_default().ok();
     let sqlite_store = SqliteStore::new_default().ok().map(Arc::new);
     let mut initial_settings = settings_store
         .as_ref()
-        .map(|s| s.load())
+        .map(|s| s.load_with_secrets(&auth_store))
         .unwrap_or_default();
     let has_saved_playback = initial_settings.resume_playback
         && playback_state_store
@@ -49,9 +54,6 @@ fn main() {
         initial_settings.lightweight_mode = true;
     }
 
-    let auth_store = AuthStore::new_default().unwrap_or_else(|_| {
-        AuthStore::with_dir(std::env::temp_dir().join("lunar-light-music-auth"))
-    });
     let auth_meta = auth_store.load_meta();
 
     let max_cache_bytes = initial_settings.audio_cache_max_mb.saturating_mul(1024 * 1024);
@@ -494,7 +496,7 @@ fn main() {
 
                     if let Some(settings) = flush_settings {
                         if let Some(ref store) = state_arc.settings_store {
-                            if let Err(e) = store.save(&settings) {
+                            if let Err(e) = store.save(&settings, &state_arc.auth_store) {
                                 eprintln!("Failed to save debounced settings: {}", e);
                             }
                         }

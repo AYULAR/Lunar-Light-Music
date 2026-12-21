@@ -35,7 +35,7 @@ fn save_settings_and_apply(state: &TauriAppState) {
             let g = state.inner.lock().unwrap();
             g.settings.clone()
         };
-        if let Err(e) = store.save(&latest) {
+        if let Err(e) = store.save(&latest, &state.auth_store) {
             eprintln!("Failed to save settings: {}", e);
         }
     }

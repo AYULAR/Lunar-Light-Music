@@ -1,11 +1,15 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use llm_core::AppSettings;
 
+use crate::auth::{AppSecrets, AuthStore};
 use crate::cache::atomic_write;
 
 /// JSON-backed settings persistence (`~/.config/lunar-light-music/settings.json`).
+/// Secret fields (API token, Last.fm credentials) are never written here:
+/// [`SettingsStore::save`] routes them to [`AuthStore`] and strips them from the
+/// file, which is additionally locked down to `0600` on Unix.
 #[derive(Debug, Clone)]
 pub struct SettingsStore {
     path: PathBuf,
@@ -24,6 +28,8 @@ impl SettingsStore {
         Self { path }
     }
 
+    /// Loads settings exactly as stored in the file (secrets, if a legacy file
+    /// still contains them, are returned as-is). Prefer [`Self::load_with_secrets`].
     pub fn load(&self) -> AppSettings {
         let Ok(raw) = fs::read_to_string(&self.path) else {
             return AppSettings::default();
@@ -31,14 +37,56 @@ impl SettingsStore {
         serde_json::from_str(&raw).unwrap_or_default()
     }
 
-    pub fn save(&self, settings: &AppSettings) -> Result<(), String> {
+    /// Loads settings and overlays secret fields from `auth`.
+    ///
+    /// Legacy migration: when the file still contains secret fields, any values
+    /// not already present in `auth` are moved into it and the file is rewritten
+    /// without the secrets.
+    pub fn load_with_secrets(&self, auth: &AuthStore) -> AppSettings {
+        let mut settings = self.load();
+        let legacy = AppSecrets::from_settings(&settings);
+        let mut merged = auth.load_secrets();
+        if legacy.has_any() {
+            merged.fill_missing_from(&legacy);
+            let _ = auth.save_secrets(&merged);
+            let sanitized = Self::sanitized(&settings);
+            let _ = self.write_settings(&sanitized);
+        }
+        merged.apply_to(&mut settings);
+        settings
+    }
+
+    /// Persists `settings`, routing secret fields to `auth` and writing the
+    /// remaining fields with the secrets stripped (file mode `0600` on Unix).
+    pub fn save(&self, settings: &AppSettings, auth: &AuthStore) -> Result<(), String> {
+        auth.save_secrets(&AppSecrets::from_settings(settings))?;
+        self.write_settings(&Self::sanitized(settings))
+    }
+
+    fn sanitized(settings: &AppSettings) -> AppSettings {
+        let mut clean = settings.clone();
+        AppSecrets::default().apply_to(&mut clean);
+        clean
+    }
+
+    fn write_settings(&self, settings: &AppSettings) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create config dir {:?}: {}", parent, e))?;
         }
         let json = serde_json::to_vec_pretty(settings)
             .map_err(|e| format!("Failed to serialize settings: {}", e))?;
-        atomic_write(&self.path, &json)
+        atomic_write(&self.path, &json)?;
+        Self::set_private_perms(&self.path);
+        Ok(())
+    }
+
+    fn set_private_perms(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
     }
 }
 
@@ -47,16 +95,19 @@ mod tests {
     use super::*;
     use llm_core::{AudioCodecPreference, ThemeMode};
 
+    fn test_dir(label: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("llm-settings-{}-{}", label, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
     #[test]
     fn settings_store_roundtrip() {
-        let path = std::env::temp_dir().join(format!(
-            "llm-settings-test-{}.json",
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&path);
+        let dir = test_dir("roundtrip");
+        let path = dir.join("settings.json");
         let store = SettingsStore::with_path(path.clone());
-
-        assert_eq!(store.load(), AppSettings::default());
+        let auth = AuthStore::with_dir_file_only(dir.clone());
 
         let custom = AppSettings {
             theme: ThemeMode::System,
@@ -73,9 +124,87 @@ mod tests {
             accent_color: "#c05f8e".to_string(),
             ..AppSettings::default()
         };
-        store.save(&custom).unwrap();
-        assert_eq!(store.load(), custom);
+        store.save(&custom, &auth).unwrap();
+        assert_eq!(store.load_with_secrets(&auth), custom);
 
         let _ = fs::remove_file(path);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_secrets_stay_out_of_file_and_file_is_private() {
+        let dir = test_dir("secrets");
+        let path = dir.join("settings.json");
+        let store = SettingsStore::with_path(path.clone());
+        let auth = AuthStore::with_dir_file_only(dir.clone());
+
+        let mut custom = AppSettings::default();
+        custom.api_token = "api-tok-secret".to_string();
+        custom.lastfm_api_key = "lf-key-secret".to_string();
+        custom.lastfm_api_secret = "lf-shared-secret".to_string();
+        custom.lastfm_session_key = "lf-session-secret".to_string();
+        store.save(&custom, &auth).unwrap();
+
+        let raw = fs::read_to_string(&path).unwrap();
+        for secret in [
+            "api-tok-secret",
+            "lf-key-secret",
+            "lf-shared-secret",
+            "lf-session-secret",
+        ] {
+            assert!(!raw.contains(secret), "settings.json leaked {secret}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Secrets round-trip through AuthStore instead.
+        assert_eq!(store.load_with_secrets(&auth), custom);
+
+        // Clearing a secret persists the clearing.
+        custom.api_token.clear();
+        store.save(&custom, &auth).unwrap();
+        let loaded = store.load_with_secrets(&auth);
+        assert!(loaded.api_token.is_empty());
+        assert_eq!(loaded.lastfm_session_key, "lf-session-secret");
+
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_legacy_file_secrets_are_migrated_and_sanitized() {
+        let dir = test_dir("legacy");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let store = SettingsStore::with_path(path.clone());
+        let auth = AuthStore::with_dir_file_only(dir.clone());
+
+        // Pre-secrets-split file: secrets still embedded in settings.json.
+        let mut legacy = AppSettings::default();
+        legacy.api_token = "legacy-tok".to_string();
+        legacy.lastfm_session_key = "legacy-session".to_string();
+        legacy.volume = 0.33;
+        fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+        let loaded = store.load_with_secrets(&auth);
+        assert_eq!(loaded.api_token, "legacy-tok");
+        assert_eq!(loaded.lastfm_session_key, "legacy-session");
+        assert_eq!(loaded.volume, 0.33);
+
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("legacy-tok"));
+        assert!(!raw.contains("legacy-session"));
+
+        // Migrated values now live in AuthStore.
+        let secrets = auth.load_secrets();
+        assert_eq!(secrets.api_token, "legacy-tok");
+        assert_eq!(secrets.lastfm_session_key, "legacy-session");
+
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
