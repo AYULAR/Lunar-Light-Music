@@ -99,7 +99,6 @@ fn settings_to_js(s: &llm_core::AppSettings) -> Value {
     map.insert("loudnessNormalize".into(), json!(s.loudness_normalize));
     map.insert("skipSilence".into(), json!(s.skip_silence));
     map.insert("fadeInSec".into(), json!(s.fade_in_sec));
-    map.insert("outputDeviceId".into(), json!(s.output_device_id));
     map.insert("playbackRate".into(), json!(s.playback_speed));
     map.insert("pitchSemitones".into(), json!(s.pitch_semitones));
     map.insert("pitchPreserveFormant".into(), json!(s.pitch_preserve_formant));
@@ -1668,9 +1667,6 @@ pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value
             if let Some(v) = obj.get("fadeInSec").and_then(|v| v.as_f64()) {
                 g.settings.fade_in_sec = (v as f32).clamp(0.0, 10.0);
             }
-            if let Some(s) = obj.get("outputDeviceId").and_then(|v| v.as_str()) {
-                g.settings.output_device_id = s.to_string();
-            }
             if let Some(v) = obj.get("playbackRate").and_then(|v| v.as_f64()) {
                 g.settings.playback_speed = (v as f32).clamp(0.5, 2.0);
             }
@@ -1682,6 +1678,10 @@ pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value
             }
             if let Some(v) = obj.get("crossfadeSec").and_then(|v| v.as_u64()) {
                 g.settings.crossfade_secs = (v as u32).min(12);
+            }
+            // Applied on next startup (disk cache is sized at launch).
+            if let Some(v) = obj.get("audioCacheMaxMb").and_then(|v| v.as_u64()) {
+                g.settings.audio_cache_max_mb = v.clamp(16, 8192);
             }
             if let Some(b) = obj.get("visualizer").and_then(|v| v.as_bool()) {
                 g.settings.visualizer_enabled = b;
@@ -1860,11 +1860,6 @@ pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value
     }
     save_settings_and_apply(&state);
     get_settings(state)
-}
-
-#[tauri::command(async)]
-pub fn list_audio_outputs() -> Value {
-    json!({ "ok": true, "devices": [] })
 }
 
 #[tauri::command]

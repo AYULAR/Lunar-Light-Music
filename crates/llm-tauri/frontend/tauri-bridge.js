@@ -13,8 +13,6 @@
       if (unlistenFn) unlistenFn();
     };
   };
-  const noopUnsub = () => () => {};
-
   // Enable window dragging on #toolbar background and suppress browser default context menu
   window.addEventListener('DOMContentLoaded', () => {
     const toolbar = document.getElementById('toolbar');
@@ -82,9 +80,7 @@
     pickDownloadDir: () => invoke('pick_download_dir'),
     getSettings: () => invoke('get_settings'),
     setSettings: (patch) => invoke('set_settings', { patch }),
-    listAudioOutputs: () => invoke('list_audio_outputs'),
-    setMode: () => {},
-    getMode: () => Promise.resolve('native'),
+
     downloadCurrent: () => invoke('download_current'),
     downloadTrack: (id) => invoke('download_track', { id }),
 
@@ -98,8 +94,6 @@
 
     miniMode: () => invoke('window_mini_mode'),
     onMiniMode: (cb) => listenEvent('mini-mode-changed', cb),
-    setVideoMode: () => {},
-    setVideoBounds: () => {},
     minimize: () => tauri.window.getCurrentWindow().minimize(),
     toggleMaximize: () => tauri.window.getCurrentWindow().toggleMaximize(),
     close: () => tauri.window.getCurrentWindow().close(),
@@ -108,29 +102,13 @@
     onVisualizer: (cb) => listenEvent('visualizer-levels', cb),
     setVizActive: (on) => invoke('viz_active', { on: !!on }),
     setUiHidden: (hidden) => invoke('ui_hidden', { hidden: !!hidden }),
-
     setSleepTimerMinutes: (m) => invoke('sleep_timer_set_minutes', { minutes: m }),
     setSleepTimerTrackEnd: () => invoke('sleep_timer_set_track_end'),
     clearSleepTimer: () => invoke('sleep_timer_clear'),
     onSleepTimer: (cb) => listenEvent('sleep-timer-state', cb),
     onNextUp: (cb) => listenEvent('next-up-show', cb),
-    onMode: noopUnsub,
     onDownloadProgress: (cb) => listenEvent('download-progress', cb),
-
-    // Direct Electron stream events unused in native Rust audio engine
-    onDirectCmd: noopUnsub,
-    onDirectStreamMeta: noopUnsub,
-    onDirectStreamChunk: noopUnsub,
-    onDirectStreamEnd: noopUnsub,
-    onDirectStreamError: noopUnsub,
-    onDirectFallback: noopUnsub,
     onSponsorBlockSkipped: (cb) => listenEvent('sponsorblock-skipped', cb),
-    reportDirectState: () => {},
-    reportDirectEnded: () => {},
-    reportDirectError: () => {},
-    reportDirectCrossfade: () => {},
-    directSeekStream: () => Promise.resolve(),
-    switchToGuestFallback: () => Promise.resolve(),
 
     getUpdateState: () => invoke('updater_get_state'),
     checkForUpdates: () => invoke('updater_check'),

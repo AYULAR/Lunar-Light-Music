@@ -22,7 +22,6 @@ export function renderSettingsPage(deps) {
     applyManualAccent,
     applyAccentFromArtwork,
     openShortcutsModal,
-    listAudioOutputs,
     setSpeed,
     pickDownloadDir,
     getUpdateState,
@@ -38,7 +37,7 @@ export function renderSettingsPage(deps) {
   } = deps;
 
   const curSettings = getCurrentSettings();
-  const st = curSettings || { eqEnabled: false, eqGains: [0, 0, 0, 0, 0], preampDb: 0, limiter: true, fadeInSec: 0, outputDeviceId: '' };
+  const st = curSettings || { eqEnabled: false, eqGains: [0, 0, 0, 0, 0], preampDb: 0, limiter: true, fadeInSec: 0 };
   container.textContent = '';
 
   const rerender = () => renderSettingsPage(deps);
@@ -187,19 +186,6 @@ export function renderSettingsPage(deps) {
   toggle(audio, '無音をスキップ', !!st.skipSilence, (v) => { st.skipSilence = v; saveSettingsPatch({ skipSilence: v }); });
   slider(audio, 'フェードイン', 0, 3, 0.5, st.fadeInSec || 0, (v) => `${v}秒`, (v) => { st.fadeInSec = v; saveSettingsPatch({ fadeInSec: v }); });
   slider(audio, 'クロスフェード', 0, 12, 1, st.crossfadeSec || 0, (v) => (v ? `${v}秒` : 'オフ'), (v) => { st.crossfadeSec = v; saveSettingsPatch({ crossfadeSec: v }); });
-  const outRow = row(audio, '出力デバイス');
-  const outSelect = createGlassSelect({
-    options: [{ value: '', label: 'デフォルト' }],
-    value: st.outputDeviceId || '',
-    ariaLabel: '出力デバイス',
-    onChange: (val) => { st.outputDeviceId = val; saveSettingsPatch({ outputDeviceId: val }); }
-  });
-  outRow.appendChild(outSelect.el);
-  listAudioOutputs().then((list) => {
-    const opts = [{ value: '', label: 'デフォルト' }, ...(list || []).map((d) => ({ value: d.deviceId, label: d.label }))];
-    outSelect.setOptions(opts);
-    outSelect.setValue(st.outputDeviceId || '');
-  }).catch(() => {});
 
   const general = group('一般');
   toggle(general, '曲切り替え通知', st.toastEnabled !== false, (v) => { st.toastEnabled = v; saveSettingsPatch({ toastEnabled: v }); });

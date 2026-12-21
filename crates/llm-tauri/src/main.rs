@@ -197,7 +197,6 @@ fn main() {
             commands::queue_clear,
             commands::get_settings,
             commands::set_settings,
-            commands::list_audio_outputs,
             commands::pick_download_dir,
             commands::download_current,
             commands::download_track,

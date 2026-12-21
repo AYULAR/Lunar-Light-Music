@@ -10,7 +10,6 @@ import {
 } from './modules/ambient.js';
 import { createModalController } from './modules/modal.js';
 import { createVisualizer } from './modules/visualizer.js';
-import { createDirectPlayer } from './modules/direct-player.js';
 import { renderSettingsPage as renderSettingsPageView } from './modules/settings-page.js';
 import { renderStatsPage as renderStatsPageView } from './modules/stats-page.js';
 import { createLyricsPanel } from './modules/lyrics-panel.js';
@@ -30,14 +29,13 @@ const els = {
   seek: $('seek'), curTime: $('curTime'), durTime: $('durTime'),
   volume: $('volume'), status: $('statusText'),
   shuffleBtn: $('shuffleBtn'), repeatBtn: $('repeatBtn'),
-  modeBtn: $('modeBtn'), homeBtn: $('homeBtn'), libraryBtn: $('libraryBtn'), historyBtn: $('historyBtn'), statsBtn: $('statsBtn'), settingsBtn: $('settingsBtn'),
+  homeBtn: $('homeBtn'), libraryBtn: $('libraryBtn'), historyBtn: $('historyBtn'), statsBtn: $('statsBtn'), settingsBtn: $('settingsBtn'),
   playerDownloadBtn: $('playerDownloadBtn'), downloadStatus: $('downloadStatus'), playerAddBtn: $('playerAddBtn'), sleepBtn: $('sleepBtn'), sleepBtnLabel: $('sleepBtnLabel'),
   nextUp: $('nextUp'), nextUpThumb: $('nextUpThumb'), nextUpTitle: $('nextUpTitle'), nextUpArtist: $('nextUpArtist'),
   queueBtn: $('queueBtn'), lyricsBtn: $('lyricsBtn'), theaterBtn: $('theaterBtn'), speedBtn: $('speedBtn'),
   shareBtn: $('shareBtn'), abLoopBtn: $('abLoopBtn'), abLoopLabel: $('abLoopLabel'), pitchBtn: $('pitchBtn'), pitchBtnLabel: $('pitchBtnLabel'),
   playerMoreBtn: $('playerMoreBtn'), playerMoreMenu: $('playerMoreMenu'),
   trackToast: $('trackToast'), toastArt: $('toastArt'), toastTitle: $('toastTitle'), toastArtist: $('toastArtist'),
-  engineNotice: $('engineNotice'), engineNoticeTitle: $('engineNoticeTitle'), engineNoticeReason: $('engineNoticeReason'), engineNoticeAction: $('engineNoticeAction'), engineNoticeClose: $('engineNoticeClose'),
   winMin: $('winMin'), winMax: $('winMax'), winClose: $('winClose'),
   playerView: $('playerView'), playerDetails: $('playerDetails'),
   searchView: $('searchView'), searchList: $('searchList'),
@@ -62,13 +60,11 @@ const els = {
   sidebarPlaylists: $('sidebarPlaylists'), sidebarPlaylistItems: $('sidebarPlaylistItems'),
   modalOverlay: $('modalOverlay'), modalTitle: $('modalTitle'), modalBody: $('modalBody'), modalClose: $('modalClose'),
   pageManageBtn: $('pageManageBtn'), pageSaveBtn: $('pageSaveBtn'), newPlaylistBtn: $('newPlaylistBtn'), sidebarNewPlaylistBtn: $('sidebarNewPlaylistBtn'),
-  mediaToggle: $('mediaToggle'),
   searchNavBtn: $('searchNavBtn'),
   stars: $('stars')
 };
 
 let duration = 0;
-let mode = 'player';
 let currentArtwork = '';
 let currentVideoId = '';
 let currentArtistId = '';
@@ -190,15 +186,6 @@ const viz = createVisualizer({
 const { syncVizState, applyVisualizer: rawApplyVisualizer, applyVizIntensity, applyVizBars, applyVizParams } = viz;
 window.lunar.onVisualizer((lv) => viz.setLevels(lv));
 
-const directPlayer = createDirectPlayer({
-  onState: (s) => window.lunar.reportDirectState(s),
-  onEnded: (videoId) => window.lunar.reportDirectEnded(videoId),
-  onError: (videoId, message, streamId) => window.lunar.reportDirectError({ videoId, message, streamId }),
-  onVizLevels: (lv) => viz.setLevels(lv),
-  isVizWanted: () => document.body.classList.contains('viz-on') && document.body.classList.contains('expanded') && !document.hidden && !lowPowerSetting && !reduceMotionSetting,
-  onSeekStream: (sec) => window.lunar.directSeekStream(sec),
-  onCrossfade: (info) => window.lunar.reportDirectCrossfade(info)
-});
 const syncBackendVizActive = () => {
   const want = document.body.classList.contains('viz-on')
     && document.body.classList.contains('expanded')
@@ -210,7 +197,6 @@ const syncBackendVizActive = () => {
 const applyVisualizer = (on) => {
   rawApplyVisualizer(on);
   syncBackendVizActive();
-  directPlayer.syncVizLoop();
 };
 const syncBackendUiState = () => {
   if (typeof window.lunar.setUiHidden === 'function') {
@@ -220,44 +206,6 @@ const syncBackendUiState = () => {
 };
 document.addEventListener('visibilitychange', syncBackendUiState);
 if (document.hidden) syncBackendUiState();
-window.lunar.onDirectCmd((cmd) => directPlayer.handleCommand(cmd));
-window.lunar.onDirectStreamMeta((meta) => directPlayer.handleStreamMeta(meta));
-window.lunar.onDirectStreamChunk((streamId, chunk) => directPlayer.handleStreamChunk(streamId, chunk));
-window.lunar.onDirectStreamEnd((streamId) => directPlayer.handleStreamEnd(streamId));
-window.lunar.onDirectStreamError((streamId, msg) => directPlayer.handleStreamError(streamId, msg));
-let engineNoticeTimer = null;
-function hideEngineNotice() {
-  clearTimeout(engineNoticeTimer);
-  engineNoticeTimer = null;
-  if (els.engineNotice) els.engineNotice.hidden = true;
-}
-window.lunar.onDirectFallback((info) => {
-  if (!info || !els.engineNotice) return;
-  clearTimeout(engineNoticeTimer);
-  if (info.mode === 'auto') {
-    if (currentSettings) currentSettings.playbackEngine = 'guest';
-    els.engineNoticeTitle.textContent = 'Guest Engine に自動切替しました';
-    els.engineNoticeReason.textContent = info.reason || 'Direct Engine で再生エラーが続いたため、公式プレイヤーに切り替えました';
-    els.engineNoticeAction.hidden = true;
-    els.engineNotice.hidden = false;
-    engineNoticeTimer = setTimeout(hideEngineNotice, 10000);
-  } else {
-    els.engineNoticeTitle.textContent = 'Direct Engine で再生できませんでした';
-    els.engineNoticeReason.textContent = info.reason || 'ストリームの取得に失敗しました';
-    els.engineNoticeAction.hidden = false;
-    els.engineNotice.hidden = false;
-  }
-});
-if (els.engineNoticeAction) {
-  els.engineNoticeAction.addEventListener('click', async () => {
-    hideEngineNotice();
-    await window.lunar.switchToGuestFallback().catch(() => null);
-    if (currentSettings) currentSettings.playbackEngine = 'guest';
-  });
-}
-if (els.engineNoticeClose) {
-  els.engineNoticeClose.addEventListener('click', hideEngineNotice);
-}
 
 let updateState = null;
 setTimeout(() => {
@@ -287,7 +235,6 @@ function applyReduceMotion(on) {
   document.body.classList.toggle('reduced-motion', reduceMotionSetting);
   viz.setReduceMotion(reduceMotionSetting);
   syncBackendVizActive();
-  directPlayer.syncVizLoop();
   if (reduceMotionSetting && typeof hideSplash === 'function') hideSplash();
 }
 let lowPowerSetting = false;
@@ -296,7 +243,6 @@ function applyLowPowerMode(on) {
   document.body.classList.toggle('low-power', lowPowerSetting);
   viz.setLowPower(lowPowerSetting);
   syncBackendVizActive();
-  directPlayer.syncVizLoop();
   if (lowPowerSetting && typeof hideSplash === 'function') hideSplash();
 }
 function applyUnofficialNote(on) {
@@ -403,7 +349,6 @@ const VIEWS = { search: els.searchView, page: els.pageView };
 let currentNav = { type: 'player' };
 let panelType = '';
 let forwardStack = [];
-let expandedMedia = 'song';
 let currentTrackKind = 'song';
 let optimisticThumbUrl = '';
 let optimisticThumbForId = '';
@@ -468,8 +413,6 @@ function openExpanded() {
   }
   syncVizState();
   syncBackendVizActive();
-  directPlayer.syncVizLoop();
-  if (currentTrackKind === 'video') setTimeout(() => setVideoMode(true), 60);
 }
 function closeExpanded() {
   if (!document.body.classList.contains('expanded') || document.body.classList.contains('closing')) return;
@@ -484,8 +427,6 @@ function closeExpanded() {
     }
     syncTheaterBtn();
     syncVizState();
-    directPlayer.syncVizLoop();
-    if (expandedMedia === 'video') setVideoMode(false);
   }, dur);
 }
 function toggleExpanded() {
@@ -556,19 +497,7 @@ function setView(name) {
   document.body.classList.toggle('browsing', true);
   if (name === 'search') setNav('search');
   for (const [key, el] of Object.entries(VIEWS)) el.hidden = key !== name;
-  if (expandedMedia === 'video') setVideoMode(false);
   updateNavButtons();
-}
-function setVideoMode(on) {
-  // Disabled: the guest song stream carries no video track until the
-  // player-page video toggle (inside shadow DOM) is activated; forcing
-  // that from the hidden engine proved unreliable. Artwork-only for now.
-  if (on) return;
-  expandedMedia = 'song';
-  els.mediaToggle.querySelectorAll('button').forEach((b) => {
-    b.classList.toggle('active', b.dataset.media === expandedMedia);
-  });
-  window.lunar.setVideoMode(on);
 }
 function pushCurrentNav() {
   viewStack.push({ ...currentNav });
@@ -1403,7 +1332,6 @@ function renderSettingsPage() {
     applyManualAccent,
     applyAccentFromArtwork,
     openShortcutsModal,
-    listAudioOutputs: () => window.lunar.listAudioOutputs(),
     setSpeed: (v) => playerControls.setSpeedOptimistic(v),
     pickDownloadDir: () => window.lunar.pickDownloadDir(),
     getUpdateState: () => updateState,
@@ -1421,18 +1349,7 @@ function renderSettingsPage() {
 
 els.navBack.addEventListener('click', backView);
 els.navForward.addEventListener('click', forwardView);
-els.mediaToggle.addEventListener('click', (e) => {
-  const b = e.target.closest('button[data-media]');
-  if (!b) return;
-  setVideoMode(b.dataset.media === 'video');
-});
 /* ---------------- playback state ---------------- */
-function applyMode(m) {
-  mode = m;
-  els.modeBtn.textContent = m === 'browse' ? 'Player' : 'Browse';
-  els.playerView.style.visibility = m === 'browse' ? 'hidden' : 'visible';
-}
-
 function syncPanelBtnStates() {
   els.queueBtn.classList.toggle('active', panelType === 'queue');
   els.barQueue.classList.toggle('active', panelType === 'queue');
@@ -1714,7 +1631,6 @@ window.lunar.onState((s) => {
   if (pendingOptimisticId && s.videoId === pendingOptimisticId && !s.paused) {
     currentTrackKind = pendingOptimisticKind || currentTrackKind;
     pendingOptimisticId = '';
-    if (document.body.classList.contains('expanded')) setTimeout(() => setVideoMode(currentTrackKind === 'video'), 60);
   }
   const playingForUi = playing || !!(pendingOptimisticId && s.videoId === pendingOptimisticId);
   document.body.classList.toggle('playing', playingForUi);
@@ -1802,7 +1718,6 @@ function applyAllSettings(st) {
   sidebarPlaylistsCollapsed = st.sidebarPlaylistsCollapsed === true;
   applySidebarCollapse();
 }
-window.lunar.onMode(applyMode);
 window.lunar.onSponsorBlockSkipped((info) => {
   if (!info || !info.category) return;
   const labels = {
@@ -1816,7 +1731,6 @@ window.lunar.onSponsorBlockSkipped((info) => {
   playerControls.setDownloadStatus(`${labels[info.category] || info.category}をスキップしました`, { autoClear: true });
 });
 window.lunar.onMiniMode((m) => document.body.classList.toggle('mini-mode', m));
-window.lunar.getMode().then(applyMode);
 
 function loadSidebarPlaylists() {
   window.lunar.getLibrary().then((res) => {
@@ -2069,9 +1983,6 @@ els.searchNavBtn.addEventListener('click', () => {
     doSearch(lastQuery, currentFilter);
   }
   els.searchInput.focus();
-});
-els.modeBtn.addEventListener('click', () => {
-  window.lunar.setMode(mode === 'browse' ? 'player' : 'browse');
 });
 els.homeBtn.addEventListener('click', () => openPage(greeting(), () => window.lunar.getHome(), { kind: 'home' }));
 els.libraryBtn.addEventListener('click', () => openPage('ライブラリ', () => window.lunar.getLibrary(), { kind: 'library' }));

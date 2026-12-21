@@ -87,7 +87,6 @@
       <div id="searchSuggest" class="search-suggest" hidden></div>
     </form>
     <div class="toolbar-actions">
-      <button id="modeBtn" class="glass-btn" title="公式ページ表示の切替" hidden>Browse</button>
       <div class="win-controls">
         <button id="winMin" class="glass-btn" title="最小化" aria-label="最小化"><svg viewBox="0 0 24 24"><path d="M5 11h14v2H5z"/></svg></button>
         <button id="winMax" class="glass-btn" title="最大化" aria-label="最大化"><svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
@@ -117,11 +116,6 @@
       <h1 id="trackTitle"><span id="trackTitleInner" data-text="選曲待ち">選曲待ち</span></h1>
       <p id="trackArtist" class="artist"></p>
       <p id="trackAlbum" class="album"></p>
-      <div class="media-toggle" id="mediaToggle">
-        <button data-media="song" class="active">曲</button>
-        <button data-media="video">ビデオ</button>
-      </div>
-
       <div class="seek-row">
         <span id="curTime">0:00</span>
         <input id="seek" type="range" min="0" max="1000" value="0">
@@ -265,17 +259,6 @@
       <span id="toastArtist"></span>
     </span>
   </div>
-  <div id="engineNotice" class="engine-notice" hidden>
-    <div class="engine-notice-body">
-      <strong id="engineNoticeTitle"></strong>
-      <span id="engineNoticeReason"></span>
-      <div class="engine-notice-actions">
-        <button id="engineNoticeAction" class="chip active" type="button">Guest Engine に切り替えて再生</button>
-      </div>
-    </div>
-    <button id="engineNoticeClose" class="ghost-btn" type="button" title="閉じる" aria-label="閉じる">✕</button>
-  </div>
-
   <footer id="miniPlayer">
     <div class="mini-seek" id="barSeek" title="シーク"><div id="miniSeekFill"></div></div>
     <button id="miniMain" class="mini-main" title="再生画面に戻る">
