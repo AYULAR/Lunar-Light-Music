@@ -4,9 +4,10 @@ pub mod sponsorblock;
 
 use std::collections::{HashMap, HashSet};
 use std::env;
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use llm_core::{
     parse_lrc, AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, AudioSourceResolver,
@@ -46,6 +47,69 @@ struct YtDlpOutput {
     protocol: Option<String>,
     http_headers: Option<HashMap<String, String>>,
     requested_formats: Option<Vec<YtDlpFormat>>,
+}
+
+/// Per-attempt timeout for one `yt-dlp` URL resolution run.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Runs `cmd` capturing stdout/stderr, killing it once `timeout` elapses.
+///
+/// Returns `Err` on spawn failure or timeout so callers can apply their
+/// existing fallback/retry logic instead of blocking forever on a hung child.
+pub(crate) fn output_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+
+    let out_thread = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_thread = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(h) = out_thread {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = err_thread {
+                        let _ = h.join();
+                    }
+                    return Err(format!("command timed out after {timeout:?}"));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+
+    let stdout = out_thread
+        .map(|h| h.join().unwrap_or_default())
+        .unwrap_or_default();
+    let stderr = err_thread
+        .map(|h| h.join().unwrap_or_default())
+        .unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Resolves a bundled helper binary (`yt-dlp`, `ffmpeg`) next to the executable
@@ -128,10 +192,24 @@ impl AudioSourceResolver for YtDlpResolver {
                     }
                 }
             }
-            cmd.arg(&watch_url).output()
+            cmd.arg(&watch_url);
+            output_with_timeout(&mut cmd, RESOLVE_TIMEOUT)
         };
 
-        let mut output = run_ytdlp(true).map_err(|e| format!("Failed to execute yt-dlp: {}", e))?;
+        let mut output = match run_ytdlp(true) {
+            Ok(o) => o,
+            Err(e) => {
+                // Timed out / failed to spawn with cookies: retry unauthenticated.
+                if cookie_path.as_ref().is_some_and(|p| p.exists()) {
+                    match run_ytdlp(false) {
+                        Ok(o) => o,
+                        Err(_) => return Err(format!("Failed to execute yt-dlp: {}", e)),
+                    }
+                } else {
+                    return Err(format!("Failed to execute yt-dlp: {}", e));
+                }
+            }
+        };
         if !output.status.success() && cookie_path.as_ref().is_some_and(|p| p.exists()) {
             // Fallback to unauthenticated yt-dlp if cookie-backed resolution fails
             if let Ok(fallback) = run_ytdlp(false) {
@@ -803,5 +881,27 @@ mod tests {
     #[test]
     fn resolve_bundled_tool_falls_back_to_path_when_not_bundled() {
         assert_eq!(resolve_bundled_tool("yt-dlp"), PathBuf::from("yt-dlp"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_with_timeout_captures_fast_command() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "printf hello; printf err >&2"]);
+        let out = output_with_timeout(&mut cmd, Duration::from_secs(5)).unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"hello");
+        assert_eq!(out.stderr, b"err");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_with_timeout_kills_hung_command() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        let started = Instant::now();
+        let err = output_with_timeout(&mut cmd, Duration::from_millis(150)).unwrap_err();
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

@@ -341,9 +341,10 @@ if count == 0:
     sys.exit(2)
 "##;
 
-    let output = Command::new("python3")
-        .args(["-c", py_script, &browser, &dest.to_string_lossy()])
-        .output()
+    // 60s: generous because an OS keyring approval prompt may wait for the user.
+    let mut cookie_cmd = Command::new("python3");
+    cookie_cmd.args(["-c", py_script, &browser, &dest.to_string_lossy()]);
+    let output = crate::output_with_timeout(&mut cookie_cmd, Duration::from_secs(60))
         .map_err(|e| format!("python3 / yt_dlp 実行エラー: {}", e))?;
 
     if !output.status.success() {
