@@ -438,6 +438,7 @@ fn main() {
                 let mut last_playback_save = Instant::now();
                 let mut last_playback_sig: Option<(String, bool, bool, llm_core::RepeatMode, usize, Option<usize>)> = None;
                 let mut last_nextup_sig: Option<(String, String)> = None;
+                let mut last_updater_sig: Option<(String, String, String)> = None;
                 let mut last_tick = Instant::now();
                 let mut stats_tracker = stats_session::ListenSessionTracker::new();
                 let mut ytm_history = llm_ytm::cookies::YtmHistorySyncer::new();
@@ -551,6 +552,25 @@ fn main() {
                         snap.duration_secs,
                     );
 
+                    // Forward updater state changes (the controller has no
+                    // frontend handle of its own; poll its snapshot here).
+                    {
+                        let u = state_arc.updater.state();
+                        let sig = (
+                            format!("{:?}", u.status),
+                            u.available_version.clone(),
+                            u.message.clone(),
+                        );
+                        if last_updater_sig.as_ref() != Some(&sig) {
+                            last_updater_sig = Some(sig);
+                            let _ = app_handle.emit_to(
+                                "main",
+                                "updater-state",
+                                commands::updater_state_json(&u),
+                            );
+                        }
+                    }
+
                     // SponsorBlock: fetch segments in the background and seek
                     // past non-music sections while playing.
                     if discord_settings.sponsor_block_enabled {
@@ -642,6 +662,11 @@ fn main() {
 
                     if sleep_hit {
                         state_arc.engine.set_paused(true);
+                        let _ = app_handle.emit_to(
+                            "main",
+                            "sleep-timer-state",
+                            serde_json::Value::Null,
+                        );
                     }
                     if is_playing {
                         if let Some((a, b)) = ab_loop {
@@ -654,6 +679,12 @@ fn main() {
                         if sleep_track_end {
                             let mut g = state_arc.inner.lock().unwrap();
                             g.sleep_track_end = false;
+                            drop(g);
+                            let _ = app_handle.emit_to(
+                                "main",
+                                "sleep-timer-state",
+                                serde_json::Value::Null,
+                            );
                         } else {
                             let next_t = {
                                 let mut g = state_arc.inner.lock().unwrap();

@@ -2104,32 +2104,70 @@ pub fn window_mini_mode(app: AppHandle, state: State<'_, Arc<TauriAppState>>) ->
 }
 
 #[tauri::command(async)]
-pub fn sleep_timer_set_minutes(state: State<'_, Arc<TauriAppState>>, minutes: u64) -> Value {
-    let mut g = state.inner.lock().unwrap();
-    g.sleep_track_end = false;
-    g.sleep_deadline = Some(Instant::now() + Duration::from_secs(minutes.max(1) * 60));
-    json!({ "ok": true })
+/// Current sleep-timer state in the shape the frontend tracks:
+/// `null` when inactive, `{mode:"minutes", deadline:<epoch ms>}`, or
+/// `{mode:"trackEnd"}`.
+pub fn sleep_timer_state_json(state: &TauriAppState) -> Value {
+    let g = state.inner.lock().unwrap();
+    if g.sleep_track_end {
+        json!({ "ok": true, "mode": "trackEnd" })
+    } else if let Some(deadline) = g.sleep_deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        json!({
+            "ok": true,
+            "mode": "minutes",
+            "deadline": now_ms + remaining.as_millis() as u64,
+        })
+    } else {
+        Value::Null
+    }
+}
+
+fn emit_sleep_timer_state(app: &AppHandle, state: &TauriAppState) -> Value {
+    let payload = sleep_timer_state_json(state);
+    let _ = app.emit_to("main", "sleep-timer-state", payload.clone());
+    payload
 }
 
 #[tauri::command(async)]
-pub fn sleep_timer_set_track_end(state: State<'_, Arc<TauriAppState>>) -> Value {
-    let mut g = state.inner.lock().unwrap();
-    g.sleep_deadline = None;
-    g.sleep_track_end = true;
-    json!({ "ok": true })
+pub fn sleep_timer_set_minutes(
+    app: AppHandle,
+    state: State<'_, Arc<TauriAppState>>,
+    minutes: u64,
+) -> Value {
+    {
+        let mut g = state.inner.lock().unwrap();
+        g.sleep_track_end = false;
+        g.sleep_deadline = Some(Instant::now() + Duration::from_secs(minutes.max(1) * 60));
+    }
+    emit_sleep_timer_state(&app, &state)
 }
 
 #[tauri::command(async)]
-pub fn sleep_timer_clear(state: State<'_, Arc<TauriAppState>>) -> Value {
-    let mut g = state.inner.lock().unwrap();
-    g.sleep_deadline = None;
-    g.sleep_track_end = false;
-    json!({ "ok": true })
+pub fn sleep_timer_set_track_end(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -> Value {
+    {
+        let mut g = state.inner.lock().unwrap();
+        g.sleep_deadline = None;
+        g.sleep_track_end = true;
+    }
+    emit_sleep_timer_state(&app, &state)
 }
 
 #[tauri::command(async)]
-pub fn updater_get_state(state: State<'_, Arc<TauriAppState>>) -> Value {
-    let u = state.updater.state();
+pub fn sleep_timer_clear(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -> Value {
+    {
+        let mut g = state.inner.lock().unwrap();
+        g.sleep_deadline = None;
+        g.sleep_track_end = false;
+    }
+    emit_sleep_timer_state(&app, &state)
+}
+
+pub fn updater_state_json(u: &llm_api::UpdateState) -> Value {
     let status = match u.status {
         llm_api::UpdateStatus::Idle => "idle",
         llm_api::UpdateStatus::Checking => "checking",
@@ -2146,6 +2184,11 @@ pub fn updater_get_state(state: State<'_, Arc<TauriAppState>>) -> Value {
         "canInstall": false,
         "fallbackToManual": true,
     })
+}
+
+#[tauri::command(async)]
+pub fn updater_get_state(state: State<'_, Arc<TauriAppState>>) -> Value {
+    updater_state_json(&state.updater.state())
 }
 
 #[tauri::command(async)]

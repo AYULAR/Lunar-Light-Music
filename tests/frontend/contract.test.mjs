@@ -45,10 +45,7 @@ test('every command invoked from the bridge exists in the Rust handler list', ()
 test('every emitted event has a bridge listener (and vice versa, minus known gaps)', () => {
   // Known gaps: listened to in the frontend but never emitted by Rust yet.
   // Remove an entry here when the emitter is wired up (or the listener removed).
-  const listenedButNeverEmitted = new Set([
-    'sleep-timer-state',
-    'updater-state',
-  ]);
+  const listenedButNeverEmitted = new Set([]);
   const listens = bridgeListens();
   const emits = rustEmits();
 
