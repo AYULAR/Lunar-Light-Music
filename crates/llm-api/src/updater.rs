@@ -196,16 +196,11 @@ impl UpdateController {
         });
     }
 
-    pub fn open_release_page(&self) {
-        let url = sanitize_release_url(Some(&self.state().release_url));
-        #[cfg(target_os = "linux")]
-        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
-        #[cfg(target_os = "macos")]
-        let _ = std::process::Command::new("open").arg(&url).spawn();
-        #[cfg(target_os = "windows")]
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
-            .spawn();
+    /// Returns the sanitized release page URL for the frontend to open with
+    /// the system handler (via tauri-plugin-opener, more reliable than
+    /// spawning `xdg-open` / `cmd /C start` from inside the app process).
+    pub fn release_page_url(&self) -> String {
+        sanitize_release_url(Some(&self.state().release_url))
     }
 }
 

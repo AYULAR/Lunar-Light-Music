@@ -2213,9 +2213,13 @@ pub fn updater_check(state: State<'_, Arc<TauriAppState>>) -> Value {
 }
 
 #[tauri::command(async)]
-pub fn updater_open_release(state: State<'_, Arc<TauriAppState>>) -> Value {
-    let snap = state.updater.state();
-    json!({ "ok": true, "url": snap.release_url })
+pub fn updater_open_release(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -> Value {
+    // Actually open the sanitized release page with the system handler
+    // (tauri-plugin-opener), not just hand the URL back to the frontend.
+    use tauri_plugin_opener::OpenerExt;
+    let url = state.updater.release_page_url();
+    let opened = app.opener().open_url(&url, None::<&str>).is_ok();
+    json!({ "ok": opened, "url": url })
 }
 
 #[tauri::command(async)]
