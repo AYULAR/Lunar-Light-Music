@@ -189,6 +189,7 @@ export function renderSettingsPage(deps) {
 
   const general = group('一般');
   toggle(general, '曲切り替え通知', st.toastEnabled !== false, (v) => { st.toastEnabled = v; saveSettingsPatch({ toastEnabled: v }); });
+  toggle(general, '次の曲を通知', st.notifyNextUp !== false, (v) => { st.notifyNextUp = v; saveSettingsPatch({ notifyNextUp: v }); });
   const startRow = row(general, '起動時の画面');
   for (const [view, label] of [['home', 'ホーム'], ['player', 'プレイヤー']]) {
     const b = document.createElement('button');

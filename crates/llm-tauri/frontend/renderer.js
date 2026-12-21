@@ -1963,6 +1963,7 @@ function hideNextUp() {
 }
 window.lunar.onNextUp((info) => {
   if (!info || !els.nextUp) return;
+  if (currentSettings && currentSettings.notifyNextUp === false) return;
   if (nextUpHideTimer) { clearTimeout(nextUpHideTimer); nextUpHideTimer = null; }
   nextUpFromId = currentVideoId || '';
   els.nextUpThumb.src = info.artwork || '';

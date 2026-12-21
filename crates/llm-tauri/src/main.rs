@@ -437,6 +437,7 @@ fn main() {
                 let mut last_viz_emit = Instant::now() - Duration::from_secs(1);
                 let mut last_playback_save = Instant::now();
                 let mut last_playback_sig: Option<(String, bool, bool, llm_core::RepeatMode, usize, Option<usize>)> = None;
+                let mut last_nextup_sig: Option<(String, String)> = None;
                 let mut last_tick = Instant::now();
                 let mut stats_tracker = stats_session::ListenSessionTracker::new();
                 let mut ytm_history = llm_ytm::cookies::YtmHistorySyncer::new();
@@ -549,6 +550,42 @@ fn main() {
                         is_playing,
                         snap.duration_secs,
                     );
+
+                    // "Up next" card: announce the queued next track once when
+                    // playback enters its final 12 seconds (frontend hides it
+                    // again on seek-back/track change; leaving the window
+                    // re-arms the announcement here).
+                    if discord_settings.notify_next_up {
+                        let remaining = snap.duration_secs - snap.position_secs;
+                        if remaining > 12.0 || remaining <= 0.0 || snap.duration_secs <= 0.0 {
+                            last_nextup_sig = None;
+                        } else if is_playing {
+                            if let Some(cur) = snap.current_track.as_ref() {
+                                let next_t = {
+                                    let g = state_arc.inner.lock().unwrap();
+                                    g.queue.peek_next().cloned()
+                                };
+                                if let Some(nt) = next_t.filter(|t| t.id != cur.id) {
+                                    let sig = (cur.id.clone(), nt.id.clone());
+                                    if last_nextup_sig.as_ref() != Some(&sig) {
+                                        last_nextup_sig = Some(sig);
+                                        let _ = app_handle.emit_to(
+                                            "main",
+                                            "next-up-show",
+                                            serde_json::json!({
+                                                "videoId": nt.id,
+                                                "title": nt.title,
+                                                "artist": nt.artists.join(", "),
+                                                "artwork": nt.thumbnail_url.clone().unwrap_or_default(),
+                                            }),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        last_nextup_sig = None;
+                    }
 
                     // Sync playback history to YouTube Music account when enabled
                     let cur_vid = snap.current_track.as_ref().map(|t| t.id.as_str());

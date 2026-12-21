@@ -125,6 +125,7 @@ fn settings_to_js(s: &llm_core::AppSettings) -> Value {
         "notifyOnTrackChange".into(),
         json!(s.notify_on_track_change),
     );
+    map.insert("notifyNextUp".into(), json!(s.notify_next_up));
     map.insert("mediaKeys".into(), json!(s.media_keys));
     map.insert("showUnofficialNote".into(), json!(s.show_unofficial_note));
     map.insert("showAmbientClock".into(), json!(s.show_ambient_clock));
@@ -1839,6 +1840,9 @@ pub fn set_settings(app: AppHandle, state: State<'_, Arc<TauriAppState>>, patch:
             }
             if let Some(b) = obj.get("notifyOnTrackChange").and_then(|v| v.as_bool()) {
                 g.settings.notify_on_track_change = b;
+            }
+            if let Some(b) = obj.get("notifyNextUp").and_then(|v| v.as_bool()) {
+                g.settings.notify_next_up = b;
             }
             if let Some(b) = obj.get("mediaKeys").and_then(|v| v.as_bool()) {
                 g.settings.media_keys = b;

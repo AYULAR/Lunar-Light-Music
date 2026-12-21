@@ -46,7 +46,6 @@ test('every emitted event has a bridge listener (and vice versa, minus known gap
   // Known gaps: listened to in the frontend but never emitted by Rust yet.
   // Remove an entry here when the emitter is wired up (or the listener removed).
   const listenedButNeverEmitted = new Set([
-    'next-up-show',
     'sleep-timer-state',
     'sponsorblock-skipped',
     'updater-state',
