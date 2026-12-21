@@ -1635,7 +1635,9 @@ window.lunar.onState((s) => {
   const playingForUi = playing || !!(pendingOptimisticId && s.videoId === pendingOptimisticId);
   document.body.classList.toggle('playing', playingForUi);
   viz.setPlaying(isPlayingState);
-  els.status.textContent = s.isAd ? '広告を再生中' : (playing ? '再生中' : (pendingOptimisticId && s.videoId === pendingOptimisticId ? '読み込み中' : '一時停止中'));
+  els.status.textContent = s.error
+    ? `エラー: ${s.error}`
+    : (s.isAd ? '広告を再生中' : (playing ? '再生中' : (pendingOptimisticId && s.videoId === pendingOptimisticId ? '読み込み中' : '一時停止中')));
   els.shuffleBtn.classList.toggle('active', !!s.shuffleActive);
   setRepeatMode(els.repeatBtn, s.repeatLabel);
   els.barShuffle.classList.toggle('active', !!s.shuffleActive);

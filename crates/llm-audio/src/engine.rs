@@ -92,6 +92,7 @@ struct ActiveSession {
 }
 
 struct SharedControl {
+    mixer_available: AtomicBool,
     volume_bits: AtomicU32,
     muted: AtomicBool,
     dsp_gen: AtomicU64,
@@ -105,6 +106,9 @@ struct SharedControl {
 impl SharedControl {
     fn new(volume: f32) -> Self {
         Self {
+            // Provisional until the mixer owner reports its init result in
+            // `AudioEngine::create`; the engine is not exposed before then.
+            mixer_available: AtomicBool::new(true),
             volume_bits: AtomicU32::new(volume.to_bits()),
             muted: AtomicBool::new(false),
             dsp_gen: AtomicU64::new(1),
@@ -115,6 +119,14 @@ impl SharedControl {
             preferred_codec: AtomicU8::new(0),
         }
     }
+}
+
+/// Init report from the mixer owner thread: chosen output format, or the
+/// reason no stream could be started (surfaced to the UI as an error state).
+struct MixerInit {
+    sample_rate: u32,
+    channels: usize,
+    error: Option<String>,
 }
 
 enum MixerCommand {
@@ -193,7 +205,7 @@ impl AudioEngine {
         let viz_rb = HeapRb::<f32>::new(8192);
         let (viz_prod, viz_cons) = viz_rb.split();
 
-        let (init_tx, init_rx) = mpsc::channel::<(u32, usize)>();
+        let (init_tx, init_rx) = mpsc::channel::<MixerInit>();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let shared_for_mixer = Arc::clone(&shared);
 
@@ -211,14 +223,26 @@ impl AudioEngine {
             })
             .expect("Failed to spawn mixer thread");
 
-        let (out_rate, out_channels) = init_rx.recv().unwrap_or((48000, 2));
+        let init = init_rx.recv().unwrap_or(MixerInit {
+            sample_rate: 48000,
+            channels: 2,
+            error: Some("Audio mixer thread failed to start".to_string()),
+        });
+        shared
+            .mixer_available
+            .store(init.error.is_none(), Ordering::Relaxed);
+        let (out_rate, out_channels) = (init.sample_rate, init.channels);
+        let initial_status = match &init.error {
+            Some(e) => PlaybackStatus::Error(e.clone()),
+            None => PlaybackStatus::Idle,
+        };
 
         Self {
             rt,
             resolver,
             state: Arc::new(Mutex::new(EngineState {
                 next_session_id: 1,
-                status: PlaybackStatus::Idle,
+                status: initial_status,
                 current_track: None,
                 codec_label: String::new(),
                 session: None,
@@ -453,6 +477,15 @@ impl AudioEngine {
     }
 
     fn start_track_internal(&self, track: Track, fade_secs: u32) {
+        if !self.shared.mixer_available.load(Ordering::Relaxed) {
+            // Never fake playback without an output stream: surface the error
+            // instead of letting decode threads stall on a ring nobody drains.
+            let mut st = self.state.lock().unwrap();
+            st.status = PlaybackStatus::Error("音声出力デバイスが利用できません".to_string());
+            st.current_track = Some(track);
+            st.codec_label = String::new();
+            return;
+        }
         self.drain_recycled();
         let crossfade_frames = fade_secs as u64 * self.out_rate as u64;
         let session_id = self.begin_loading_session(track.clone(), crossfade_frames);
@@ -1348,13 +1381,17 @@ fn run_mixer_owner(
     cmd_cons: HeapCons<MixerCommand>,
     recycle_prod: HeapProd<HeapCons<f32>>,
     viz_prod: HeapProd<f32>,
-    init_tx: mpsc::Sender<(u32, usize)>,
+    init_tx: mpsc::Sender<MixerInit>,
     stop_rx: mpsc::Receiver<()>,
 ) {
     let host = cpal::default_host();
     let Some(device) = host.default_output_device() else {
-        eprintln!("No default audio output device found; running silent mixer fallback");
-        let _ = init_tx.send((48000, 2));
+        eprintln!("No default audio output device found");
+        let _ = init_tx.send(MixerInit {
+            sample_rate: 48000,
+            channels: 2,
+            error: Some("No default audio output device found".to_string()),
+        });
         let _ = stop_rx.recv();
         return;
     };
@@ -1362,8 +1399,12 @@ fn run_mixer_owner(
     let (cfg, sample_format) = match pick_mixer_cpal_config(&device) {
         Ok(res) => res,
         Err(e) => {
-            eprintln!("Audio output config failed: {}; running silent fallback", e);
-            let _ = init_tx.send((48000, 2));
+            eprintln!("Audio output config failed: {}", e);
+            let _ = init_tx.send(MixerInit {
+                sample_rate: 48000,
+                channels: 2,
+                error: Some(format!("Audio output config failed: {}", e)),
+            });
             let _ = stop_rx.recv();
             return;
         }
@@ -1404,12 +1445,20 @@ fn run_mixer_owner(
 
     match stream_res {
         Ok(_stream) => {
-            let _ = init_tx.send((out_rate, out_channels));
+            let _ = init_tx.send(MixerInit {
+                sample_rate: out_rate,
+                channels: out_channels,
+                error: None,
+            });
             let _ = stop_rx.recv();
         }
         Err(e) => {
-            eprintln!("Audio stream start failed: {}; running silent fallback", e);
-            let _ = init_tx.send((out_rate, out_channels));
+            eprintln!("Audio stream start failed: {}", e);
+            let _ = init_tx.send(MixerInit {
+                sample_rate: out_rate,
+                channels: out_channels,
+                error: Some(e),
+            });
             let _ = stop_rx.recv();
         }
     }
