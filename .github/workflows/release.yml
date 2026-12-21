@@ -18,6 +18,10 @@ env:
   YTDLP_MACOS_SHA256: "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619"
   FFMPEG_WIN_VERSION: "9.0.2"
   FFMPEG_WIN_SHA256: "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
+  # audiopus_sys vendors an old libopus whose CMakeLists.txt declares
+  # cmake_minimum_required below 3.5; CMake 4 (preinstalled on current
+  # windows runners) refuses to configure it without this override.
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 jobs:
   build:
