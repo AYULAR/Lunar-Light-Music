@@ -1474,7 +1474,9 @@ body.light .page-hero-meta h2 { text-shadow: 0 2px 18px rgba(255,255,255,.55); }
 /* ---------- startup splash ----------
    Opt-in via Settings → 一般 →「スプラッシュアニメーションを表示」(default off).
    Starts hidden; renderer reveals it only when the setting is enabled, so CSS
-   animations begin at the moment it becomes visible. */
+   animations begin at the moment it becomes visible. Scene: the real logo
+   materializing with a breathing glow and a moonlight glint, the MUSIC
+   caption, and a mini-equalizer loader. */
 #splash[hidden] { display: none; }
 #splash {
   position: fixed; inset: 0; z-index: 500; display: grid; place-items: center;
@@ -1494,31 +1496,44 @@ body.light #splash {
   transition: transform .65s var(--ease-out), filter .65s ease;
 }
 #splash.done .splash-inner { transform: translateY(-10px) scale(.985); filter: blur(2px); }
-.splash-moon {
-  width: 118px; height: 118px; overflow: visible;
-  filter: drop-shadow(0 0 26px rgba(192, 95, 142, .38));
-  animation: splashRise .9s var(--ease-out) both;
+
+/* The real app logo (frontend/icon.png) materializes out of mist:
+   fade + rise + de-blur, a slow breathing glow in the theme accent, and one
+   glint of moonlight sweeping across the logo shape (gradient masked to the
+   logo's own alpha, so the shine stays inside the crescent). */
+.splash-logo {
+  position: relative; width: 124px; height: 124px;
+  animation: splashLogoIn .95s var(--ease-out) both;
 }
-.splash-crescent-fill {
-  opacity: 0; transform-box: fill-box; transform-origin: center;
-  animation: splashCrescentIn .65s ease-out .05s forwards;
+.splash-logo img {
+  display: block; width: 100%; height: 100%;
+  filter: drop-shadow(0 0 20px rgba(var(--accent-rgb), .38));
+  animation: splashLogoGlow 2.6s ease-in-out infinite alternate;
 }
-@keyframes splashCrescentIn {
-  from { opacity: 0; transform: scale(.94); }
-  to { opacity: 1; transform: scale(1); }
+.splash-logo::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background:
+    linear-gradient(115deg, transparent 42%, rgba(255,255,255,.55) 50%, transparent 58%) no-repeat;
+  background-size: 260% 100%;
+  background-position: 220% 0;
+  -webkit-mask-image: url("icon.png");
+  -webkit-mask-size: 100% 100%;
+  mask-image: url("icon.png");
+  mask-size: 100% 100%;
+  animation: splashGlint 1.15s var(--ease-out) 1s both;
 }
-.splash-crescent-line {
-  stroke-dasharray: 100; stroke-dashoffset: 100;
-  animation: splashDraw .8s var(--ease-out) .05s forwards;
+@keyframes splashLogoIn {
+  from { opacity: 0; transform: translateY(10px) scale(.94); filter: blur(8px); }
+  55% { opacity: 1; }
+  to { opacity: 1; transform: none; filter: blur(0); }
 }
-@keyframes splashDraw { to { stroke-dashoffset: 0; } }
-.splash-play {
-  opacity: 0; transform-box: fill-box; transform-origin: center;
-  animation: splashPlayIn .5s cubic-bezier(.34, 1.56, .64, 1) .5s forwards;
+@keyframes splashLogoGlow {
+  from { filter: drop-shadow(0 0 16px rgba(var(--accent-rgb), .30)); }
+  to { filter: drop-shadow(0 0 28px rgba(var(--accent-rgb), .52)); }
 }
-@keyframes splashPlayIn {
-  from { opacity: 0; transform: scale(.55); }
-  to { opacity: 1; transform: scale(1); }
+@keyframes splashGlint {
+  from { background-position: 220% 0; }
+  to { background-position: -120% 0; }
 }
 .splash-sub {
   font-size: 11px; letter-spacing: .62em; padding-left: .62em; color: var(--sub);
@@ -1540,7 +1555,6 @@ body.light #splash {
 .splash-eq i:nth-child(4) { animation-duration: .95s; animation-delay: .16s; }
 .splash-eq i:nth-child(5) { animation-duration: 1.1s; animation-delay: .08s; }
 @keyframes splashEq { 0%, 100% { transform: scaleY(.26); } 45% { transform: scaleY(1); } }
-@keyframes splashRise { from { opacity: 0; transform: translateY(14px) scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes splashFade { to { opacity: 1; } }
 
 /* Slim accent-tinted scrollbars (vertical only; horizontal is hidden):
