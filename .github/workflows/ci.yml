@@ -50,3 +50,6 @@ jobs:
             cp "$f" /tmp/check.mjs
             node --check /tmp/check.mjs
           done
+
+      - name: Frontend unit and contract tests
+        run: node --test tests/frontend/

@@ -17,7 +17,10 @@ export const KEY_ACTIONS = [
 export function bindingFor(keyBindings, id) {
   const action = KEY_ACTIONS.find((a) => a.id === id);
   const bound = keyBindings && keyBindings[id];
-  if (Array.isArray(bound) && bound.length) return bound.slice();
+  // An explicit empty array means the user cleared this binding; only fall
+  // back to defaults when no custom binding is present at all. (Matches
+  // Rust `effective_key_bindings` in llm-core.)
+  if (Array.isArray(bound)) return bound.slice();
   return action ? action.defaults.slice() : [];
 }
 
