@@ -1795,7 +1795,8 @@ function hideSplash() {
   }, 750);
 }
 if (splashEl) {
-  setTimeout(hideSplash, 1100);
+  // Full moonrise choreography lands at ~1.5s; click or any key skips.
+  setTimeout(hideSplash, 1550);
   splashEl.addEventListener('click', hideSplash);
   window.addEventListener('keydown', hideSplash, { once: true });
 } else {

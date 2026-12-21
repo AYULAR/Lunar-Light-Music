@@ -14,22 +14,27 @@
     } catch {}
   </script>
   <div id="splash" aria-hidden="true">
+    <div class="splash-stars"><i class="s1"></i><i class="s2"></i><i class="splash-shooting"></i></div>
     <div class="splash-inner">
-      <svg class="splash-moon" viewBox="0 0 120 120" shape-rendering="geometricPrecision">
-        <defs>
-          <linearGradient id="splashIconGrad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#8b4fb0"/>
-            <stop offset="45%" stop-color="#c05f8e"/>
-            <stop offset="100%" stop-color="#e8766f"/>
-          </linearGradient>
-        </defs>
-        <path class="splash-crescent-fill" d="M73.6 27.7 A40 40 0 1 0 73.6 92.3 A34 34 0 1 1 73.6 27.7 Z" fill="url(#splashIconGrad)"/>
-        <path class="splash-crescent-line" pathLength="100" d="M73.6 27.7 A40 40 0 1 0 73.6 92.3 A34 34 0 1 1 73.6 27.7 Z" fill="none" stroke="url(#splashIconGrad)" stroke-width="2" stroke-linecap="round"/>
-        <path class="splash-play" d="M67 43 L86 60 L67 77 Z" fill="url(#splashIconGrad)" stroke="url(#splashIconGrad)" stroke-width="7" stroke-linejoin="round"/>
-      </svg>
-      <div class="splash-brand"><span>L</span><span>u</span><span>n</span><span>a</span><span>r</span></div>
+      <div class="splash-orbit">
+        <div class="splash-halo"></div>
+        <svg class="splash-moon" viewBox="0 0 120 120" shape-rendering="geometricPrecision">
+          <defs>
+            <linearGradient id="splashIconGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#8b4fb0"/>
+              <stop offset="45%" stop-color="#c05f8e"/>
+              <stop offset="100%" stop-color="#e8766f"/>
+            </linearGradient>
+          </defs>
+          <circle class="splash-earthshine" cx="60" cy="60" r="40"/>
+          <path class="splash-crescent-fill" d="M73.6 27.7 A40 40 0 1 0 73.6 92.3 A34 34 0 1 1 73.6 27.7 Z" fill="url(#splashIconGrad)"/>
+          <path class="splash-crescent-line" pathLength="100" d="M73.6 27.7 A40 40 0 1 0 73.6 92.3 A34 34 0 1 1 73.6 27.7 Z" fill="none" stroke="url(#splashIconGrad)" stroke-width="2" stroke-linecap="round"/>
+          <path class="splash-play" d="M67 43 L86 60 L67 77 Z" fill="url(#splashIconGrad)" stroke="url(#splashIconGrad)" stroke-width="7" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="splash-brand"><span style="--i:0">L</span><span style="--i:1">u</span><span style="--i:2">n</span><span style="--i:3">a</span><span style="--i:4">r</span><span class="gap" aria-hidden="true"></span><span style="--i:5">L</span><span style="--i:6">i</span><span style="--i:7">g</span><span style="--i:8">h</span><span style="--i:9">t</span></div>
       <div class="splash-sub">MUSIC</div>
-      <div class="splash-line"><i></i></div>
+      <div class="splash-eq"><i></i><i></i><i></i><i></i><i></i></div>
     </div>
   </div>
   <div id="jacketBlur" aria-hidden="true">
