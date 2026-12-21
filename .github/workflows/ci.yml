@@ -8,9 +8,25 @@ on:
 permissions:
   contents: read
 
+# Keep bundled libopus (audiopus_sys) configurable under CMake 4, which ships
+# with the current windows/macos runner images.
+env:
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+
 jobs:
   check:
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            full: true
+          - os: windows-latest
+            full: false
+          - os: macos-latest
+            full: false
+
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -23,6 +39,7 @@ jobs:
         uses: swatinem/rust-cache@v2
 
       - name: Install Linux dependencies
+        if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
@@ -36,15 +53,24 @@ jobs:
             pkg-config
 
       - name: Check formatting
+        if: matrix.full
         run: cargo fmt --all --check
 
       - name: Clippy (warnings denied)
+        if: matrix.full
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
+        if: matrix.full
         run: cargo test --workspace
 
+      # Windows/macOS: catch platform-specific compile errors early.
+      - name: Compile check
+        if: !matrix.full
+        run: cargo check --workspace --all-targets
+
       - name: Check frontend JavaScript syntax
+        if: matrix.full
         run: |
           for f in crates/llm-tauri/frontend/*.js crates/llm-tauri/frontend/modules/*.js; do
             cp "$f" /tmp/check.mjs
@@ -52,4 +78,5 @@ jobs:
           done
 
       - name: Frontend unit and contract tests
+        if: matrix.full
         run: node --test tests/frontend/
