@@ -14,7 +14,7 @@ use llm_storage::{
     AuthMeta, AuthStore, DiskLruCache, HomeCacheStore, PlaybackStateStore, SavedPlaybackState,
     SettingsStore, SqliteStore,
 };
-use llm_ytm::cookies::{AuthenticatedYtmClient, CookieDiagnostic, CookieJar};
+use llm_ytm::cookies::{fetch_up_next_public, AuthenticatedYtmClient, CookieDiagnostic, CookieJar};
 use llm_ytm::download::DownloadManager;
 use llm_ytm::sponsorblock::SponsorBlockClient;
 use llm_ytm::{YtDlpResolver, YtmClient};
@@ -152,7 +152,7 @@ impl TauriAppState {
         }
     }
 
-    pub fn play_track(&self, track: Track) {
+    pub fn play_track(self: &Arc<Self>, track: Track) {
         let prefetch_next = {
             let mut g = self.inner.lock().unwrap();
             let vid = track.id.clone();
@@ -168,10 +168,61 @@ impl TauriAppState {
         };
 
         self.engine.set_ab_loop(None);
+        let needs_artist_id = track.artist_id.is_none();
+        let played_id = track.id.clone();
         self.engine.play_track(track);
         if let Some(next_t) = prefetch_next {
             self.engine.prefetch_track(next_t.id);
         }
+        if needs_artist_id {
+            self.resolve_artist_id_later(played_id);
+        }
+    }
+
+    /// Late artist-id resolution for a track that started playing without one:
+    /// copies the id from the queue's copy when available, otherwise fetches
+    /// the up-next panel (whose byline runs carry the artist browse id) in the
+    /// background and patches the engine. Without this the frontend can only
+    /// name-search the artist, which may open a same-named different channel.
+    pub fn resolve_artist_id_later(self: &Arc<Self>, video_id: String) {
+        // Cheap path first: the queue may already carry richer metadata.
+        let queued_id = {
+            let g = self.inner.lock().unwrap();
+            g.queue
+                .items
+                .iter()
+                .find(|t| t.id == video_id)
+                .and_then(|t| t.artist_id.clone())
+        };
+        if let Some(aid) = queued_id {
+            self.engine.patch_track_artist_id(&video_id, &aid);
+            return;
+        }
+        let st = Arc::clone(self);
+        self.rt.spawn(async move {
+            let auth_client = {
+                let g = st.inner.lock().unwrap();
+                g.auth_ytm.clone()
+            };
+            let tracks = match auth_client {
+                Some(c) => match c.fetch_up_next(&video_id, None).await {
+                    Ok(v) => Ok(v),
+                    Err(_) => fetch_up_next_public(&video_id, None).await,
+                },
+                None => fetch_up_next_public(&video_id, None).await,
+            };
+            let Ok(tracks) = tracks else {
+                return;
+            };
+            let Some(aid) = tracks
+                .iter()
+                .find(|t| t.id == video_id)
+                .and_then(|t| t.artist_id.as_deref())
+            else {
+                return;
+            };
+            st.engine.patch_track_artist_id(&video_id, aid);
+        });
     }
 
     pub fn build_player_state_json(&self) -> Value {
@@ -253,7 +304,7 @@ impl TauriAppState {
         }
     }
 
-    pub fn handle_api_command(&self, cmd: ApiCommand) {
+    pub fn handle_api_command(self: &Arc<Self>, cmd: ApiCommand) {
         match cmd {
             ApiCommand::TogglePlay => self.engine.play_or_pause(),
             ApiCommand::Play => self.engine.set_paused(false),

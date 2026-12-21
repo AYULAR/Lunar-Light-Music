@@ -326,6 +326,24 @@ impl AudioEngine {
         }
     }
 
+    /// Fills in the artist id on the live/current track (late resolution for
+    /// tracks whose source metadata lacked it). No-op for other tracks.
+    pub fn patch_track_artist_id(&self, video_id: &str, artist_id: &str) {
+        let mut st = self.state.lock().unwrap();
+        if st.current_track.as_ref().is_some_and(|t| t.id == video_id) {
+            if let Some(t) = &mut st.current_track {
+                if t.artist_id.is_none() {
+                    t.artist_id = Some(artist_id.to_string());
+                }
+            }
+        }
+        if let Some(sess) = &mut st.session {
+            if sess.track.id == video_id && sess.track.artist_id.is_none() {
+                sess.track.artist_id = Some(artist_id.to_string());
+            }
+        }
+    }
+
     pub fn set_ab_loop(&self, range: Option<(f64, f64)>) {
         match range {
             Some((a, b)) if b > a + 0.1 => {
@@ -1896,5 +1914,73 @@ fn emit_processed_chunk(
     pitch_tempo.process(pcm, pt_out);
     if !pt_out.is_empty() {
         push_interleaved_samples(prod, pt_out, metrics, prebuffer_target_samples);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct UnresolvedResolver;
+    impl AudioSourceResolver for UnresolvedResolver {
+        fn resolve(
+            &self,
+            _video_id: &str,
+            _prefer_aac: bool,
+        ) -> Result<ResolvedAudioStream, String> {
+            Err("unused in tests".to_string())
+        }
+    }
+
+    fn test_track(id: &str, artist_id: Option<&str>) -> Track {
+        Track {
+            id: id.to_string(),
+            title: "Test Song".to_string(),
+            artists: vec!["Test Artist".to_string()],
+            artist_id: artist_id.map(|s| s.to_string()),
+            album: None,
+            album_id: None,
+            duration_secs: None,
+            thumbnail_url: None,
+        }
+    }
+
+    #[test]
+    fn patch_track_artist_id_fills_missing_id_on_current_track_only() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let engine = AudioEngine::new(rt.handle().clone(), Arc::new(UnresolvedResolver));
+
+        // Headless: no mixer, but the track metadata is still recorded.
+        engine.play_track(test_track("vid1", None));
+        engine.patch_track_artist_id("vid1", "UCartist1");
+        let snap = engine.snapshot();
+        assert_eq!(
+            snap.current_track.as_ref().unwrap().artist_id.as_deref(),
+            Some("UCartist1")
+        );
+
+        // An existing id is never overwritten.
+        engine.patch_track_artist_id("vid1", "UCother");
+        let snap = engine.snapshot();
+        assert_eq!(
+            snap.current_track.as_ref().unwrap().artist_id.as_deref(),
+            Some("UCartist1")
+        );
+
+        // Patches for a different video id are ignored.
+        engine.play_track(test_track("vid2", None));
+        engine.patch_track_artist_id("vid1", "UCstale");
+        let snap = engine.snapshot();
+        assert_eq!(snap.current_track.as_ref().unwrap().id, "vid2");
+        assert_eq!(snap.current_track.as_ref().unwrap().artist_id, None);
+
+        // A track that already carries an id stays untouched.
+        engine.play_track(test_track("vid3", Some("UCalready")));
+        engine.patch_track_artist_id("vid3", "UCnew");
+        let snap = engine.snapshot();
+        assert_eq!(
+            snap.current_track.as_ref().unwrap().artist_id.as_deref(),
+            Some("UCalready")
+        );
     }
 }

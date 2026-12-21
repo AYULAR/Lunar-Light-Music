@@ -1665,20 +1665,21 @@ fn collect_tracks_from_json(val: &Value, out: &mut Vec<Track>) {
                             )
                         })
                         .unwrap_or_default();
-                    let raw_artist = cols
+                    let subtitle_val = cols
                         .and_then(|c| c.get(1))
-                        .map(|c| {
-                            extract_runs_text(
-                                c.pointer("/musicResponsiveListItemFlexColumnRenderer/text"),
-                            )
-                        })
-                        .unwrap_or_default();
-                    let artist = raw_artist
-                        .split(" • ")
-                        .next()
-                        .unwrap_or(&raw_artist)
-                        .trim()
-                        .to_string();
+                        .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text"));
+                    let (mut artist, artist_id, album_name, album_id) =
+                        extract_artist_and_album_from_runs(subtitle_val);
+                    if artist.is_empty() {
+                        // No browse endpoint on the subtitle runs: fall back to text.
+                        let raw_artist = extract_runs_text(subtitle_val);
+                        artist = raw_artist
+                            .split(" • ")
+                            .next()
+                            .unwrap_or(&raw_artist)
+                            .trim()
+                            .to_string();
+                    }
                     let duration_secs = item
                         .get("fixedColumns")
                         .and_then(|v| v.as_array())
@@ -1698,9 +1699,9 @@ fn collect_tracks_from_json(val: &Value, out: &mut Vec<Track>) {
                             } else {
                                 vec![artist]
                             },
-                            artist_id: None,
-                            album: None,
-                            album_id: None,
+                            artist_id: (!artist_id.is_empty()).then_some(artist_id),
+                            album: (!album_name.is_empty()).then_some(album_name),
+                            album_id: (!album_id.is_empty()).then_some(album_id),
                             duration_secs,
                             thumbnail_url: extract_last_thumbnail(item.get("thumbnail")),
                         });
@@ -2560,16 +2561,21 @@ fn collect_playlist_panel_tracks(val: &Value, out: &mut Vec<Track>) {
             if let Some(item) = map.get("playlistPanelVideoRenderer") {
                 let vid = item.get("videoId").and_then(|v| v.as_str()).unwrap_or("");
                 let title = extract_runs_text(item.get("title"));
-                let raw_artist = extract_runs_text(
-                    item.get("longBylineText")
-                        .or_else(|| item.get("shortBylineText")),
-                );
-                let artist = raw_artist
-                    .split(" • ")
-                    .next()
-                    .unwrap_or(&raw_artist)
-                    .trim()
-                    .to_string();
+                let byline = item
+                    .get("longBylineText")
+                    .or_else(|| item.get("shortBylineText"));
+                let (mut artist, artist_id, album_name, album_id) =
+                    extract_artist_and_album_from_runs(byline);
+                if artist.is_empty() {
+                    // No browse endpoint on the byline runs: fall back to text.
+                    let raw_artist = extract_runs_text(byline);
+                    artist = raw_artist
+                        .split(" • ")
+                        .next()
+                        .unwrap_or(&raw_artist)
+                        .trim()
+                        .to_string();
+                }
                 let duration_secs = parse_duration_str(&extract_runs_text(item.get("lengthText")));
                 if !vid.is_empty() && !title.is_empty() && !out.iter().any(|t| t.id == vid) {
                     out.push(Track {
@@ -2580,9 +2586,9 @@ fn collect_playlist_panel_tracks(val: &Value, out: &mut Vec<Track>) {
                         } else {
                             vec![artist]
                         },
-                        artist_id: None,
-                        album: None,
-                        album_id: None,
+                        artist_id: (!artist_id.is_empty()).then_some(artist_id),
+                        album: (!album_name.is_empty()).then_some(album_name),
+                        album_id: (!album_id.is_empty()).then_some(album_id),
                         duration_secs,
                         thumbnail_url: extract_last_thumbnail(item.get("thumbnail")),
                     });
@@ -2744,6 +2750,114 @@ mod tests {
         assert_eq!(tracks[0].id, "up1");
         assert_eq!(tracks[0].artists, vec!["Radio Artist"]);
         assert_eq!(tracks[0].duration_secs, Some(200));
+    }
+
+    #[test]
+    fn playlist_panel_tracks_extract_artist_and_album_browse_ids() {
+        let next_json = json!({
+            "contents": {
+                "singleColumnMusicWatchNextResultsRenderer": {
+                    "tabbedRenderer": {
+                        "watchNextTabbedResultsRenderer": {
+                            "tabs": [{
+                                "tabRenderer": {
+                                    "content": {
+                                        "musicQueueRenderer": {
+                                            "content": {
+                                                "playlistPanelRenderer": {
+                                                    "contents": [{
+                                                        "playlistPanelVideoRenderer": {
+                                                            "videoId": "cur1",
+                                                            "title": { "runs": [{ "text": "Now Playing" }] },
+                                                            "longBylineText": { "runs": [
+                                                                {
+                                                                    "text": "Real Artist",
+                                                                    "navigationEndpoint": {
+                                                                        "browseEndpoint": { "browseId": "UCreal123" }
+                                                                    }
+                                                                },
+                                                                { "text": " • " },
+                                                                {
+                                                                    "text": "Real Album",
+                                                                    "navigationEndpoint": {
+                                                                        "browseEndpoint": { "browseId": "MPREb_album789" }
+                                                                    }
+                                                                }
+                                                            ] },
+                                                            "lengthText": { "runs": [{ "text": "3:00" }] }
+                                                        }
+                                                    }]
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }]
+                        }
+                    }
+                }
+            }
+        });
+        let mut tracks = Vec::new();
+        collect_playlist_panel_tracks(&next_json, &mut tracks);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].artists, vec!["Real Artist"]);
+        assert_eq!(tracks[0].artist_id.as_deref(), Some("UCreal123"));
+        assert_eq!(tracks[0].album.as_deref(), Some("Real Album"));
+        assert_eq!(tracks[0].album_id.as_deref(), Some("MPREb_album789"));
+    }
+
+    #[test]
+    fn shelf_tracks_extract_artist_and_album_browse_ids() {
+        let shelf_json = json!({
+            "musicShelfRenderer": {
+                "contents": [{
+                    "musicResponsiveListItemRenderer": {
+                        "playlistItemData": { "videoId": "shelfvid1" },
+                        "flexColumns": [
+                            {
+                                "musicResponsiveListItemFlexColumnRenderer": {
+                                    "text": { "runs": [{ "text": "Shelf Song" }] }
+                                }
+                            },
+                            {
+                                "musicResponsiveListItemFlexColumnRenderer": {
+                                    "text": { "runs": [
+                                        {
+                                            "text": "Shelf Artist",
+                                            "navigationEndpoint": {
+                                                "browseEndpoint": { "browseId": "UCshelfartist" }
+                                            }
+                                        },
+                                        { "text": " • " },
+                                        {
+                                            "text": "Shelf Album",
+                                            "navigationEndpoint": {
+                                                "browseEndpoint": { "browseId": "MPREb_shelfalbum" }
+                                            }
+                                        }
+                                    ] }
+                                }
+                            }
+                        ],
+                        "fixedColumns": [{
+                            "musicResponsiveListItemFixedColumnRenderer": {
+                                "text": { "runs": [{ "text": "3:21" }] }
+                            }
+                        }]
+                    }
+                }]
+            }
+        });
+        let mut tracks = Vec::new();
+        collect_tracks_from_json(&shelf_json, &mut tracks);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "shelfvid1");
+        assert_eq!(tracks[0].artists, vec!["Shelf Artist"]);
+        assert_eq!(tracks[0].artist_id.as_deref(), Some("UCshelfartist"));
+        assert_eq!(tracks[0].album.as_deref(), Some("Shelf Album"));
+        assert_eq!(tracks[0].album_id.as_deref(), Some("MPREb_shelfalbum"));
+        assert_eq!(tracks[0].duration_secs, Some(201));
     }
 
     #[test]

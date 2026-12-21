@@ -443,6 +443,9 @@ pub fn player_play_video(
     let _ = app.emit_to("main", "queue-updated", true);
 
     if is_queue_jump {
+        if track.artist_id.is_none() {
+            state.resolve_artist_id_later(vid.clone());
+        }
         return;
     }
     let Some(seq) = seq_opt else {
@@ -470,6 +473,18 @@ pub fn player_play_video(
         let Ok(tracks) = up_next else {
             return;
         };
+        // Late artist-id resolution: the panel's byline runs carry the
+        // artist browse id; patch the live track so the frontend can open
+        // the exact artist channel instead of name-searching.
+        if track.artist_id.is_none() {
+            if let Some(aid) = tracks
+                .iter()
+                .find(|t| t.id == vid)
+                .and_then(|t| t.artist_id.as_deref())
+            {
+                st_arc.engine.patch_track_artist_id(&vid, aid);
+            }
+        }
         if tracks.is_empty() {
             return;
         }
