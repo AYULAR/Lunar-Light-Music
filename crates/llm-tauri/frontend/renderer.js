@@ -1671,6 +1671,7 @@ window.lunar.onState((s) => {
   const volStr = String(Math.round((s.volume ?? 0.8) * 100));
   if (document.activeElement !== els.volume && els.volume.value !== volStr) els.volume.value = volStr;
   if (document.activeElement !== els.barVolume && els.barVolume.value !== volStr) els.barVolume.value = volStr;
+  document.querySelectorAll('.volume').forEach((el) => el.classList.toggle('muted', !!s.muted));
 });
 // Smooth progress between state polls (main polls every 500ms while playing):
 // interpolate from the last received position instead of stepping.

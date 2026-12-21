@@ -328,6 +328,9 @@ body.playing .play-btn .icon-pause { display: block; }
 body.playing .play-btn .icon-play { display: none; }
 .volume { display: flex; align-items: center; gap: 8px; margin-left: 8px; color: var(--sub); }
 .volume .icon { width: 18px; height: 18px; fill: currentColor; }
+.volume .volume-x { display: none; }
+.volume.muted .volume-waves { display: none; }
+.volume.muted .volume-x { display: block; }
 .volume input { width: 104px; accent-color: var(--accent); margin-right: 5px; }
 
 .download-status { color: #a7e3b5; font-size: 13px; min-height: 18px; margin: 16px 0 0; }
