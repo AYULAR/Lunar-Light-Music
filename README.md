@@ -57,6 +57,7 @@ Windows（NSIS インストーラー / ポータブル zip）・macOS（`.dmg` /
 
 ### 実行時 / Runtime
 - 配布版（GitHub Releases）には `yt-dlp` / `ffmpeg` が同梱されているため追加インストール不要です。ソースからビルドして直接起動する場合は [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) を `PATH` に用意してください。
+- ピッチ（半音）変更は、システムに `librubberband` がある環境（主に Linux）では高品質版を使い、それ以外の環境では Pure Rust の WSOLA 実装に自動フォールバックします（同梱はされません）。
 
 ### ソースからビルドする場合 / Building from Source
 - Rust ツールチェーン（`rustup` / `cargo` stable）
