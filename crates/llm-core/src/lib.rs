@@ -186,6 +186,7 @@ pub struct AppSettings {
     // Tauri v2 full settings parity
     pub preferred_codec: AudioCodecPreference,
     pub start_view: String,
+    pub show_splash: bool,
     pub toast_enabled: bool,
     pub reduce_motion: bool,
     pub fade_in_sec: f32,
@@ -262,6 +263,7 @@ impl Default for AppSettings {
             auto_check_updates: true,
             preferred_codec: AudioCodecPreference::Auto,
             start_view: "home".to_string(),
+            show_splash: false,
             toast_enabled: true,
             reduce_motion: false,
             fade_in_sec: 0.0,

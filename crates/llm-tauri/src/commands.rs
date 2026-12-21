@@ -88,6 +88,7 @@ fn settings_to_js(s: &llm_core::AppSettings) -> Value {
     map.insert("theme".into(), json!(theme));
     map.insert("preferredCodec".into(), json!(preferred_codec));
     map.insert("startView".into(), json!(s.start_view));
+    map.insert("showSplash".into(), json!(s.show_splash));
     map.insert("toastEnabled".into(), json!(s.toast_enabled));
     map.insert("reduceMotion".into(), json!(s.reduce_motion));
     map.insert("lowPowerMode".into(), json!(s.lightweight_mode));
@@ -1741,6 +1742,9 @@ pub fn set_settings(app: AppHandle, state: State<'_, Arc<TauriAppState>>, patch:
                 } else {
                     "home".to_string()
                 };
+            }
+            if let Some(b) = obj.get("showSplash").and_then(|v| v.as_bool()) {
+                g.settings.show_splash = b;
             }
             if let Some(b) = obj.get("toastEnabled").and_then(|v| v.as_bool()) {
                 g.settings.toast_enabled = b;

@@ -1777,9 +1777,14 @@ function loadSidebarPlaylists() {
     els.sidebarPlaylists.hidden = false;
   }).catch(() => {});
 }
-/* Startup splash: brief moonlit intro, skippable, respects reduced motion. */
+/* Startup splash: opt-in via Settings → 一般 →「スプラッシュアニメーションを表示」
+   (default off). The element starts hidden; once the first settings load
+   arrives we either play the short moonlit intro (skippable by click or any
+   key, honors reduced motion) or resolve immediately so startup data loading
+   is not delayed. */
 const splashEl = document.getElementById('splash');
 let splashHidden = false;
+let splashDecided = false;
 let resolveSplashDone = () => {};
 const splashDone = new Promise((resolve) => { resolveSplashDone = resolve; });
 function hideSplash() {
@@ -1788,20 +1793,33 @@ function hideSplash() {
     return;
   }
   splashHidden = true;
+  if (splashEl.hidden) {
+    // Never shown: no need to wait for a fade that cannot be seen.
+    splashEl.remove();
+    resolveSplashDone();
+    return;
+  }
   splashEl.classList.add('done');
   setTimeout(() => {
     splashEl.remove();
     resolveSplashDone();
   }, 750);
 }
-if (splashEl) {
-  // Full moonrise choreography lands at ~1.5s; click or any key skips.
+function decideSplash(st) {
+  if (splashDecided) return;
+  splashDecided = true;
+  if (!splashEl || splashHidden || (st && st.showSplash !== true)) {
+    resolveSplashDone();
+    return;
+  }
+  splashEl.hidden = false;
+  // Full choreography lands at ~1.5s; click or any key skips.
   setTimeout(hideSplash, 1550);
   splashEl.addEventListener('click', hideSplash);
   window.addEventListener('keydown', hideSplash, { once: true });
-} else {
-  resolveSplashDone();
 }
+/* Safety net: never let a stuck settings call hold startup data back. */
+setTimeout(() => decideSplash(null), 3000);
 
 splashDone.then(() => {
   setTimeout(() => {
@@ -2024,10 +2042,11 @@ if (startView === 'library') {
 
 window.lunar.getSettings().then((st) => {
   applyAllSettings(st);
+  decideSplash(st);
   if (!startView && st && st.startView === 'player' && currentView === 'page' && currentNav && currentNav.kind === 'home') {
     openExpanded();
   }
-}).catch(() => {});
+}).catch(() => { decideSplash(null); });
 
 requestAnimationFrame(() => {
   requestAnimationFrame(() => {

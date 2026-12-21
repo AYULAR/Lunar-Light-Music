@@ -1472,11 +1472,12 @@ body.light #sidebar .brand {
 body.light .page-hero-meta h2 { text-shadow: 0 2px 18px rgba(255,255,255,.55); }
 
 /* ---------- startup splash ----------
-   A short "moonrise" scene: twinkling stars and one meteor behind a rising
-   moon with a breathing halo and earthshine, the "Lunar Light" wordmark
-   swept by a glint of moonlight, and a mini equalizer as the loader. */
+   Opt-in via Settings → 一般 →「スプラッシュアニメーションを表示」(default off).
+   Starts hidden; renderer reveals it only when the setting is enabled, so CSS
+   animations begin at the moment it becomes visible. */
+#splash[hidden] { display: none; }
 #splash {
-  position: fixed; inset: 0; z-index: 500; display: grid; place-items: center; overflow: hidden;
+  position: fixed; inset: 0; z-index: 500; display: grid; place-items: center;
   background:
     radial-gradient(60% 45% at 50% 40%, rgba(var(--accent-rgb), .14), transparent 65%),
     linear-gradient(160deg, #17141f 0%, #0d0c13 55%, #090910 100%);
@@ -1488,98 +1489,19 @@ body.light #splash {
     linear-gradient(160deg, #f8f6fc 0%, #efedf6 55%, #e7e3f0 100%);
 }
 #splash.done { opacity: 0; visibility: hidden; pointer-events: none; }
-
-/* Starfield: two offset layers of radial-gradient dots, twinkling out of
-   phase. Pure CSS so the scene is up before any JS runs. */
-.splash-stars {
-  position: absolute; inset: 0; overflow: hidden;
-  transition: transform .8s var(--ease-out);
-}
-#splash.done .splash-stars { transform: translateY(-26px); }
-.splash-stars .s1, .splash-stars .s2 {
-  position: absolute; inset: 0; background-repeat: no-repeat;
-}
-.splash-stars .s1 {
-  background-image:
-    radial-gradient(1.6px 1.6px at 8% 18%, rgba(255,255,255,.55), transparent 65%),
-    radial-gradient(1.2px 1.2px at 21% 64%, rgba(255,255,255,.38), transparent 65%),
-    radial-gradient(1.4px 1.4px at 30% 12%, rgba(255,255,255,.30), transparent 65%),
-    radial-gradient(1.2px 1.2px at 44% 78%, rgba(255,255,255,.34), transparent 65%),
-    radial-gradient(1.7px 1.7px at 58% 22%, rgba(255,255,255,.42), transparent 65%),
-    radial-gradient(1.2px 1.2px at 69% 58%, rgba(255,255,255,.30), transparent 65%),
-    radial-gradient(1.5px 1.5px at 82% 30%, rgba(255,255,255,.48), transparent 65%),
-    radial-gradient(1.2px 1.2px at 92% 70%, rgba(255,255,255,.32), transparent 65%),
-    radial-gradient(1.4px 1.4px at 14% 88%, rgba(255,255,255,.30), transparent 65%),
-    radial-gradient(1.3px 1.3px at 63% 86%, rgba(255,255,255,.28), transparent 65%);
-  animation: splashTwinkle 3.2s ease-in-out infinite alternate;
-}
-.splash-stars .s2 {
-  background-image:
-    radial-gradient(1.2px 1.2px at 5% 48%, rgba(255,255,255,.34), transparent 65%),
-    radial-gradient(1.6px 1.6px at 17% 34%, rgba(255,255,255,.30), transparent 65%),
-    radial-gradient(1.3px 1.3px at 36% 42%, rgba(255,255,255,.26), transparent 65%),
-    radial-gradient(1.7px 1.7px at 52% 10%, rgba(255,255,255,.40), transparent 65%),
-    radial-gradient(1.2px 1.2px at 64% 40%, rgba(255,255,255,.28), transparent 65%),
-    radial-gradient(1.4px 1.4px at 75% 74%, rgba(255,255,255,.32), transparent 65%),
-    radial-gradient(1.2px 1.2px at 87% 52%, rgba(255,255,255,.30), transparent 65%),
-    radial-gradient(1.6px 1.6px at 95% 22%, rgba(255,255,255,.36), transparent 65%),
-    radial-gradient(1.3px 1.3px at 40% 92%, rgba(255,255,255,.26), transparent 65%),
-    radial-gradient(1.2px 1.2px at 78% 90%, rgba(255,255,255,.24), transparent 65%);
-  animation: splashTwinkle 4.4s ease-in-out .7s infinite alternate;
-}
-@keyframes splashTwinkle { from { opacity: .5; } to { opacity: 1; } }
-body.light .splash-stars .s1, body.light .splash-stars .s2 { filter: brightness(.38) saturate(0); }
-
-/* A single meteor streaking by while the moon rises. */
-.splash-shooting {
-  position: absolute; top: 20%; left: 14%; width: 96px; height: 1.6px; border-radius: 999px;
-  background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.85));
-  opacity: 0; animation: splashShoot 5s linear 1.05s infinite;
-}
-@keyframes splashShoot {
-  0% { transform: translate3d(0, 0, 0) rotate(-26deg); opacity: 0; }
-  6% { opacity: .9; }
-  22%, 100% { transform: translate3d(300px, -146px, 0) rotate(-26deg); opacity: 0; }
-}
-body.light .splash-shooting { background: linear-gradient(90deg, rgba(139,79,176,0), rgba(139,79,176,.75)); }
-
 .splash-inner {
   display: flex; flex-direction: column; align-items: center; gap: 16px;
   transition: transform .65s var(--ease-out), filter .65s ease;
 }
 #splash.done .splash-inner { transform: translateY(-10px) scale(.985); filter: blur(2px); }
-
-/* Halo + moon: the moon rises, then drifts gently; the halo breathes. */
-.splash-orbit { position: relative; width: 118px; height: 118px; }
-.splash-halo {
-  position: absolute; left: 50%; top: 50%; width: 230px; height: 230px; margin: -115px 0 0 -115px;
-  border-radius: 50%; pointer-events: none;
-  background: radial-gradient(circle, rgba(192,95,142,.34), rgba(139,79,176,.16) 46%, transparent 70%);
-  animation: splashHaloIn 1.1s var(--ease-out) both, splashHaloBreath 3.4s ease-in-out 1.1s infinite;
-}
-@keyframes splashHaloIn { from { opacity: 0; transform: scale(.78); } to { opacity: 1; transform: scale(1); } }
-@keyframes splashHaloBreath { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .78; transform: scale(1.05); } }
-body.light .splash-halo { background: radial-gradient(circle, rgba(192,95,142,.28), rgba(139,79,176,.12) 46%, transparent 70%); }
 .splash-moon {
-  position: relative; width: 118px; height: 118px; overflow: visible;
+  width: 118px; height: 118px; overflow: visible;
   filter: drop-shadow(0 0 26px rgba(192, 95, 142, .38));
-  animation: splashMoonrise 1.05s cubic-bezier(.22,.8,.3,1) both, splashMoonFloat 5.5s ease-in-out 1.05s infinite;
+  animation: splashRise .9s var(--ease-out) both;
 }
-@keyframes splashMoonrise {
-  from { opacity: 0; transform: translateY(26px) scale(.92); }
-  55% { opacity: 1; }
-  to { opacity: 1; transform: none; }
-}
-@keyframes splashMoonFloat { 0%, 100% { transform: none; } 50% { transform: translateY(-4px); } }
-
-/* Earthshine: the dark side of the disc glows faintly behind the crescent. */
-.splash-earthshine { fill: #fff; opacity: 0; animation: splashEarthshine 1s ease-out .2s forwards; }
-@keyframes splashEarthshine { to { opacity: .08; } }
-body.light .splash-earthshine { fill: #3a2f52; }
-
 .splash-crescent-fill {
   opacity: 0; transform-box: fill-box; transform-origin: center;
-  animation: splashCrescentIn .7s ease-out .1s forwards;
+  animation: splashCrescentIn .65s ease-out .05s forwards;
 }
 @keyframes splashCrescentIn {
   from { opacity: 0; transform: scale(.94); }
@@ -1587,54 +1509,21 @@ body.light .splash-earthshine { fill: #3a2f52; }
 }
 .splash-crescent-line {
   stroke-dasharray: 100; stroke-dashoffset: 100;
-  animation: splashDraw .9s var(--ease-out) .1s forwards;
+  animation: splashDraw .8s var(--ease-out) .05s forwards;
 }
 @keyframes splashDraw { to { stroke-dashoffset: 0; } }
 .splash-play {
   opacity: 0; transform-box: fill-box; transform-origin: center;
-  animation: splashPlayIn .5s cubic-bezier(.34, 1.56, .64, 1) .55s forwards, splashPlayPulse 2.4s ease-in-out 1.1s infinite;
+  animation: splashPlayIn .5s cubic-bezier(.34, 1.56, .64, 1) .5s forwards;
 }
 @keyframes splashPlayIn {
   from { opacity: 0; transform: scale(.55); }
   to { opacity: 1; transform: scale(1); }
 }
-@keyframes splashPlayPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.055); } }
-
-/* Wordmark: letters surface in a stagger, then a moonlight glint sweeps
-   across the gradient text once. */
-.splash-brand {
-  display: flex; font-size: 34px; font-weight: 300; letter-spacing: .24em; padding-left: .24em;
-  background:
-    linear-gradient(100deg, rgba(255,255,255,0) 40%, rgba(255,255,255,.6) 50%, rgba(255,255,255,0) 60%) no-repeat,
-    linear-gradient(100deg, var(--text) 30%, rgba(var(--accent-rgb), .95) 90%);
-  background-size: 260% 100%, 100% 100%;
-  background-position: 220% 0, 0 0;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: splashSheen 1.1s var(--ease-out) .9s both;
-}
-@keyframes splashSheen {
-  from { background-position: 220% 0, 0 0; }
-  to { background-position: -120% 0, 0 0; }
-}
-.splash-brand span {
-  opacity: 0; transform: translateY(10px);
-  animation: splashLetter .6s var(--ease-out) forwards;
-  animation-delay: calc(.34s + var(--i, 0) * .055s);
-}
-.splash-brand .gap { width: .38em; animation: none; opacity: 1; }
-@keyframes splashLetter { to { opacity: 1; transform: none; } }
-
 .splash-sub {
-  font-size: 11px; color: var(--sub); padding-left: .5em;
-  opacity: 0; animation: splashSub .85s var(--ease-out) .7s both;
+  font-size: 11px; letter-spacing: .62em; padding-left: .62em; color: var(--sub);
+  opacity: 0; animation: splashFade .8s ease .8s forwards;
 }
-@keyframes splashSub {
-  from { opacity: 0; letter-spacing: .3em; }
-  to { opacity: 1; letter-spacing: .5em; }
-}
-
 /* Loader: five thin bars pulsing like a resting equalizer. */
 .splash-eq {
   display: flex; align-items: flex-end; gap: 4px; height: 15px;
@@ -1651,7 +1540,7 @@ body.light .splash-earthshine { fill: #3a2f52; }
 .splash-eq i:nth-child(4) { animation-duration: .95s; animation-delay: .16s; }
 .splash-eq i:nth-child(5) { animation-duration: 1.1s; animation-delay: .08s; }
 @keyframes splashEq { 0%, 100% { transform: scaleY(.26); } 45% { transform: scaleY(1); } }
-
+@keyframes splashRise { from { opacity: 0; transform: translateY(14px) scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes splashFade { to { opacity: 1; } }
 
 /* Slim accent-tinted scrollbars (vertical only; horizontal is hidden):

@@ -203,6 +203,7 @@ export function renderSettingsPage(deps) {
     });
     startRow.appendChild(b);
   }
+  toggle(general, 'スプラッシュアニメーションを表示', st.showSplash === true, (v) => { st.showSplash = v; saveSettingsPatch({ showSplash: v }); });
   const themeRow = row(general, 'テーマ');
   for (const [mode, label] of [['dark', 'ダーク'], ['light', 'ライト'], ['system', '自動（OS連動）']]) {
     const b = document.createElement('button');
