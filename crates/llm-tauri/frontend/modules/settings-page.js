@@ -322,8 +322,9 @@ export function renderSettingsPage(deps) {
   accentRow.append(colorInp, accentReset);
   const dlRow = row(general, 'ダウンロード先');
   const dlLabel = document.createElement('span');
-  dlLabel.className = 's-val';
+  dlLabel.className = 's-val dl-path';
   dlLabel.textContent = st.downloadDir || 'ミュージック / LunarMusic（既定）';
+  dlLabel.title = st.downloadDir || '';
   const dlBtn = document.createElement('button');
   dlBtn.type = 'button';
   dlBtn.className = 'chip';
@@ -334,6 +335,7 @@ export function renderSettingsPage(deps) {
       st.downloadDir = res.dir;
       saveSettingsPatch({ downloadDir: res.dir });
       dlLabel.textContent = res.dir;
+      dlLabel.title = res.dir;
     }
   });
   dlRow.append(dlLabel, dlBtn);
