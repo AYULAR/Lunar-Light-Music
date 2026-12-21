@@ -85,6 +85,9 @@ test('Tauri capability grants stay scoped to the main window', () => {
   for (const perm of cap.permissions) {
     assert.ok(!perm.startsWith('fs:'), `unexpected fs permission: ${perm}`);
     assert.ok(!perm.includes('shell'), `unexpected shell permission: ${perm}`);
-    assert.ok(!perm.includes('dialog'), `unexpected dialog permission: ${perm}`);
+    assert.ok(
+      !perm.startsWith('dialog:') || perm === 'dialog:allow-open',
+      `unexpected dialog permission: ${perm}`,
+    );
   }
 });

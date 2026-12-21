@@ -11,7 +11,7 @@ use llm_ytm::cookies::{
     bare_playlist_id, fetch_up_next_public, import_cookies_from_browser, AuthenticatedYtmClient,
     CookieJar, NetscapeCookie,
 };
-use llm_ytm::download::resolve_download_dir;
+use llm_ytm::download::{default_download_dir, resolve_download_dir};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
@@ -1906,10 +1906,40 @@ pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value
     get_settings(state)
 }
 
-#[tauri::command]
-pub fn pick_download_dir(state: State<'_, Arc<TauriAppState>>) -> Value {
-    let dir = state.inner.lock().unwrap().settings.download_dir.clone();
-    json!({ "ok": true, "dir": dir })
+#[tauri::command(async)]
+pub async fn pick_download_dir(
+    app: AppHandle,
+    state: State<'_, Arc<TauriAppState>>,
+) -> Result<Value, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let current = state.inner.lock().unwrap().settings.download_dir.clone();
+    let start_dir = if current.trim().is_empty() {
+        default_download_dir()
+    } else {
+        PathBuf::from(&current)
+    };
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("ダウンロード先フォルダを選択")
+        .set_directory(start_dir)
+        .blocking_pick_folder();
+    match picked {
+        None => Ok(json!({ "ok": true, "dir": current, "cancelled": true })),
+        Some(fp) => match fp.into_path() {
+            Ok(p) => {
+                let dir = p.to_string_lossy().to_string();
+                {
+                    let mut g = state.inner.lock().unwrap();
+                    g.settings.download_dir = dir.clone();
+                }
+                save_settings_and_apply(&state);
+                Ok(json!({ "ok": true, "dir": dir }))
+            }
+            Err(e) => Err(e.to_string()),
+        },
+    }
 }
 
 #[tauri::command]

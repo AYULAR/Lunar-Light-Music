@@ -173,6 +173,7 @@ fn main() {
     let verify_login_url = std::env::var("LLM_VERIFY_LOGIN_WINDOW").ok();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Arc::clone(&app_state))
         .invoke_handler(tauri::generate_handler![
             commands::player_toggle,
