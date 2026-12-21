@@ -2106,9 +2106,16 @@ pub fn ui_hidden(state: State<'_, Arc<TauriAppState>>, hidden: bool) {
 
 #[tauri::command]
 pub fn window_show(app: AppHandle) {
+    crate::startup_trace("frontend showWindow (page painted)");
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
     }
+}
+
+/// Frontend startup diagnostics: forwards a perf mark to the startup trace.
+#[tauri::command]
+pub fn startup_mark(label: String) {
+    crate::startup_trace(&format!("frontend: {label}"));
 }
 
 #[tauri::command]

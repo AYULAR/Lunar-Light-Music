@@ -4,6 +4,23 @@
   <meta charset="utf-8">
   <title>Lunar Light Music</title>
   <link rel="stylesheet" href="style.css">
+  <!-- modulepreload: ESM discovers imports only while parsing each file,
+       which serializes the fetch chain. Hints start every fetch up front so
+       the first frame is not gated on ~15 sequential tauri:// round trips. -->
+  <link rel="modulepreload" href="renderer.js">
+  <link rel="modulepreload" href="modules/utils.js">
+  <link rel="modulepreload" href="modules/keybindings.js">
+  <link rel="modulepreload" href="modules/ambient.js">
+  <link rel="modulepreload" href="modules/modal.js">
+  <link rel="modulepreload" href="modules/visualizer.js">
+  <link rel="modulepreload" href="modules/settings-page.js">
+  <link rel="modulepreload" href="modules/stats-page.js">
+  <link rel="modulepreload" href="modules/lyrics-panel.js">
+  <link rel="modulepreload" href="modules/queue-panel.js">
+  <link rel="modulepreload" href="modules/player-controls.js">
+  <link rel="modulepreload" href="modules/library-views.js">
+  <link rel="modulepreload" href="modules/custom-select.js">
+  <link rel="modulepreload" href="modules/smooth-scroll.js">
 </head>
 <body>
   <script>
@@ -12,6 +29,7 @@
       document.documentElement.style.backgroundColor = isLight ? '#efedf6' : '#0d0c13';
       if (isLight) document.body.classList.add('light');
     } catch {}
+    window.__BOOT_T0 = performance.now();
   </script>
   <div id="splash" aria-hidden="true" hidden>
     <div class="splash-inner">

@@ -8,7 +8,7 @@ mod stats_session;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use llm_api::{
@@ -42,7 +42,20 @@ type PlayerStateSig = (
     i32,
 );
 
+/// Process start instant for opt-in startup tracing (`LLM_STARTUP_TRACE=1`).
+pub(crate) static APP_START: OnceLock<Instant> = OnceLock::new();
+
+/// Prints milliseconds since process start when `LLM_STARTUP_TRACE=1` is set.
+pub(crate) fn startup_trace(msg: &str) {
+    if std::env::var_os("LLM_STARTUP_TRACE").is_some() {
+        let ms = APP_START.get_or_init(Instant::now).elapsed().as_millis();
+        eprintln!("[startup] {ms:>5}ms  {msg}");
+    }
+}
+
 fn main() {
+    let _ = APP_START.set(Instant::now());
+    startup_trace("main entry");
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -67,6 +80,7 @@ fn main() {
             .as_ref()
             .and_then(|s| s.load())
             .is_some();
+    startup_trace("stores + settings loaded");
 
     if std::env::var_os("LLM_VERIFY_LIGHTWEIGHT").is_some() {
         initial_settings.lightweight_mode = true;
@@ -81,6 +95,7 @@ fn main() {
         .ok()
         .map(Arc::new);
     let ytm = YtmClient::new().expect("Failed to initialize RustyPipe client");
+    startup_trace("YtmClient (RustyPipe) built");
     let resolver = Arc::new(YtDlpResolver::with_cookies(None));
     let engine = match audio_cache {
         Some(ref cache) => AudioEngine::with_cache(
@@ -96,6 +111,7 @@ fn main() {
     engine.set_volume(initial_settings.volume);
     engine.apply_dsp_settings(initial_settings.dsp_settings());
     engine.set_preferred_codec(initial_settings.preferred_codec);
+    startup_trace("AudioEngine built (output device opened)");
 
     let updater = UpdateController::new(env!("CARGO_PKG_VERSION").to_string());
     let should_check_updates = initial_settings.auto_check_updates
@@ -175,6 +191,7 @@ fn main() {
     let exit_state = Arc::clone(&app_state);
     let verify_login_url = std::env::var("LLM_VERIFY_LOGIN_WINDOW").ok();
 
+    startup_trace("pre-builder (state, API server ready)");
     tauri::Builder::default()
         // Must be first: a second launch hands off to the running instance
         // (focusing its window) and exits before doing any app work.
@@ -272,6 +289,7 @@ fn main() {
             commands::viz_active,
             commands::ui_hidden,
             commands::window_show,
+            commands::startup_mark,
             commands::window_mini_mode,
             commands::sleep_timer_set_minutes,
             commands::sleep_timer_set_track_end,
@@ -294,6 +312,7 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            startup_trace("setup begin (webview created)");
 
             // Match native WebView background to saved theme before showing to prevent white flash.
             if let Some(win) = app.get_webview_window("main") {
@@ -782,6 +801,7 @@ fn main() {
                 }
             });
 
+            startup_trace("setup end (background threads spawned)");
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -789,6 +809,9 @@ fn main() {
         .run(move |_app, event| {
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
                 exit_state.save_playback_state_now();
+            }
+            if matches!(event, RunEvent::Ready) {
+                startup_trace("event loop ready (window mapped)");
             }
         });
 }

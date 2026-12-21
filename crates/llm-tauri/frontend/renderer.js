@@ -20,6 +20,20 @@ import { createGlassSelect } from './modules/custom-select.js';
 import { installSmoothWheelScroll } from './modules/smooth-scroll.js';
 
 installSmoothWheelScroll();
+/* Startup diagnostics: forwards perf marks to the Rust startup trace
+   (visible with LLM_STARTUP_TRACE=1). Fire-and-forget, near-zero cost. */
+function traceMark(label) {
+  try {
+    const api = window.lunar && typeof window.lunar.startupMark === 'function'
+      ? window.lunar.startupMark(label)
+      : null;
+    if (api && typeof api.then === 'function') api.catch(() => {});
+  } catch {
+    /* diagnostics are best-effort */
+  }
+}
+const bootMs = () => Math.round(performance.now() - (window.__BOOT_T0 || 0));
+traceMark('modules evaluated +' + bootMs() + 'ms');
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -2043,6 +2057,7 @@ if (startView === 'library') {
 window.lunar.getSettings().then((st) => {
   applyAllSettings(st);
   decideSplash(st);
+  traceMark('settings applied +' + bootMs() + 'ms');
   if (!startView && st && st.startView === 'player' && currentView === 'page' && currentNav && currentNav.kind === 'home') {
     openExpanded();
   }
@@ -2050,9 +2065,7 @@ window.lunar.getSettings().then((st) => {
 
 requestAnimationFrame(() => {
   requestAnimationFrame(() => {
-    if (window.lunar && typeof window.lunar.showWindow === 'function') {
-      window.lunar.showWindow().catch(() => {});
-    }
+    traceMark('first paint gate +' + bootMs() + 'ms');
   });
 });
 
