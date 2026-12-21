@@ -8,6 +8,17 @@ on:
 permissions:
   contents: write
 
+# Pinned bundled-tool versions and SHA-256 digests.
+# Bump deliberately: update the version and recompute the digests from the
+# upstream release page (yt-dlp asset digests / ffmpeg .sha256 sidecar).
+env:
+  YTDLP_VERSION: "2026.12.12"
+  YTDLP_EXE_SHA256: "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6"
+  YTDLP_LINUX_SHA256: "57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a"
+  YTDLP_MACOS_SHA256: "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619"
+  FFMPEG_WIN_VERSION: "9.0.2"
+  FFMPEG_WIN_SHA256: "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
+
 jobs:
   build:
     strategy:
@@ -66,26 +77,32 @@ jobs:
         shell: bash
         run: |
           mkdir -p crates/llm-tauri/resources/yt-dlp
+          if [ "$RUNNER_OS" = "Windows" ]; then PY=python; else PY=python3; fi
+          verify_sha256() {
+            "$PY" -c "import hashlib,sys; d=hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest(); print(sys.argv[1], d); sys.exit(0 if d==sys.argv[2] else 1)" "$1" "$2"
+          }
           if [ "$RUNNER_OS" = "Windows" ]; then
             curl -L --fail --retry 5 --retry-delay 3 --retry-all-errors \
-              "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${{ matrix.yt_dlp_asset }}" \
+              "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/${{ matrix.yt_dlp_asset }}" \
               -o "crates/llm-tauri/resources/yt-dlp/${{ matrix.yt_dlp_name }}"
+            verify_sha256 "crates/llm-tauri/resources/yt-dlp/${{ matrix.yt_dlp_name }}" "$YTDLP_EXE_SHA256"
             curl -L --fail --retry 5 --retry-delay 3 --retry-all-errors \
-              "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" \
-              -o ffmpeg.zip || \
-            curl -L --fail --retry 5 --retry-delay 3 --retry-all-errors \
-              "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" \
+              "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-${FFMPEG_WIN_VERSION}-essentials_build.zip" \
               -o ffmpeg.zip
+            verify_sha256 "ffmpeg.zip" "$FFMPEG_WIN_SHA256"
             python -c "import zipfile; z=zipfile.ZipFile('ffmpeg.zip'); n=[x for x in z.namelist() if x.endswith('/bin/ffmpeg.exe')][0]; open('crates/llm-tauri/resources/yt-dlp/ffmpeg.exe','wb').write(z.read(n))"
           elif [ "$RUNNER_OS" = "Linux" ]; then
             curl -L --fail --retry 5 --retry-delay 3 --retry-all-errors \
-              "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${{ matrix.yt_dlp_asset }}" \
+              "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/${{ matrix.yt_dlp_asset }}" \
               -o "crates/llm-tauri/resources/yt-dlp/${{ matrix.yt_dlp_name }}"
+            verify_sha256 "crates/llm-tauri/resources/yt-dlp/${{ matrix.yt_dlp_name }}" "$YTDLP_LINUX_SHA256"
+            # ffmpeg for Linux/macOS comes from the build image (apt/brew), not a download.
             cp "$(which ffmpeg)" crates/llm-tauri/resources/yt-dlp/ffmpeg
           else
             curl -L --fail --retry 5 --retry-delay 3 --retry-all-errors \
-              "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${{ matrix.yt_dlp_asset }}" \
+              "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/${{ matrix.yt_dlp_asset }}" \
               -o "crates/llm-tauri/resources/yt-dlp/${{ matrix.yt_dlp_name }}"
+            verify_sha256 "crates/llm-tauri/resources/yt-dlp/${{ matrix.yt_dlp_name }}" "$YTDLP_MACOS_SHA256"
             cp "$(brew --prefix ffmpeg)/bin/ffmpeg" crates/llm-tauri/resources/yt-dlp/ffmpeg
           fi
           chmod +x crates/llm-tauri/resources/yt-dlp/* || true
