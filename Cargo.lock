@@ -2584,7 +2584,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "llm-api"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "llm-core",
@@ -2597,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "llm-audio"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cpal",
  "libc",
@@ -2614,14 +2614,14 @@ dependencies = [
 
 [[package]]
 name = "llm-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "llm-storage"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -2634,7 +2634,7 @@ dependencies = [
 
 [[package]]
 name = "llm-tauri"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -2657,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "llm-ytm"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dirs 6.0.0",
  "llm-core",
