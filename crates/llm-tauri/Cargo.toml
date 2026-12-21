@@ -19,6 +19,7 @@ llm-storage = { path = "../llm-storage" }
 llm-api = { path = "../llm-api" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

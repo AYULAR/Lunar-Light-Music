@@ -174,6 +174,34 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state != tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        return;
+                    }
+                    use tauri_plugin_global_shortcut::Code;
+                    let state = app.state::<Arc<TauriAppState>>();
+                    match shortcut.key {
+                        Code::MediaPlayPause => {
+                            state.handle_api_command(ApiCommand::TogglePlay)
+                        }
+                        Code::MediaTrackNext => {
+                            state.handle_api_command(ApiCommand::Next)
+                        }
+                        Code::MediaTrackPrevious => {
+                            if state.engine.snapshot().position_secs > 3.0 {
+                                state.engine.seek(0.0);
+                            } else {
+                                state.handle_api_command(ApiCommand::Previous);
+                            }
+                        }
+                        Code::MediaStop => state.handle_api_command(ApiCommand::Pause),
+                        _ => {}
+                    }
+                })
+                .build(),
+        )
         .manage(Arc::clone(&app_state))
         .invoke_handler(tauri::generate_handler![
             commands::player_toggle,
@@ -260,6 +288,11 @@ fn main() {
                 };
                 let _ = win.set_background_color(Some(bg));
             }
+            // Register OS media keys if the user enabled them.
+            if bg_state.inner.lock().unwrap().settings.media_keys {
+                commands::sync_media_key_registration(&handle, true);
+            }
+
             // Safety net: ensure main window becomes visible even if frontend script fails early.
             let show_handle = handle.clone();
             std::thread::spawn(move || {

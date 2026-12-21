@@ -1640,8 +1640,40 @@ pub fn get_settings(state: State<'_, Arc<TauriAppState>>) -> Value {
     settings_to_js(&g.settings)
 }
 
+/// OS media keys handled when the `mediaKeys` setting is enabled.
+const MEDIA_KEYS: [&str; 4] = [
+    "MediaPlayPause",
+    "MediaTrackNext",
+    "MediaTrackPrevious",
+    "MediaStop",
+];
+
+/// Registers/unregisters the global media keys according to the setting.
+/// Best-effort: on Wayland compositors without global-shortcut support the
+/// registration fails and is logged; playback controls keep working in-app.
+pub fn sync_media_key_registration(app: &AppHandle, enabled: bool) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+    let gs = app.global_shortcut();
+    if enabled {
+        for key in MEDIA_KEYS {
+            if !gs.is_registered(key) {
+                if let Err(e) = gs.register(key) {
+                    eprintln!("[llm] media key {} registration failed: {}", key, e);
+                }
+            }
+        }
+    } else {
+        for key in MEDIA_KEYS {
+            if gs.is_registered(key) {
+                let _ = gs.unregister(key);
+            }
+        }
+    }
+}
+
 #[tauri::command(async)]
-pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value {
+pub fn set_settings(app: AppHandle, state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value {
     {
         let mut g = state.inner.lock().unwrap();
         if let Some(obj) = patch.as_object() {
@@ -1903,6 +1935,8 @@ pub fn set_settings(state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value
         }
     }
     save_settings_and_apply(&state);
+    let media_keys_enabled = state.inner.lock().unwrap().settings.media_keys;
+    sync_media_key_registration(&app, media_keys_enabled);
     get_settings(state)
 }
 
