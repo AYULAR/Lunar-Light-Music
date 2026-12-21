@@ -1640,7 +1640,9 @@ pub fn get_settings(state: State<'_, Arc<TauriAppState>>) -> Value {
     settings_to_js(&g.settings)
 }
 
-/// OS media keys handled when the `mediaKeys` setting is enabled.
+/// OS media keys handled when the `mediaKeys` setting is enabled
+/// (global-shortcut platforms; Linux uses MPRIS instead).
+#[cfg(not(target_os = "linux"))]
 const MEDIA_KEYS: [&str; 4] = [
     "MediaPlayPause",
     "MediaTrackNext",
@@ -1648,26 +1650,52 @@ const MEDIA_KEYS: [&str; 4] = [
     "MediaStop",
 ];
 
-/// Registers/unregisters the global media keys according to the setting.
-/// Best-effort: on Wayland compositors without global-shortcut support the
-/// registration fails and is logged; playback controls keep working in-app.
+/// Registers/unregisters OS media keys according to the setting.
+///
+/// Linux uses MPRIS on the session D-Bus (Wayland routes media keys to the
+/// MPRIS player; the global-hotkey backend is X11-only and would silently
+/// do nothing there). Windows/macOS use global shortcut grabs.
 pub fn sync_media_key_registration(app: &AppHandle, enabled: bool) {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    #[cfg(target_os = "linux")]
+    {
+        sync_mpris_registration(app, enabled);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-    let gs = app.global_shortcut();
-    if enabled {
-        for key in MEDIA_KEYS {
-            if !gs.is_registered(key) {
-                if let Err(e) = gs.register(key) {
-                    eprintln!("[llm] media key {} registration failed: {}", key, e);
+        let gs = app.global_shortcut();
+        if enabled {
+            for key in MEDIA_KEYS {
+                if !gs.is_registered(key) {
+                    if let Err(e) = gs.register(key) {
+                        eprintln!("[llm] media key {} registration failed: {}", key, e);
+                    }
+                }
+            }
+        } else {
+            for key in MEDIA_KEYS {
+                if gs.is_registered(key) {
+                    let _ = gs.unregister(key);
                 }
             }
         }
-    } else {
-        for key in MEDIA_KEYS {
-            if gs.is_registered(key) {
-                let _ = gs.unregister(key);
-            }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn sync_mpris_registration(app: &AppHandle, enabled: bool) {
+    use tauri::Manager;
+
+    let state: Arc<TauriAppState> = app.state::<Arc<TauriAppState>>().inner().clone();
+    let mut slot = state.mpris_task.lock().unwrap();
+    let alive = slot.as_ref().is_some_and(|h| !h.is_finished());
+    if enabled && !alive {
+        let handle = state.rt.spawn(crate::mpris::serve(state.clone()));
+        *slot = Some(handle.abort_handle());
+    } else if !enabled {
+        if let Some(h) = slot.take() {
+            h.abort();
         }
     }
 }

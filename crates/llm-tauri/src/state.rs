@@ -72,6 +72,8 @@ pub struct TauriAppState {
     pub _sponsorblock: SponsorBlockClient,
     pub lastfm: Mutex<LastfmController>,
     pub discord_status: Arc<Mutex<String>>,
+    /// Abort handle of the MPRIS D-Bus service task (Linux media keys).
+    pub mpris_task: Mutex<Option<tokio::task::AbortHandle>>,
     pub inner: Mutex<InnerState>,
 }
 

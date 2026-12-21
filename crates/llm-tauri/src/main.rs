@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+#[cfg(target_os = "linux")]
+mod mpris;
 mod state;
 mod stats_session;
 
@@ -122,6 +124,7 @@ fn main() {
         _sponsorblock: SponsorBlockClient::new(),
         lastfm: Mutex::new(LastfmController::new()),
         discord_status,
+        mpris_task: Mutex::new(None),
         inner: Mutex::new(InnerState {
             settings: initial_settings.clone(),
             queue: QueueState::new(),
