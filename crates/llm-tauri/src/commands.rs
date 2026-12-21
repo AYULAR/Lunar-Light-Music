@@ -2069,22 +2069,91 @@ pub fn updater_open_release(state: State<'_, Arc<TauriAppState>>) -> Value {
 
 #[tauri::command(async)]
 pub fn lastfm_status(state: State<'_, Arc<TauriAppState>>) -> Value {
-    let g = state.inner.lock().unwrap();
+    let (connected, username) = {
+        let g = state.inner.lock().unwrap();
+        (
+            !g.settings.lastfm_session_key.is_empty(),
+            g.settings.lastfm_username.clone(),
+        )
+    };
+    let ctrl = state.lastfm.lock().unwrap().status();
     json!({
-        "connected": !g.settings.lastfm_session_key.is_empty(),
-        "username": g.settings.lastfm_username,
-        "pendingAuth": false
+        "connected": connected,
+        "username": username,
+        "pendingAuth": ctrl.pending_auth,
+        "lastError": ctrl.last_error,
+        "lastScrobbled": ctrl.last_scrobbled,
     })
 }
 
-#[tauri::command(async)]
-pub fn lastfm_auth_start() -> Value {
-    json!({ "ok": false, "error": "Last.fm API キー未設定" })
+/// Polls a Last.fm auth result slot until the spawned task fills it or the
+/// deadline passes. The underlying HTTP client times out at 8s, so 10s is ample.
+fn wait_lastfm_slot<T: Clone>(
+    slot: &std::sync::Arc<std::sync::Mutex<Option<Result<T, String>>>>,
+) -> Option<Result<T, String>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(res) = slot.lock().unwrap().clone() {
+            return Some(res);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 #[tauri::command(async)]
-pub fn lastfm_auth_complete() -> Value {
-    json!({ "ok": false, "error": "Last.fm API キー未設定" })
+pub fn lastfm_auth_start(state: State<'_, Arc<TauriAppState>>) -> Value {
+    let (api_key, secret) = {
+        let g = state.inner.lock().unwrap();
+        (
+            g.settings.lastfm_api_key.clone(),
+            g.settings.lastfm_api_secret.clone(),
+        )
+    };
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    state
+        .lastfm
+        .lock()
+        .unwrap()
+        .start_auth(&state.rt, api_key, secret, Arc::clone(&slot));
+    match wait_lastfm_slot(&slot) {
+        Some(Ok(url)) => json!({ "ok": true, "pendingAuth": true, "url": url }),
+        Some(Err(e)) => json!({ "ok": false, "error": e }),
+        None => json!({ "ok": false, "error": "認証トークンの取得がタイムアウトしました" }),
+    }
+}
+
+#[tauri::command(async)]
+pub fn lastfm_auth_complete(state: State<'_, Arc<TauriAppState>>) -> Value {
+    let (api_key, secret) = {
+        let g = state.inner.lock().unwrap();
+        (
+            g.settings.lastfm_api_key.clone(),
+            g.settings.lastfm_api_secret.clone(),
+        )
+    };
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    state
+        .lastfm
+        .lock()
+        .unwrap()
+        .complete_auth(&state.rt, api_key, secret, Arc::clone(&slot));
+    match wait_lastfm_slot(&slot) {
+        Some(Ok((session_key, username))) => {
+            {
+                let mut g = state.inner.lock().unwrap();
+                g.settings.lastfm_session_key = session_key;
+                g.settings.lastfm_username = username.clone();
+                g.settings.lastfm_enabled = true;
+            }
+            save_settings_and_apply(&state);
+            json!({ "ok": true, "username": username })
+        }
+        Some(Err(e)) => json!({ "ok": false, "error": e }),
+        None => json!({ "ok": false, "error": "セッション取得がタイムアウトしました" }),
+    }
 }
 
 #[tauri::command(async)]
@@ -2095,6 +2164,7 @@ pub fn lastfm_disconnect(state: State<'_, Arc<TauriAppState>>) -> Value {
         g.settings.lastfm_username.clear();
         g.settings.lastfm_enabled = false;
     }
+    state.lastfm.lock().unwrap().disconnect();
     save_settings_and_apply(&state);
     json!({ "ok": true })
 }

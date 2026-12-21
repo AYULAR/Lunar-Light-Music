@@ -70,7 +70,7 @@ pub struct TauriAppState {
     pub updater: UpdateController,
     pub download_mgr: DownloadManager,
     pub _sponsorblock: SponsorBlockClient,
-    pub _lastfm: LastfmController,
+    pub lastfm: Mutex<LastfmController>,
     pub discord_status: Arc<Mutex<String>>,
     pub inner: Mutex<InnerState>,
 }

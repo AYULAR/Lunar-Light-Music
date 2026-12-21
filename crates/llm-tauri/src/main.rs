@@ -120,7 +120,7 @@ fn main() {
         updater,
         download_mgr: DownloadManager::new(),
         _sponsorblock: SponsorBlockClient::new(),
-        _lastfm: LastfmController::new(),
+        lastfm: Mutex::new(LastfmController::new()),
         discord_status,
         inner: Mutex::new(InnerState {
             settings: initial_settings.clone(),
@@ -492,6 +492,15 @@ fn main() {
                         discord_track,
                         snap.status == PlaybackStatus::Paused,
                         snap.position_secs,
+                        snap.duration_secs,
+                    );
+
+                    // Last.fm scrobbling (now-playing at >=3s, scrobble at threshold)
+                    state_arc.lastfm.lock().unwrap().on_tick(
+                        &state_arc.rt,
+                        &discord_settings,
+                        snap.current_track.as_ref(),
+                        is_playing,
                         snap.duration_secs,
                     );
 

@@ -209,7 +209,12 @@ impl LastfmController {
                         "https://www.last.fm/api/auth/?api_key={}&token={}",
                         key, token
                     );
+                    #[cfg(target_os = "linux")]
                     let _ = Command::new("xdg-open").arg(&url).spawn();
+                    #[cfg(target_os = "macos")]
+                    let _ = Command::new("open").arg(&url).spawn();
+                    #[cfg(target_os = "windows")]
+                    let _ = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
                     *on_done.lock().unwrap() = Some(Ok(url));
                 }
                 Err(err) => {
