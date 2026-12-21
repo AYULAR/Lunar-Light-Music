@@ -38,8 +38,8 @@ pub struct InnerState {
     pub auth_jar: Option<CookieJar>,
     pub auth_ytm: Option<AuthenticatedYtmClient>,
     pub auth_meta: Option<AuthMeta>,
-    pub muted: bool,
-    pub _pre_mute_vol: f32,
+    // Mute state lives solely in the audio engine's shared control; it is read
+    // back via `engine.snapshot().muted` when building state payloads.
     pub viz_active: bool,
     pub ui_hidden: bool,
     pub ab_loop: Option<(f64, f64)>,
@@ -240,7 +240,7 @@ impl TauriAppState {
             position_secs: snap.position_secs,
             duration_secs: snap.duration_secs,
             volume: snap.volume,
-            muted: g.muted,
+            muted: snap.muted,
             shuffle: g.queue.shuffle,
             repeat: g.queue.repeat,
             liked: !video_id.is_empty() && g.liked_ids.contains(video_id),
@@ -289,12 +289,9 @@ impl TauriAppState {
                 self.engine.set_muted(v <= 0.001);
                 let mut g = self.inner.lock().unwrap();
                 g.settings.volume = v;
-                g.muted = v <= 0.001;
             }
             ApiCommand::ToggleMute => {
                 self.engine.toggle_mute();
-                let mut g = self.inner.lock().unwrap();
-                g.muted = !g.muted;
             }
             ApiCommand::ToggleShuffle => {
                 let mut g = self.inner.lock().unwrap();

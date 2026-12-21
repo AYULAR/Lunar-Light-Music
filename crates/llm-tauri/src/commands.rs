@@ -321,8 +321,6 @@ pub fn player_speed(state: State<'_, Arc<TauriAppState>>, rate: f32) {
 #[tauri::command(async)]
 pub fn player_mute(state: State<'_, Arc<TauriAppState>>) {
     state.engine.toggle_mute();
-    let mut g = state.inner.lock().unwrap();
-    g.muted = !g.muted;
 }
 
 #[tauri::command(async)]
@@ -342,7 +340,6 @@ pub fn player_volume(state: State<'_, Arc<TauriAppState>>, vol: f32) {
     state.engine.set_muted(v <= 0.001);
     let mut g = state.inner.lock().unwrap();
     g.settings.volume = v;
-    g.muted = v <= 0.001;
     g.settings_dirty_at = Some(Instant::now());
 }
 

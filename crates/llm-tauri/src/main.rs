@@ -128,8 +128,6 @@ fn main() {
             auth_jar: None,
             auth_ytm: None,
             auth_meta,
-            muted: false,
-            _pre_mute_vol: 0.8,
             viz_active: false,
             ui_hidden: false,
             ab_loop: None,
