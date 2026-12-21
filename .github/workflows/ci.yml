@@ -86,4 +86,6 @@ jobs:
 
       - name: Frontend unit and contract tests
         if: matrix.full
-        run: node --test tests/frontend/
+        # Shell-expanded file list: newer Node dropped directory args to
+        # --test (v22.24 tries to load the directory as a module).
+        run: node --test tests/frontend/*.test.mjs
