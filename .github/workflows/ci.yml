@@ -38,6 +38,13 @@ jobs:
       - name: Rust cache
         uses: swatinem/rust-cache@v2
 
+      # The ubuntu-22.04 image's default `node` is v18, which cannot load the
+      # frontend ESM modules from tests (no syntax detection there).
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Install Linux dependencies
         if: matrix.os == 'ubuntu-22.04'
         run: |
