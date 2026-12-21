@@ -603,20 +603,21 @@ fn main() {
                     }
 
                     // "Up next" card: announce the queued next track once when
-                    // playback enters its final 12 seconds (frontend hides it
+                    // playback enters its final 5 seconds (frontend hides it
                     // again on seek-back/track change; leaving the window
-                    // re-arms the announcement here).
+                    // re-arms the announcement here). Suppressed under shuffle,
+                    // where the actual next track is not knowable in advance.
                     if discord_settings.notify_next_up {
                         let remaining = snap.duration_secs - snap.position_secs;
-                        if remaining > 12.0 || remaining <= 0.0 || snap.duration_secs <= 0.0 {
+                        if remaining > 5.0 || remaining <= 0.0 || snap.duration_secs <= 0.0 {
                             last_nextup_sig = None;
                         } else if is_playing {
                             if let Some(cur) = snap.current_track.as_ref() {
-                                let next_t = {
+                                let (next_t, shuffled) = {
                                     let g = state_arc.inner.lock().unwrap();
-                                    g.queue.peek_next().cloned()
+                                    (g.queue.peek_next().cloned(), g.queue.shuffle)
                                 };
-                                if let Some(nt) = next_t.filter(|t| t.id != cur.id) {
+                                if let Some(nt) = next_t.filter(|t| !shuffled && t.id != cur.id) {
                                     let sig = (cur.id.clone(), nt.id.clone());
                                     if last_nextup_sig.as_ref() != Some(&sig) {
                                         last_nextup_sig = Some(sig);

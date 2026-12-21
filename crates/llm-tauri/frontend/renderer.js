@@ -254,7 +254,7 @@ function applyAmbientClock(on) {
 function applyMoonPhase(on) {
   document.body.classList.toggle('hide-moon', !on);
 }
-startAmbientClock(
+const refreshAmbientClock = startAmbientClock(
   document.getElementById('ambientTime'),
   document.getElementById('ambientDate'),
   () => document.body.classList.contains('expanded') && !lowPowerSetting && !document.hidden
@@ -398,6 +398,7 @@ function openExpanded() {
   if (expandedCloseTimer) { clearTimeout(expandedCloseTimer); expandedCloseTimer = null; }
   document.body.classList.remove('closing');
   document.body.classList.add('expanded');
+  refreshAmbientClock();
   if (duration > 0) {
     const est = estimatedPositionSec();
     const pct = (est / duration) * 100;
@@ -1568,7 +1569,7 @@ window.lunar.onState((s) => {
   // reporting the previous track; don't let it overwrite the optimistic
   // title/artwork/progress that were shown instantly on click.
   if (!els.nextUp.hidden && nextUpFromId && s.videoId && s.videoId !== nextUpFromId) hideNextUp();
-  else if (!els.nextUp.hidden && s.duration && s.currentTime < s.duration - 12) hideNextUp();
+  else if (!els.nextUp.hidden && s.duration && s.currentTime < s.duration - 5) hideNextUp();
   if (s.title && !staleForPending) { setTrackTitle(s.title); els.miniTitle.textContent = s.title; currentTitleText = s.title; }
   if (s.artist && !staleForPending) { els.artist.textContent = s.artist; els.miniArtist.textContent = s.artist; currentArtistText = s.artist; }
   if (!staleForPending) {

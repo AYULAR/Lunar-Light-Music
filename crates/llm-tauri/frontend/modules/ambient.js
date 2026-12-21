@@ -29,13 +29,16 @@ export function startAmbientClock(ambientTimeEl, ambientDateEl, shouldUpdate = (
     }
   }
   update();
-  const id = setInterval(update, 15000);
+  setInterval(update, 15000);
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) update();
     });
   }
-  return id;
+  // Returned so callers can refresh immediately (e.g. when the expanded
+  // player opens); the initial update is gated by shouldUpdate, so a clock
+  // started while collapsed would otherwise stay blank until the next tick.
+  return update;
 }
 
 /* Tonight's moon phase (astronomical approximation). */
