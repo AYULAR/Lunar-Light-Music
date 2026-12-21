@@ -10,6 +10,9 @@ use tokio::runtime::Handle;
 
 const LASTFM_API_URL: &str = "https://ws.audioscrobbler.com/2.0/";
 
+/// `(session_key, username)` result slot for [`LastfmController::complete_auth`].
+type SessionAuthDoneSlot = Arc<Mutex<Option<Result<(String, String), String>>>>;
+
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for b in input.bytes() {
@@ -223,7 +226,7 @@ impl LastfmController {
         rt: &Handle,
         api_key: String,
         secret: String,
-        on_done: Arc<Mutex<Option<Result<(String, String), String>>>>,
+        on_done: SessionAuthDoneSlot,
     ) {
         let Some(token) = self.pending_token.lock().unwrap().clone() else {
             *on_done.lock().unwrap() = Some(Err(

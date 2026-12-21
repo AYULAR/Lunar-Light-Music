@@ -98,10 +98,10 @@ impl VizAnalyzer {
         for i in 0..VIZ_BANDS {
             let (lo, hi) = self.band_ranges[i];
             let hi_clamped = hi.min(half);
-            let mut sum = 0.0_f32;
-            for j in lo..hi_clamped {
-                sum += self.fft_buf[j].norm() * inv_norm;
-            }
+            let sum: f32 = self.fft_buf[lo..hi_clamped]
+                .iter()
+                .map(|c| c.norm() * inv_norm)
+                .sum();
             bands[i] = (sum * self.eq_norm[i]).min(3.0);
         }
 

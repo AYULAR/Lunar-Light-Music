@@ -812,7 +812,7 @@ pub async fn open_album(state: State<'_, Arc<TauriAppState>>, id: String) -> Res
                     "playAll": play_all,
                     "sections": [{
                         "title": "収録曲",
-                        "items": items.drain(..).collect::<Vec<_>>()
+                        "items": std::mem::take(&mut items)
                     }]
                 }
             }))

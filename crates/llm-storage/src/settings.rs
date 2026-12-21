@@ -138,11 +138,13 @@ mod tests {
         let store = SettingsStore::with_path(path.clone());
         let auth = AuthStore::with_dir_file_only(dir.clone());
 
-        let mut custom = AppSettings::default();
-        custom.api_token = "api-tok-secret".to_string();
-        custom.lastfm_api_key = "lf-key-secret".to_string();
-        custom.lastfm_api_secret = "lf-shared-secret".to_string();
-        custom.lastfm_session_key = "lf-session-secret".to_string();
+        let mut custom = AppSettings {
+            api_token: "api-tok-secret".to_string(),
+            lastfm_api_key: "lf-key-secret".to_string(),
+            lastfm_api_secret: "lf-shared-secret".to_string(),
+            lastfm_session_key: "lf-session-secret".to_string(),
+            ..AppSettings::default()
+        };
         store.save(&custom, &auth).unwrap();
 
         let raw = fs::read_to_string(&path).unwrap();
@@ -184,10 +186,12 @@ mod tests {
         let auth = AuthStore::with_dir_file_only(dir.clone());
 
         // Pre-secrets-split file: secrets still embedded in settings.json.
-        let mut legacy = AppSettings::default();
-        legacy.api_token = "legacy-tok".to_string();
-        legacy.lastfm_session_key = "legacy-session".to_string();
-        legacy.volume = 0.33;
+        let legacy = AppSettings {
+            api_token: "legacy-tok".to_string(),
+            lastfm_session_key: "legacy-session".to_string(),
+            volume: 0.33,
+            ..AppSettings::default()
+        };
         fs::write(&path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
         let loaded = store.load_with_secrets(&auth);

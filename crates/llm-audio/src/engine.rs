@@ -1713,10 +1713,10 @@ fn decode_deck<M: MediaSource + 'static>(
 
         let frames_in = decoded_interleaved.len() / source_channels;
         if let Some(ref mut rs) = resampler {
-            for f in 0..frames_in {
-                for ch in 0..out_channels {
+            for frame in decoded_interleaved.chunks_exact(source_channels) {
+                for (ch, buf) in resample_in.iter_mut().enumerate() {
                     let src_ch = ch.min(source_channels - 1);
-                    resample_in[ch].push(decoded_interleaved[f * source_channels + src_ch]);
+                    buf.push(frame[src_ch]);
                 }
             }
             let needed = rs.input_frames_next();
@@ -1730,9 +1730,11 @@ fn decode_deck<M: MediaSource + 'static>(
                         let out_frames = out_planar[0].len();
                         interleaved_out.clear();
                         interleaved_out.reserve(out_frames * out_channels);
-                        for f in 0..out_frames {
-                            for ch in 0..out_channels {
-                                interleaved_out.push(out_planar[ch][f]);
+                        let mut channel_iters =
+                            out_planar.iter().map(|ch| ch.iter()).collect::<Vec<_>>();
+                        for _ in 0..out_frames {
+                            for it in &mut channel_iters {
+                                interleaved_out.push(it.next().copied().unwrap_or_default());
                             }
                         }
                         emit_processed_chunk(

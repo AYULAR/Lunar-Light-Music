@@ -303,14 +303,10 @@ impl SqliteStore {
             let today = now_local.date_naive();
             let mut cursor = if dates.contains(&today) {
                 Some(today)
-            } else if let Some(yesterday) = today.pred_opt() {
-                if dates.contains(&yesterday) {
-                    Some(yesterday)
-                } else {
-                    None
-                }
             } else {
-                None
+                today
+                    .pred_opt()
+                    .filter(|&yesterday| dates.contains(&yesterday))
             };
             let mut streak = 0u64;
             while let Some(d) = cursor {

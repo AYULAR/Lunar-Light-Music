@@ -79,7 +79,7 @@ impl ChunkedRangeCache {
             if total == 0 {
                 return None;
             }
-            ((total + CHUNK_SIZE - 1) / CHUNK_SIZE) as usize
+            total.div_ceil(CHUNK_SIZE) as usize
         } else {
             state.chunks.len()
         };
@@ -134,14 +134,9 @@ fn next_missing_chunk(state: &CacheState) -> Option<u64> {
     }
     let total_chunks = state
         .total_len
-        .map(|len| (len + CHUNK_SIZE - 1) / CHUNK_SIZE)
+        .map(|len| len.div_ceil(CHUNK_SIZE))
         .unwrap_or(1);
-    for idx in 0..total_chunks {
-        if !state.chunks.contains_key(&idx) {
-            return Some(idx);
-        }
-    }
-    None
+    (0..total_chunks).find(|idx| !state.chunks.contains_key(idx))
 }
 
 pub async fn download_chunks_task(
@@ -314,7 +309,7 @@ pub async fn download_chunks_task(
                 state.priority_chunk = None;
             }
             if let Some(total) = state.total_len {
-                let total_chunks = (total + CHUNK_SIZE - 1) / CHUNK_SIZE;
+                let total_chunks = total.div_ceil(CHUNK_SIZE);
                 if state.chunks.len() as u64 >= total_chunks {
                     state.finished_all = true;
                 }
@@ -352,7 +347,7 @@ impl Read for ChunkedMediaSource {
                 return Ok(0);
             }
             if let Some(ref err) = state.error {
-                return Err(io::Error::new(io::ErrorKind::Other, err.clone()));
+                return Err(io::Error::other(err.clone()));
             }
             if let Some(total) = state.total_len {
                 if self.pos >= total {

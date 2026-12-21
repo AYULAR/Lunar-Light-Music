@@ -164,14 +164,13 @@ mod rubberband_ffi {
             let mut offset = 0;
             while offset < total_frames {
                 let n = (total_frames - offset).min(CHUNK_FRAMES);
-                for c in 0..ch {
-                    self.planar_in[c].clear();
-                    self.planar_in[c].reserve(n);
+                for buf in self.planar_in.iter_mut().take(ch) {
+                    buf.clear();
+                    buf.reserve(n);
                 }
-                for f in 0..n {
-                    let base = (offset + f) * ch;
-                    for c in 0..ch {
-                        self.planar_in[c].push(input[base + c]);
+                for frame in input[offset * ch..(offset + n) * ch].chunks_exact(ch) {
+                    for (buf, sample) in self.planar_in.iter_mut().zip(frame.iter()) {
+                        buf.push(*sample);
                     }
                 }
                 for c in 0..ch {
@@ -199,9 +198,11 @@ mod rubberband_ffi {
                         break;
                     }
                     out.reserve(got * ch);
-                    for f in 0..got {
-                        for c in 0..ch {
-                            out.push(self.planar_out[c][f]);
+                    let mut channel_iters =
+                        self.planar_out.iter().map(|c| c.iter()).collect::<Vec<_>>();
+                    for _ in 0..got {
+                        for it in &mut channel_iters {
+                            out.push(it.next().copied().unwrap_or_default());
                         }
                     }
                 }

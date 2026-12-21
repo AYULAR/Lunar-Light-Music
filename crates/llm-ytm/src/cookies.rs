@@ -540,8 +540,8 @@ impl AuthenticatedYtmClient {
             collect_tracks_from_json(v, &mut history);
         }
 
-        if liked_res.is_err() && playlists_res.is_err() && history_res.is_err() {
-            return Err(liked_res.unwrap_err());
+        if playlists_res.is_err() && history_res.is_err() {
+            liked_res?;
         }
 
         let account_name = match account_res {
@@ -817,8 +817,10 @@ impl AuthenticatedYtmClient {
                 json!({ "context": Self::web_remix_context(), "browseId": "FEmusic_liked_playlists" }),
             )
         );
-        if landing_res.is_err() && liked_res.is_err() {
-            return Err(landing_res.unwrap_err());
+        if liked_res.is_err() {
+            if let Err(e) = landing_res {
+                return Err(e);
+            }
         }
 
         for res in [landing_res, liked_res] {
@@ -1299,6 +1301,19 @@ pub fn build_watchtime_stats_url(
     Ok(u.to_string())
 }
 
+/// Parameters for a single watchtime stats ping.
+struct WatchtimePing {
+    video_id: String,
+    cpn: String,
+    st: f64,
+    et: f64,
+    cmt: f64,
+    rt_sec: f64,
+    duration: f64,
+    state: &'static str,
+    is_final: bool,
+}
+
 /// YouTube Music playback history sync (`api/stats/playback` + `api/stats/watchtime`).
 pub struct YtmHistorySyncer {
     active_video_id: String,
@@ -1352,22 +1367,23 @@ impl YtmHistorySyncer {
         &self,
         rt: &Handle,
         client: &AuthenticatedYtmClient,
-        video_id: String,
-        cpn: String,
-        st: f64,
-        et: f64,
-        cmt: f64,
-        rt_sec: f64,
-        duration: f64,
-        state: &'static str,
-        is_final: bool,
+        ping: WatchtimePing,
     ) {
         let Some(wt_base) = self.watchtime_url.lock().unwrap().clone() else {
             return;
         };
         let visitor_data = self.visitor_data.lock().unwrap().clone();
         let Ok(url) = build_watchtime_stats_url(
-            &wt_base, &cpn, &video_id, st, et, cmt, rt_sec, duration, state, is_final,
+            &wt_base,
+            &ping.cpn,
+            &ping.video_id,
+            ping.st,
+            ping.et,
+            ping.cmt,
+            ping.rt_sec,
+            ping.duration,
+            ping.state,
+            ping.is_final,
         ) else {
             return;
         };
@@ -1423,15 +1439,17 @@ impl YtmHistorySyncer {
                 self.spawn_watchtime_ping(
                     rt,
                     client,
-                    self.active_video_id.clone(),
-                    self.cpn.clone(),
-                    st,
-                    et,
-                    cur,
-                    rt_sec,
-                    dur,
-                    "paused",
-                    true,
+                    WatchtimePing {
+                        video_id: self.active_video_id.clone(),
+                        cpn: self.cpn.clone(),
+                        st,
+                        et,
+                        cmt: cur,
+                        rt_sec,
+                        duration: dur,
+                        state: "paused",
+                        is_final: true,
+                    },
                 );
             }
             return;
@@ -1447,15 +1465,17 @@ impl YtmHistorySyncer {
                 self.spawn_watchtime_ping(
                     rt,
                     client,
-                    self.active_video_id.clone(),
-                    self.cpn.clone(),
-                    st,
-                    st.max(1.0),
-                    st.max(1.0),
-                    rt_sec,
-                    self.last_duration,
-                    "paused",
-                    true,
+                    WatchtimePing {
+                        video_id: self.active_video_id.clone(),
+                        cpn: self.cpn.clone(),
+                        st,
+                        et: st.max(1.0),
+                        cmt: st.max(1.0),
+                        rt_sec,
+                        duration: self.last_duration,
+                        state: "paused",
+                        is_final: true,
+                    },
                 );
             }
 
@@ -1532,15 +1552,17 @@ impl YtmHistorySyncer {
         self.spawn_watchtime_ping(
             rt,
             client,
-            self.active_video_id.clone(),
-            self.cpn.clone(),
-            st,
-            et,
-            cur,
-            rt_sec,
-            self.last_duration,
-            "playing",
-            false,
+            WatchtimePing {
+                video_id: self.active_video_id.clone(),
+                cpn: self.cpn.clone(),
+                st,
+                et,
+                cmt: cur,
+                rt_sec,
+                duration: self.last_duration,
+                state: "playing",
+                is_final: false,
+            },
         );
     }
 }
@@ -2357,11 +2379,7 @@ fn parse_list_item_track(r: &Value) -> Option<Track> {
             )
         })
         .and_then(|s| parse_duration_str(&s))
-        .or_else(|| {
-            raw_sub
-                .split(" • ")
-                .find_map(|part| parse_duration_str(part))
-        });
+        .or_else(|| raw_sub.split(" • ").find_map(parse_duration_str));
 
     Some(Track {
         id: vid,

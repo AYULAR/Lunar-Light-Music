@@ -309,8 +309,8 @@ mod tests {
         let mut chain = MasterDspChain::new(48000);
         for _ in 0..100 {
             let (l, r) = chain.process_frame(3.0, -3.0);
-            assert!(l <= 0.98 && l >= -0.98);
-            assert!(r <= 0.98 && r >= -0.98);
+            assert!((-0.98..=0.98).contains(&l));
+            assert!((-0.98..=0.98).contains(&r));
         }
 
         let mut norm_chain = MasterDspChain::new(48000);

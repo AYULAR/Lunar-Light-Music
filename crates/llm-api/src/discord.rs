@@ -497,9 +497,11 @@ mod tests {
         });
 
         let mut client = DiscordRpcClient::new_with_ipc_dir(rt.handle(), Some(dir.clone()));
-        let mut settings = AppSettings::default();
-        settings.discord_presence = true;
-        settings.discord_client_id = "123456789012".to_string();
+        let settings = AppSettings {
+            discord_presence: true,
+            discord_client_id: "123456789012".to_string(),
+            ..AppSettings::default()
+        };
         let track = Track {
             id: "abc123def45".to_string(),
             title: "Mock Song Title".to_string(),

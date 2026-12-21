@@ -26,6 +26,20 @@ use state::{InnerState, TauriAppState};
 use tauri::{Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::mpsc;
 
+/// Signature of the last emitted player-state, used to suppress redundant emits.
+type PlayerStateSig = (
+    Option<String>,
+    u8,
+    bool,
+    bool,
+    llm_core::RepeatMode,
+    usize,
+    Option<usize>,
+    u32,
+    u32,
+    i32,
+);
+
 fn main() {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -373,18 +387,7 @@ fn main() {
             std::thread::spawn(move || {
                 let _keep_api_ctrl = api_ctrl;
                 let mut last_state_emit = Instant::now() - Duration::from_secs(1);
-                let mut last_emitted_sig: Option<(
-                    Option<String>,
-                    u8,
-                    bool,
-                    bool,
-                    llm_core::RepeatMode,
-                    usize,
-                    Option<usize>,
-                    u32,
-                    u32,
-                    i32,
-                )> = None;
+                let mut last_emitted_sig: Option<PlayerStateSig> = None;
                 let mut last_viz_emit = Instant::now() - Duration::from_secs(1);
                 let mut last_playback_save = Instant::now();
                 let mut last_playback_sig: Option<(String, bool, bool, llm_core::RepeatMode, usize, Option<usize>)> = None;
