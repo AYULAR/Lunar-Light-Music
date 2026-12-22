@@ -445,6 +445,13 @@ function closeExpanded() {
   }, dur);
 }
 function toggleExpanded() {
+  // In theater mode `f` switches straight to the regular expanded player
+  // (theater off, still expanded) instead of closing everything.
+  if (document.body.classList.contains('theater')) {
+    theaterCameFromExpanded = true;
+    toggleTheater(false);
+    return;
+  }
   if (document.body.classList.contains('expanded')) closeExpanded();
   else openExpanded();
 }
@@ -824,6 +831,7 @@ const modal = createModalController({
     capturingKeyAction = null;
     keySettingsStatusEl = null;
     keySettingsRenderRows = null;
+    shortcutsModalOpen = false;
   }
 });
 const { openModal, closeModal, modalStatus, fieldRow, actionRow, modalButton } = modal;
@@ -1099,6 +1107,7 @@ function applyKeyBindings(bindings) {
 }
 function openShortcutsModal() {
   openModal('キーボードショートカット');
+  shortcutsModalOpen = true;
   const appendKbdList = (td, tokens, fallbackText) => {
     if (!tokens || !tokens.length) { td.textContent = fallbackText || '—（未設定）'; return; }
     for (const tok of tokens) {
@@ -1133,6 +1142,7 @@ function openShortcutsModal() {
 }
 let capturingKeyAction = null;
 let keySettingsStatusEl = null;
+let shortcutsModalOpen = false;
 let keySettingsRenderRows = null;
 function setKeySettingsStatus(text, isError) {
   if (!keySettingsStatusEl) return;
@@ -1939,7 +1949,16 @@ window.addEventListener('keydown', (e) => {
     if (document.body.classList.contains('expanded')) closeExpanded();
     return;
   }
-  if (els.modalOverlay && !els.modalOverlay.hidden) return;
+  if (els.modalOverlay && !els.modalOverlay.hidden) {
+    // The shortcuts list key toggles the shortcuts modal; every other key
+    // keeps being ignored while a modal is open.
+    const openDesc = keyDescriptor(e);
+    if (shortcutsModalOpen && openDesc && bindingFor('shortcuts').includes(openDesc)) {
+      e.preventDefault();
+      closeModal();
+    }
+    return;
+  }
   const t = e.target;
   if (isTextEntryTarget(t)) return;
   if (t && (t.tagName || '').toLowerCase() === 'input' && (t.type || '').toLowerCase() === 'range'
@@ -1953,6 +1972,9 @@ window.addEventListener('keydown', (e) => {
   if (!desc) return;
   const action = KEY_ACTIONS.find((a) => bindingFor(a.id).includes(desc));
   if (!action) return;
+  // Ignore auto-repeat while a key is held down, except for the seek keys
+  // where holding is a deliberate scrub gesture.
+  if (e.repeat && action.id !== 'seekBack' && action.id !== 'seekForward') return;
   e.preventDefault();
   e.stopPropagation();
   switch (action.id) {
