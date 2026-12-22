@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use llm_api::{ApiCommand, ApiSnapshot, LastfmController, UpdateController};
 use llm_audio::AudioEngine;
@@ -74,7 +74,40 @@ pub struct TauriAppState {
     pub discord_status: Arc<Mutex<String>>,
     /// Abort handle of the MPRIS D-Bus service task (Linux media keys).
     pub mpris_task: Mutex<Option<tokio::task::AbortHandle>>,
+    /// Small in-memory search cache: (key, saved_at, response json).
+    /// Mirrors the predecessor's 5-minute search cache.
+    pub search_cache: Mutex<Vec<(String, Instant, Value)>>,
     pub inner: Mutex<InnerState>,
+}
+
+/// Maximum entries kept in the search cache.
+pub const SEARCH_CACHE_MAX: usize = 48;
+
+/// How long a cached search response stays fresh.
+pub const SEARCH_CACHE_TTL: Duration = Duration::from_secs(300);
+
+impl TauriAppState {
+    /// Returns a fresh cached search response, pruning stale entries.
+    pub fn search_cache_get(&self, key: &str) -> Option<Value> {
+        let mut cache = self.search_cache.lock().unwrap();
+        cache.retain(|(_, at, _)| at.elapsed() < SEARCH_CACHE_TTL);
+        cache
+            .iter()
+            .find(|(k, _, _)| k == key)
+            .map(|(_, _, v)| v.clone())
+    }
+
+    /// Stores a search response, evicting the oldest entries when full.
+    pub fn search_cache_put(&self, key: String, value: Value) {
+        let mut cache = self.search_cache.lock().unwrap();
+        if cache.iter().any(|(k, _, _)| *k == key) {
+            return;
+        }
+        cache.push((key, Instant::now(), value));
+        while cache.len() > SEARCH_CACHE_MAX {
+            cache.remove(0);
+        }
+    }
 }
 
 impl TauriAppState {

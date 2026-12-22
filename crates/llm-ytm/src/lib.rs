@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use llm_core::{
     parse_lrc, AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, AudioSourceResolver,
     HomeFeed, LyricsData, PlaylistDetail, PlaylistSummary, ResolvedAudioStream, SearchFilter,
-    SearchResultItem, SearchResults, Track,
+    SearchGroups, SearchResultItem, SearchResults, Track,
 };
 use rustypipe::client::RustyPipe;
 use rustypipe::model::richtext::ToPlaintext;
@@ -399,6 +399,97 @@ fn convert_music_item(item: MusicItem) -> Option<SearchResultItem> {
     }
 }
 
+/// Continuation pages fetched per category search (first page + N-1).
+const SEARCH_PAGES: usize = 3;
+
+/// Minimum score for a track to be promoted to the top card.
+const PROMOTE_MIN_SCORE: u32 = 3;
+
+fn normalize_match(s: &str) -> String {
+    s.to_lowercase().split_whitespace().collect::<String>()
+}
+
+/// Scores how well a track matches the query, mirroring the predecessor's
+/// promoteExactMatch: exact title +3, prefix +2, substring +1, plus +1 when
+/// the leading query word equals an artist segment.
+fn track_match_score(query: &str, title: &str, artists: &[String]) -> u32 {
+    let tokens: Vec<&str> = query.split_whitespace().collect();
+    let mut interps: Vec<(String, String)> = vec![(normalize_match(query), String::new())];
+    if tokens.len() >= 2 {
+        interps.push((
+            normalize_match(&tokens[1..].join(" ")),
+            normalize_match(tokens[0]),
+        ));
+    }
+    let t = normalize_match(title);
+    let mut best = 0u32;
+    for (tp, ap) in &interps {
+        if tp.is_empty() {
+            continue;
+        }
+        let mut s = 0u32;
+        if t == *tp {
+            s += 3;
+        } else if t.starts_with(tp.as_str()) {
+            s += 2;
+        } else if t.contains(tp.as_str()) {
+            s += 1;
+        }
+        if !ap.is_empty() && artists.iter().any(|a| &normalize_match(a) == ap) {
+            s += 1;
+        }
+        if s > best {
+            best = s;
+        }
+    }
+    best
+}
+
+/// Promotes the best-matching track to the top card, removing it from `items`.
+fn promote_best_in_flat(
+    query: &str,
+    items: &mut Vec<SearchResultItem>,
+) -> Option<SearchResultItem> {
+    let mut best: Option<(u32, usize)> = None;
+    for (i, item) in items.iter().enumerate() {
+        if let SearchResultItem::Track(t) = item {
+            let s = track_match_score(query, &t.title, &t.artists);
+            if s >= PROMOTE_MIN_SCORE && best.is_none_or(|(bs, _)| s > bs) {
+                best = Some((s, i));
+            }
+        }
+    }
+    let (_, idx) = best?;
+    Some(items.remove(idx))
+}
+
+/// Promotes the best-matching track across the song/video groups of a
+/// composed All search to the top card.
+fn promote_best_match(query: &str, groups: &mut SearchGroups) {
+    let mut best: Option<(u32, bool, usize)> = None;
+    for (i, t) in groups.songs.iter().enumerate() {
+        let s = track_match_score(query, &t.title, &t.artists);
+        if s >= PROMOTE_MIN_SCORE && best.is_none_or(|(bs, _, _)| s > bs) {
+            best = Some((s, false, i));
+        }
+    }
+    for (i, t) in groups.videos.iter().enumerate() {
+        let s = track_match_score(query, &t.title, &t.artists);
+        if s >= PROMOTE_MIN_SCORE && best.is_none_or(|(bs, _, _)| s > bs) {
+            best = Some((s, true, i));
+        }
+    }
+    let Some((_, is_video, idx)) = best else {
+        return;
+    };
+    let track = if is_video {
+        groups.videos.remove(idx)
+    } else {
+        groups.songs.remove(idx)
+    };
+    groups.top_result = Some(SearchResultItem::Track(track));
+}
+
 impl YtmClient {
     /// Creates a new `YtmClient` with botguard disabled and temp storage.
     pub fn new() -> Result<Self, String> {
@@ -435,6 +526,186 @@ impl YtmClient {
     }
 
     /// Searches YouTube Music with a category filter (`All`, `Tracks`, `Videos`, `Albums`, `Artists`, `Playlists`).
+    /// Fetches up to `max_pages` pages of a track/video search, deduplicating by id.
+    async fn search_tracks_paged(
+        &self,
+        query: &str,
+        videos: bool,
+        max_pages: usize,
+    ) -> Result<Vec<Track>, String> {
+        let q = self.rp.query();
+        let mut res = if videos {
+            q.music_search_videos(query).await
+        } else {
+            q.music_search_tracks(query).await
+        }
+        .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+        let mut out: Vec<Track> = Vec::new();
+        for t in res.items.items.drain(..) {
+            if !out.iter().any(|x| x.id == t.id) {
+                out.push(convert_track(t));
+            }
+        }
+        let mut ctoken = res.items.ctoken.clone();
+        let visitor_data = res.items.visitor_data.clone();
+        let endpoint = res.items.endpoint;
+        let mut page = 1;
+        while page < max_pages {
+            let Some(ct) = ctoken.clone() else { break };
+            let more = q
+                .continuation::<TrackItem, _>(&ct, endpoint, visitor_data.as_deref())
+                .await
+                .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+            for t in more.items {
+                if !out.iter().any(|x| x.id == t.id) {
+                    out.push(convert_track(t));
+                }
+            }
+            ctoken = more.ctoken;
+            page += 1;
+        }
+        Ok(out)
+    }
+
+    async fn search_albums_paged(
+        &self,
+        query: &str,
+        max_pages: usize,
+    ) -> Result<Vec<AlbumSummary>, String> {
+        let q = self.rp.query();
+        let mut res = q
+            .music_search_albums(query)
+            .await
+            .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+        let mut out: Vec<AlbumSummary> = Vec::new();
+        for a in res.items.items.drain(..) {
+            if !out.iter().any(|x| x.id == a.id) {
+                out.push(convert_album(a));
+            }
+        }
+        let mut ctoken = res.items.ctoken.clone();
+        let visitor_data = res.items.visitor_data.clone();
+        let endpoint = res.items.endpoint;
+        let mut page = 1;
+        while page < max_pages {
+            let Some(ct) = ctoken.clone() else { break };
+            let more = q
+                .continuation::<AlbumItem, _>(&ct, endpoint, visitor_data.as_deref())
+                .await
+                .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+            for a in more.items {
+                if !out.iter().any(|x| x.id == a.id) {
+                    out.push(convert_album(a));
+                }
+            }
+            ctoken = more.ctoken;
+            page += 1;
+        }
+        Ok(out)
+    }
+
+    /// User/community playlists (what the YouTube Music playlist filter shows).
+    async fn search_playlists_paged(
+        &self,
+        query: &str,
+        max_pages: usize,
+    ) -> Result<Vec<PlaylistSummary>, String> {
+        let q = self.rp.query();
+        let mut res = q
+            .music_search_playlists(query, true)
+            .await
+            .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+        let mut out: Vec<PlaylistSummary> = Vec::new();
+        for p in res.items.items.drain(..) {
+            if !out.iter().any(|x| x.id == p.id) {
+                out.push(convert_playlist(p));
+            }
+        }
+        let mut ctoken = res.items.ctoken.clone();
+        let visitor_data = res.items.visitor_data.clone();
+        let endpoint = res.items.endpoint;
+        let mut page = 1;
+        while page < max_pages {
+            let Some(ct) = ctoken.clone() else { break };
+            let more = q
+                .continuation::<MusicPlaylistItem, _>(&ct, endpoint, visitor_data.as_deref())
+                .await
+                .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+            for p in more.items {
+                if !out.iter().any(|x| x.id == p.id) {
+                    out.push(convert_playlist(p));
+                }
+            }
+            ctoken = more.ctoken;
+            page += 1;
+        }
+        Ok(out)
+    }
+
+    /// Search suggestions for the query box: plain terms plus rich
+    /// artist/track entries.
+    pub async fn search_suggestions(
+        &self,
+        query: &str,
+    ) -> Result<(Vec<String>, Vec<SearchResultItem>), String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let res = self
+            .rp
+            .query()
+            .music_search_suggestion(trimmed)
+            .await
+            .map_err(|e| format!("YouTube Music suggestion failed: {}", e))?;
+        let items = res
+            .items
+            .into_iter()
+            .filter_map(|mi| match mi {
+                MusicItem::Track(t) => Some(SearchResultItem::Track(convert_track(t))),
+                MusicItem::Artist(a) => Some(SearchResultItem::Artist(convert_artist(a))),
+                _ => None,
+            })
+            .collect();
+        Ok((res.terms, items))
+    }
+
+    /// Composed "All" search: full result sets per category, fetched in
+    /// parallel. The YouTube Music main search page only returns small
+    /// shelf previews, so the All view is built from category searches.
+    /// The best title match is promoted to the top card.
+    pub async fn search_all_groups(&self, query: &str) -> Result<SearchGroups, String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(SearchGroups::default());
+        }
+        let songs_f = self.search_tracks_paged(trimmed, false, SEARCH_PAGES);
+        let videos_f = self.search_tracks_paged(trimmed, true, 2);
+        let albums_f = self.search_albums_paged(trimmed, 2);
+        let artists_f = async {
+            self.rp
+                .query()
+                .music_search_artists(trimmed)
+                .await
+                .map(|r| r.items.items.into_iter().map(convert_artist).collect())
+                .map_err(|e| format!("YouTube Music search failed: {}", e))
+        };
+        let playlists_f = self.search_playlists_paged(trimmed, 2);
+        let (songs, videos, albums, artists, playlists) =
+            tokio::join!(songs_f, videos_f, albums_f, artists_f, playlists_f);
+        // A failing category only loses its own group, not the whole page.
+        let mut groups = SearchGroups {
+            top_result: None,
+            songs: songs.unwrap_or_default(),
+            videos: videos.unwrap_or_default(),
+            albums: albums.unwrap_or_default(),
+            artists: artists.unwrap_or_default(),
+            playlists: playlists.unwrap_or_default(),
+        };
+        promote_best_match(trimmed, &mut groups);
+        Ok(groups)
+    }
+
     pub async fn search_filtered(
         &self,
         query: &str,
@@ -474,51 +745,35 @@ impl YtmClient {
                 })
             }
             SearchFilter::Tracks => {
-                let res = q
-                    .music_search_tracks(trimmed)
-                    .await
-                    .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+                let tracks = self
+                    .search_tracks_paged(trimmed, false, SEARCH_PAGES)
+                    .await?;
+                let mut items: Vec<SearchResultItem> =
+                    tracks.into_iter().map(SearchResultItem::Track).collect();
+                let top_result = promote_best_in_flat(trimmed, &mut items);
                 Ok(SearchResults {
                     filter,
-                    top_result: None,
-                    items: res
-                        .items
-                        .items
-                        .into_iter()
-                        .map(|t| SearchResultItem::Track(convert_track(t)))
-                        .collect(),
+                    top_result,
+                    items,
                 })
             }
             SearchFilter::Videos => {
-                let res = q
-                    .music_search_videos(trimmed)
-                    .await
-                    .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+                let videos = self.search_tracks_paged(trimmed, true, 2).await?;
+                let mut items: Vec<SearchResultItem> =
+                    videos.into_iter().map(SearchResultItem::Track).collect();
+                let top_result = promote_best_in_flat(trimmed, &mut items);
                 Ok(SearchResults {
                     filter,
-                    top_result: None,
-                    items: res
-                        .items
-                        .items
-                        .into_iter()
-                        .map(|t| SearchResultItem::Track(convert_track(t)))
-                        .collect(),
+                    top_result,
+                    items,
                 })
             }
             SearchFilter::Albums => {
-                let res = q
-                    .music_search_albums(trimmed)
-                    .await
-                    .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+                let albums = self.search_albums_paged(trimmed, 2).await?;
                 Ok(SearchResults {
                     filter,
                     top_result: None,
-                    items: res
-                        .items
-                        .items
-                        .into_iter()
-                        .map(|a| SearchResultItem::Album(convert_album(a)))
-                        .collect(),
+                    items: albums.into_iter().map(SearchResultItem::Album).collect(),
                 })
             }
             SearchFilter::Artists => {
@@ -538,18 +793,13 @@ impl YtmClient {
                 })
             }
             SearchFilter::Playlists => {
-                let res = q
-                    .music_search_playlists(trimmed, false)
-                    .await
-                    .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+                let playlists = self.search_playlists_paged(trimmed, 2).await?;
                 Ok(SearchResults {
                     filter,
                     top_result: None,
-                    items: res
-                        .items
-                        .items
+                    items: playlists
                         .into_iter()
-                        .map(|p| SearchResultItem::Playlist(convert_playlist(p)))
+                        .map(SearchResultItem::Playlist)
                         .collect(),
                 })
             }
@@ -903,5 +1153,88 @@ mod tests {
         let err = output_with_timeout(&mut cmd, Duration::from_millis(150)).unwrap_err();
         assert!(err.contains("timed out"), "unexpected error: {err}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod search_promote_tests {
+    use super::*;
+
+    fn track(id: &str, title: &str, artists: &[&str]) -> Track {
+        Track {
+            id: id.to_string(),
+            title: title.to_string(),
+            artists: artists.iter().map(|s| s.to_string()).collect(),
+            artist_id: None,
+            album: None,
+            album_id: None,
+            duration_secs: None,
+            thumbnail_url: None,
+        }
+    }
+
+    #[test]
+    fn promotes_exact_title_with_artist_to_top() {
+        let mut groups = SearchGroups::default();
+        groups.songs = vec![
+            track("a", "Some Other Song", &["Yorushika"]),
+            track("b", "Matasaburo", &["Yorushika"]),
+        ];
+        promote_best_match("yorushika matasaburo", &mut groups);
+        match &groups.top_result {
+            Some(SearchResultItem::Track(t)) => assert_eq!(t.id, "b"),
+            other => panic!("expected promoted track, got {other:?}"),
+        }
+        assert_eq!(groups.songs.len(), 1);
+        assert_eq!(groups.songs[0].id, "a");
+    }
+
+    #[test]
+    fn promotes_exact_video_over_nonmatching_song() {
+        let mut groups = SearchGroups::default();
+        groups.songs = vec![track("a", "Live at Somewhere", &["Yorushika"])];
+        groups.videos = vec![track("v", "Matasaburo", &["Yorushika"])];
+        promote_best_match("matasaburo", &mut groups);
+        match &groups.top_result {
+            Some(SearchResultItem::Track(t)) => assert_eq!(t.id, "v"),
+            other => panic!("expected promoted video, got {other:?}"),
+        }
+        assert!(groups.videos.is_empty());
+    }
+
+    #[test]
+    fn prefix_only_match_does_not_promote() {
+        let mut groups = SearchGroups::default();
+        groups.videos = vec![track("v", "Matasaburo Live", &["Yorushika"])];
+        promote_best_match("matasaburo", &mut groups);
+        assert!(groups.top_result.is_none());
+        assert_eq!(groups.videos.len(), 1);
+    }
+
+    #[test]
+    fn no_promotion_below_threshold() {
+        let mut groups = SearchGroups::default();
+        groups.songs = vec![track("a", "Yesterday Medley Mix", &["Someone"])];
+        promote_best_match("yorushika matasaburo", &mut groups);
+        assert!(groups.top_result.is_none());
+        assert_eq!(groups.songs.len(), 1);
+    }
+
+    #[test]
+    fn flat_promote_removes_item() {
+        let mut items = vec![
+            SearchResultItem::Track(track("a", "Alpha", &["X"])),
+            SearchResultItem::Track(track("b", "Beta", &["X"])),
+        ];
+        let top = promote_best_in_flat("beta", &mut items);
+        match top {
+            Some(SearchResultItem::Track(t)) => assert_eq!(t.id, "b"),
+            other => panic!("expected promoted track, got {other:?}"),
+        }
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0],
+            SearchResultItem::Track(track("a", "Alpha", &["X"]))
+        );
     }
 }

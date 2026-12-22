@@ -730,6 +730,20 @@ pub struct SearchResults {
     pub items: Vec<SearchResultItem>,
 }
 
+/// Composed "All" search result: one full result set per category.
+///
+/// The YouTube Music main search page only returns small previews per shelf,
+/// so the All view is assembled from parallel category searches instead.
+#[derive(Debug, Clone, Default)]
+pub struct SearchGroups {
+    pub top_result: Option<SearchResultItem>,
+    pub songs: Vec<Track>,
+    pub videos: Vec<Track>,
+    pub albums: Vec<AlbumSummary>,
+    pub artists: Vec<ArtistSummary>,
+    pub playlists: Vec<PlaylistSummary>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HomeFeed {
     pub quick_picks: Vec<Track>,

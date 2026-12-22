@@ -141,6 +141,7 @@ fn main() {
         lastfm: Mutex::new(LastfmController::new()),
         discord_status,
         mpris_task: Mutex::new(None),
+        search_cache: Mutex::new(Vec::new()),
         inner: Mutex::new(InnerState {
             settings: initial_settings.clone(),
             queue: QueueState::new(),

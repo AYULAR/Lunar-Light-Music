@@ -536,7 +536,9 @@ pub async fn search_all(
     q: String,
     filter: Option<String>,
 ) -> Result<Value, String> {
-    let f = match filter.as_deref().unwrap_or("all") {
+    let q = q.trim().to_string();
+    let filter_str = filter.unwrap_or_else(|| "all".to_string());
+    let f = match filter_str.as_str() {
         "songs" => SearchFilter::Tracks,
         "videos" => SearchFilter::Videos,
         "albums" => SearchFilter::Albums,
@@ -544,7 +546,58 @@ pub async fn search_all(
         "playlists" => SearchFilter::Playlists,
         _ => SearchFilter::All,
     };
-    match state.ytm.search_filtered(&q, f).await {
+
+    // 5-minute in-memory cache, mirroring the predecessor's search cache.
+    let cache_key = format!("{}:{}", filter_str, q.to_lowercase());
+    if let Some(cached) = state.search_cache_get(&cache_key) {
+        return Ok(cached);
+    }
+
+    let result = if f == SearchFilter::All {
+        search_all_groups_response(Arc::clone(state.inner()), &q).await
+    } else {
+        search_filtered_response(Arc::clone(state.inner()), &q, f).await
+    }?;
+    state.search_cache_put(cache_key, result.clone());
+    Ok(result)
+}
+
+/// "All" view: composed full result sets per category.
+async fn search_all_groups_response(state: Arc<TauriAppState>, q: &str) -> Result<Value, String> {
+    let g = state.ytm.search_all_groups(q).await?;
+    let videos = g
+        .videos
+        .iter()
+        .map(|t| {
+            let mut v = track_to_js_item(t);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("kind".to_string(), json!("video"));
+            }
+            v
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "ok": true,
+        "data": {
+            "top": g.top_result.as_ref().map(search_item_to_js),
+            "groups": {
+                "songs": g.songs.iter().map(track_to_js_item).collect::<Vec<_>>(),
+                "videos": videos,
+                "albums": g.albums.iter().map(album_to_js_item).collect::<Vec<_>>(),
+                "artists": g.artists.iter().map(artist_to_js_item).collect::<Vec<_>>(),
+                "playlists": g.playlists.iter().map(playlist_to_js_item).collect::<Vec<_>>(),
+            }
+        }
+    }))
+}
+
+/// Filtered view: one category, first page + continuations.
+async fn search_filtered_response(
+    state: Arc<TauriAppState>,
+    q: &str,
+    f: SearchFilter,
+) -> Result<Value, String> {
+    match state.ytm.search_filtered(q, f).await {
         Ok(res) => {
             let top = res.top_result.as_ref().map(search_item_to_js);
             let mut songs = Vec::new();
@@ -590,10 +643,15 @@ pub async fn search_all(
 
 #[tauri::command]
 pub async fn search_suggestions(
-    _state: State<'_, Arc<TauriAppState>>,
-    _q: String,
+    state: State<'_, Arc<TauriAppState>>,
+    q: String,
 ) -> Result<Value, String> {
-    Ok(json!({ "ok": true, "items": [] }))
+    let (terms, rich) = state.ytm.search_suggestions(&q).await?;
+    Ok(json!({
+        "ok": true,
+        "suggestions": terms,
+        "rich": rich.iter().map(search_item_to_js).collect::<Vec<_>>(),
+    }))
 }
 
 #[tauri::command(async)]
