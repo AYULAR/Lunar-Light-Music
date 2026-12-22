@@ -1718,6 +1718,10 @@ setInterval(() => {
 function applyAllSettings(st) {
   if (!st) return;
   mergeSettings(st);
+  // Mirrors for pre-JS startup decisions (splash reveal + reduce-motion
+  // guard in the index.html inline script).
+  try { localStorage.setItem('lunar-splash', st.showSplash === true ? '1' : '0'); } catch {}
+  try { localStorage.setItem('lunar-reduce-motion', st.reduceMotion === true ? '1' : '0'); } catch {}
   if (st.accentColor) applyManualAccent(st.accentColor);
   if (st.lyricsFontSize) applyLyricsSize(st.lyricsFontSize);
   applyTheme(st.theme);
@@ -1792,10 +1796,14 @@ function loadSidebarPlaylists() {
   }).catch(() => {});
 }
 /* Startup splash: opt-in via Settings → 一般 →「スプラッシュアニメーションを表示」
-   (default off). The element starts hidden; once the first settings load
-   arrives we either play the short moonlit intro (skippable by click or any
-   key, honors reduced motion) or resolve immediately so startup data loading
-   is not delayed. */
+   (default off). The inline script reveals the element from the very first
+   paint using a localStorage mirror of the setting, so (when enabled) it
+   plays over the window as soon as it appears. Once real settings arrive,
+   decideSplash() enforces them: keeps a revealed splash running for the
+   remainder of its duration, reveals it if the mirror missed, or removes a
+   stale one. When skipped, splashDone resolves immediately so startup data
+   loading is not delayed. */
+const SPLASH_DURATION_MS = 1550;
 const splashEl = document.getElementById('splash');
 let splashHidden = false;
 let splashDecided = false;
@@ -1822,13 +1830,29 @@ function hideSplash() {
 function decideSplash(st) {
   if (splashDecided) return;
   splashDecided = true;
-  if (!splashEl || splashHidden || (st && st.showSplash !== true)) {
+  if (!splashEl || splashHidden) {
     resolveSplashDone();
     return;
   }
-  splashEl.hidden = false;
+  const revealed = !splashEl.hidden;
+  // Settings are authoritative once loaded; the localStorage mirror only
+  // decides whether the splash is up from the very first paint.
+  if (st && st.showSplash !== true) {
+    if (revealed) {
+      splashHidden = true;
+      splashEl.classList.add('done');
+      setTimeout(() => splashEl.remove(), 250);
+    }
+    resolveSplashDone();
+    return;
+  }
+  if (!revealed) {
+    splashEl.hidden = false;
+    window.__SPLASH_AT = performance.now();
+  }
+  const elapsed = performance.now() - (window.__SPLASH_AT || performance.now());
   // Full choreography lands at ~1.5s; click or any key skips.
-  setTimeout(hideSplash, 1550);
+  setTimeout(hideSplash, Math.max(400, SPLASH_DURATION_MS - elapsed));
   splashEl.addEventListener('click', hideSplash);
   window.addEventListener('keydown', hideSplash, { once: true });
 }

@@ -30,6 +30,15 @@
       if (isLight) document.body.classList.add('light');
     } catch {}
     window.__BOOT_T0 = performance.now();
+    // Splash is revealed from the very first paint when the (mirrored)
+    // setting is on, so it plays over the window as soon as it appears.
+    try {
+      if (localStorage.getItem('lunar-splash') === '1'
+        && localStorage.getItem('lunar-reduce-motion') !== '1') {
+        const sp = document.getElementById('splash');
+        if (sp) { sp.hidden = false; window.__SPLASH_AT = performance.now(); }
+      }
+    } catch {}
   </script>
   <div id="splash" aria-hidden="true" hidden>
     <div class="splash-inner">

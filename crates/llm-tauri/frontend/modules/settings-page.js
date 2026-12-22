@@ -203,7 +203,7 @@ export function renderSettingsPage(deps) {
     });
     startRow.appendChild(b);
   }
-  toggle(general, 'スプラッシュアニメーションを表示', st.showSplash === true, (v) => { st.showSplash = v; saveSettingsPatch({ showSplash: v }); });
+  toggle(general, 'スプラッシュアニメーションを表示', st.showSplash === true, (v) => { st.showSplash = v; try { localStorage.setItem('lunar-splash', v ? '1' : '0'); } catch {} saveSettingsPatch({ showSplash: v }); });
   const themeRow = row(general, 'テーマ');
   for (const [mode, label] of [['dark', 'ダーク'], ['light', 'ライト'], ['system', '自動（OS連動）']]) {
     const b = document.createElement('button');
@@ -218,7 +218,7 @@ export function renderSettingsPage(deps) {
     });
     themeRow.appendChild(b);
   }
-  toggle(general, '視差を減らす', st.reduceMotion === true, (v) => { st.reduceMotion = v; saveSettingsPatch({ reduceMotion: v }); applyReduceMotion(v); });
+  toggle(general, '視差を減らす', st.reduceMotion === true, (v) => { st.reduceMotion = v; try { localStorage.setItem('lunar-reduce-motion', v ? '1' : '0'); } catch {} saveSettingsPatch({ reduceMotion: v }); applyReduceMotion(v); });
   toggle(general, '軽量モード（ゲーム・省電力向け）', st.lowPowerMode === true, (v) => { st.lowPowerMode = v; saveSettingsPatch({ lowPowerMode: v }); applyLowPowerMode(v); });
   const lowPowerNote = document.createElement('p');
   lowPowerNote.className = 'modal-status';
