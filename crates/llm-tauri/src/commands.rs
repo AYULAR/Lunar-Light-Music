@@ -2249,12 +2249,15 @@ pub fn sleep_timer_clear(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -
 }
 
 pub fn updater_state_json(u: &llm_api::UpdateState) -> Value {
+    use llm_api::UpdateStatus;
     let status = match u.status {
-        llm_api::UpdateStatus::Idle => "idle",
-        llm_api::UpdateStatus::Checking => "checking",
-        llm_api::UpdateStatus::Available => "available",
-        llm_api::UpdateStatus::NotAvailable => "not-available",
-        llm_api::UpdateStatus::Error => "error",
+        UpdateStatus::Idle => "idle",
+        UpdateStatus::Checking => "checking",
+        UpdateStatus::Available => "available",
+        UpdateStatus::Downloading => "downloading",
+        UpdateStatus::Downloaded => "downloaded",
+        UpdateStatus::NotAvailable => "not-available",
+        UpdateStatus::Error => "error",
     };
     json!({
         "status": status,
@@ -2262,8 +2265,9 @@ pub fn updater_state_json(u: &llm_api::UpdateState) -> Value {
         "availableVersion": u.available_version,
         "releaseUrl": u.release_url,
         "message": u.message,
-        "canInstall": false,
-        "fallbackToManual": true,
+        "progress": u.progress,
+        "canInstall": matches!(u.status, UpdateStatus::Available | UpdateStatus::Downloaded),
+        "fallbackToManual": matches!(u.status, UpdateStatus::Error),
     })
 }
 
@@ -2286,6 +2290,95 @@ pub fn updater_open_release(app: AppHandle, state: State<'_, Arc<TauriAppState>>
     let url = state.updater.release_page_url();
     let opened = app.opener().open_url(&url, None::<&str>).is_ok();
     json!({ "ok": opened, "url": url })
+}
+
+fn emit_updater_state(app: &AppHandle, state: &TauriAppState) {
+    let u = state.updater.state();
+    let _ = app.emit_to("main", "updater-state", updater_state_json(&u));
+}
+
+/// Native in-app update: check the updater endpoint, download with progress
+/// reporting and stage/install the update (tauri-plugin-updater). Runs in
+/// the background; progress is pushed to the frontend via `updater-state`
+/// events. Windows: the NSIS installer exits the app when done. Linux/macOS:
+/// call `updater_install` (app restart) once the state reaches `downloaded`.
+#[tauri::command(async)]
+pub fn updater_download_and_install(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -> Value {
+    use tauri_plugin_updater::UpdaterExt;
+
+    let st = Arc::clone(state.inner());
+    let emitter = app.clone();
+    state.rt.spawn(async move {
+        let updater = match emitter.updater() {
+            Ok(u) => u,
+            Err(e) => {
+                st.updater
+                    .fail_download(&format!("アップデーターの初期化に失敗: {}", e));
+                emit_updater_state(&emitter, &st);
+                return;
+            }
+        };
+
+        st.updater.begin_download();
+        emit_updater_state(&emitter, &st);
+
+        let update = match updater.check().await {
+            Ok(Some(u)) => u,
+            Ok(None) => {
+                st.updater.mark_not_available();
+                emit_updater_state(&emitter, &st);
+                return;
+            }
+            Err(e) => {
+                st.updater
+                    .fail_download(&format!("更新の確認に失敗: {}", e));
+                emit_updater_state(&emitter, &st);
+                return;
+            }
+        };
+
+        let version = update.version.clone();
+        let st_progress = Arc::clone(&st);
+        let emitter_progress = emitter.clone();
+        let mut received: u64 = 0;
+        let mut last_reported: u8 = 0;
+        let result = update
+            .download_and_install(
+                move |chunk, total| {
+                    received += chunk as u64;
+                    if let Some(total) = total.filter(|t| *t > 0) {
+                        let pct = ((received * 100 / total) as u8).min(99);
+                        if pct != last_reported {
+                            last_reported = pct;
+                            st_progress.updater.download_progress(pct);
+                            emit_updater_state(&emitter_progress, &st_progress);
+                        }
+                    }
+                },
+                || {},
+            )
+            .await;
+
+        match result {
+            Ok(()) => {
+                st.updater.finish_download(&version);
+            }
+            Err(e) => {
+                st.updater
+                    .fail_download(&format!("ダウンロード/インストールに失敗: {}", e));
+            }
+        }
+        emit_updater_state(&emitter, &st);
+    });
+    json!({ "ok": true })
+}
+
+/// Restart the app to run the downloaded update (Linux/macOS). On Windows
+/// the installer launched by `updater_download_and_install` already exits
+/// the app, so this is a no-op there in practice.
+#[tauri::command(async)]
+pub fn updater_install(app: AppHandle) -> Value {
+    app.restart()
 }
 
 #[tauri::command(async)]

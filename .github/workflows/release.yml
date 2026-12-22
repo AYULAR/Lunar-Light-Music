@@ -128,17 +128,32 @@ jobs:
 
       - name: Build Tauri bundle (${{ matrix.target }})
         working-directory: crates/llm-tauri
+        env:
+          # TAURI_SIGNING_PRIVATE_KEY_PASSWORD must be present (possibly
+          # empty) whenever the signing key is set, so the bundler can
+          # decide whether to decrypt it.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: cargo tauri build --bundles ${{ matrix.target }}
 
       - name: Collect release artifacts
         shell: bash
         run: |
           mkdir -p release
+          # Updater artifacts get canonical names so latest.json URLs are
+          # deterministic. Signatures are only produced when the signing
+          # key secret is configured; without them the in-app updater is
+          # unavailable for this release (the GitHub Releases fallback in
+          # the app still works).
           if [ "$RUNNER_OS" = "Linux" ]; then
-            cp target/release/bundle/appimage/*.AppImage release/
+            cp target/release/bundle/appimage/*.AppImage "release/Lunar-Light-Music-${{ github.ref_name }}-linux-x64.AppImage"
+            cp target/release/bundle/appimage/*.AppImage.sig "release/Lunar-Light-Music-${{ github.ref_name }}-linux-x64.AppImage.sig" 2>/dev/null \
+              || echo "warning: no AppImage signature (updater disabled for this release)"
             cp target/release/bundle/deb/*.deb release/
           elif [ "$RUNNER_OS" = "Windows" ]; then
-            cp target/release/bundle/nsis/*-setup.exe release/
+            cp target/release/bundle/nsis/*-setup.exe "release/Lunar-Light-Music-${{ github.ref_name }}-windows-x64-setup.exe"
+            cp target/release/bundle/nsis/*-setup.exe.sig "release/Lunar-Light-Music-${{ github.ref_name }}-windows-x64-setup.exe.sig" 2>/dev/null \
+              || echo "warning: no setup.exe signature (updater disabled for this release)"
             mkdir -p portable/resources/yt-dlp
             cp target/release/lunar-light-music-tauri.exe portable/
             cp crates/llm-tauri/resources/yt-dlp/yt-dlp.exe portable/resources/yt-dlp/
@@ -146,6 +161,9 @@ jobs:
             (cd portable && 7z a "../release/Lunar-Light-Music-${{ github.ref_name }}-windows-x64-portable.zip" .)
           else
             cp target/release/bundle/dmg/*.dmg release/
+            cp target/release/bundle/macos/*.app.tar.gz "release/Lunar-Light-Music-${{ github.ref_name }}-macos-aarch64.app.tar.gz"
+            cp target/release/bundle/macos/*.app.tar.gz.sig "release/Lunar-Light-Music-${{ github.ref_name }}-macos-aarch64.app.tar.gz.sig" 2>/dev/null \
+              || echo "warning: no app.tar.gz signature (updater disabled for this release)"
             (cd target/release/bundle/macos && zip -r "../../../../release/Lunar-Light-Music-${{ github.ref_name }}-macos.zip" *.app)
           fi
           ls -la release
@@ -165,10 +183,49 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Generate updater manifest (latest.json)
+        run: |
+          mv artifacts release
+          python3 - <<'EOF'
+          import datetime, glob, json, os
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          base = f"https://github.com/AYULAR/Lunar-Light-Music/releases/download/{tag}"
+          assets = {
+              "linux-x86_64": f"Lunar-Light-Music-{tag}-linux-x64.AppImage",
+              "windows-x86_64": f"Lunar-Light-Music-{tag}-windows-x64-setup.exe",
+              "darwin-aarch64": f"Lunar-Light-Music-{tag}-macos-aarch64.app.tar.gz",
+          }
+
+          def signature(asset: str) -> str:
+              path = f"release/{asset}.sig"
+              with open(path, encoding="utf-8") as f:
+                  return f.read().strip()
+
+          missing = [a for a in assets.values() if not glob.glob(f"release/{a}.sig")]
+          if missing:
+              print("warning: updater signatures missing, skipping latest.json:", missing)
+              raise SystemExit(0)
+
+          manifest = {
+              "version": tag.lstrip("v"),
+              "notes": f"Lunar Light Music {tag}",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc)
+              .strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {
+                  platform: {"signature": signature(asset), "url": f"{base}/{asset}"}
+                  for platform, asset in assets.items()
+              },
+          }
+          with open("release/latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          print(json.dumps(manifest, indent=2))
+          EOF
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*
+          files: release/*
           draft: false
           generate_release_notes: true
           fail_on_unmatched_files: true

@@ -112,8 +112,10 @@
 
     getUpdateState: () => invoke('updater_get_state'),
     checkForUpdates: () => invoke('updater_check'),
-    downloadUpdate: () => invoke('updater_open_release'),
-    installUpdate: () => invoke('updater_open_release'),
+    // Native in-app update via tauri-plugin-updater (download with progress,
+    // then app restart to install). openReleasePage stays as fallback.
+    downloadUpdate: () => invoke('updater_download_and_install'),
+    installUpdate: () => invoke('updater_install'),
     openReleasePage: () => invoke('updater_open_release'),
     onUpdateState: (cb) => listenEvent('updater-state', cb),
 

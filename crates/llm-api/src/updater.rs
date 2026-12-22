@@ -15,6 +15,8 @@ pub enum UpdateStatus {
     Idle,
     Checking,
     Available,
+    Downloading,
+    Downloaded,
     NotAvailable,
     Error,
 }
@@ -26,6 +28,9 @@ pub struct UpdateState {
     pub available_version: String,
     pub release_url: String,
     pub message: String,
+    /// Download progress in percent (0-100), only meaningful while
+    /// `status` is `Downloading`.
+    pub progress: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +103,7 @@ impl UpdateController {
                 available_version: String::new(),
                 release_url: RELEASES_URL.to_string(),
                 message: String::new(),
+                progress: 0,
             })),
             client,
         }
@@ -105,6 +111,46 @@ impl UpdateController {
 
     pub fn state(&self) -> UpdateState {
         self.state.lock().unwrap().clone()
+    }
+
+    /// Transitions used by the native (tauri-plugin-updater) download flow
+    /// in llm-tauri. The controller itself only discovers *availability*;
+    /// the actual download/install is driven from the app layer.
+    pub fn begin_download(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.status = UpdateStatus::Downloading;
+        st.progress = 0;
+        st.message.clear();
+    }
+
+    pub fn download_progress(&self, progress: u8) {
+        let mut st = self.state.lock().unwrap();
+        st.status = UpdateStatus::Downloading;
+        st.progress = progress.min(100);
+    }
+
+    pub fn finish_download(&self, version: &str) {
+        let mut st = self.state.lock().unwrap();
+        st.status = UpdateStatus::Downloaded;
+        st.available_version = version.to_string();
+        st.progress = 100;
+        st.message.clear();
+    }
+
+    pub fn fail_download(&self, message: &str) {
+        let mut st = self.state.lock().unwrap();
+        st.status = UpdateStatus::Error;
+        st.progress = 0;
+        st.message = message.to_string();
+    }
+
+    /// The updater endpoint reported no update for the native flow.
+    pub fn mark_not_available(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.status = UpdateStatus::NotAvailable;
+        st.available_version.clear();
+        st.progress = 0;
+        st.message.clear();
     }
 
     pub fn check_now(&self, rt: &Handle) {

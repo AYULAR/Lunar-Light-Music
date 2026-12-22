@@ -207,6 +207,7 @@ fn main() {
         ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -298,6 +299,8 @@ fn main() {
             commands::updater_get_state,
             commands::updater_check,
             commands::updater_open_release,
+            commands::updater_download_and_install,
+            commands::updater_install,
             commands::lastfm_status,
             commands::lastfm_auth_start,
             commands::lastfm_auth_complete,
