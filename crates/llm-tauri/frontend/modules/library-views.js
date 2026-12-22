@@ -812,104 +812,13 @@ export function createLibraryViews(deps) {
     renderPage(res.page);
   }
 
-  function renderTopCard(item) {
-    const playable = item.kind === 'song' || item.kind === 'video';
-    const card = document.createElement('div');
-    card.className = 'top-card top-card--' + item.kind;
-    card.setAttribute('role', 'button');
-    card.tabIndex = 0;
-    card.setAttribute('aria-label', `${item.title}（${KIND_LABELS[item.kind] || item.kind}）`);
-
-    if (item.thumbnail) {
-      const thumbWrap = document.createElement('span');
-      thumbWrap.className = 'top-thumb-wrap';
-      const img = document.createElement('img');
-      img.className = 'top-thumb' + (item.kind === 'artist' ? ' circle' : '');
-      img.alt = '';
-      img.loading = 'lazy';
-      img.decoding = 'async';
-      img.src = hiResThumb(item.thumbnail, 480);
-      thumbWrap.appendChild(img);
-      if (playable) {
-        const thumbPlay = document.createElement('button');
-        thumbPlay.type = 'button';
-        thumbPlay.className = 'top-thumb-play';
-        thumbPlay.title = '再生';
-        thumbPlay.setAttribute('aria-label', '再生');
-        thumbPlay.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
-        thumbPlay.addEventListener('click', (e) => { e.stopPropagation(); openItem(item); });
-        thumbWrap.appendChild(thumbPlay);
-      }
-      card.appendChild(thumbWrap);
-      sampleArtworkRgb(item.thumbnail, (rgb) => card.style.setProperty('--top-rgb', rgb));
-    }
-
-    const body = document.createElement('div');
-    body.className = 'top-body';
-    const eyebrow = document.createElement('span');
-    eyebrow.className = 'top-eyebrow';
-    eyebrow.textContent = KIND_LABELS[item.kind] || item.kind;
-    const title = document.createElement('span');
-    title.className = 'top-title';
-    title.textContent = item.title;
-    const sub = document.createElement('span');
-    sub.className = 'top-sub';
-    fillSubtitleSegments(sub, item);
-    body.append(eyebrow, title, sub);
-    card.appendChild(body);
-
-    const actions = document.createElement('div');
-    actions.className = 'top-actions';
-    if (playable) {
-      const save = document.createElement('button');
-      save.type = 'button';
-      save.className = 'glass-btn top-save';
-      save.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4.2L6 21z"/></svg><span>保存</span>';
-      const saveLabel = save.querySelector('span');
-      save.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        save.disabled = true;
-        const res = await window.lunar.saveTrack(item.id).catch(() => null);
-        save.disabled = false;
-        if (res && res.ok) {
-          invalidatePageCache('library:');
-          saveLabel.textContent = '保存済み';
-          save.classList.add('active');
-          save.setAttribute('aria-pressed', 'true');
-        } else {
-          els.searchStatus.textContent = res && res.error ? res.error : '保存できませんでした（ログインが必要です）';
-        }
-      });
-      actions.appendChild(save);
-    }
-    const play = document.createElement('button');
-    play.type = 'button';
-    play.className = 'top-play-btn';
-    play.innerHTML = playable
-      ? '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg><span>再生</span>'
-      : '<svg viewBox="0 0 24 24"><path d="M5 12h14M13 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>開く</span>';
-    play.addEventListener('click', (e) => { e.stopPropagation(); openItem(item); });
-    actions.appendChild(play);
-    const menu = makeMenuButton(item);
-    menu.classList.add('top-menu-btn');
-    actions.appendChild(menu);
-    card.appendChild(actions);
-
-    card.addEventListener('click', () => openItem(item));
-    card.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); openItem(item); }
-    });
-    return card;
-  }
-
   function renderSearchAll(data) {
     els.searchList.textContent = '';
-    if (data.top) els.searchList.appendChild(renderTopCard(data.top));
     const groups = [
       ['songs', '曲'], ['videos', 'ビデオ'], ['albums', 'アルバム'],
       ['artists', 'アーティスト'], ['playlists', 'プレイリスト']
     ];
-    let total = data.top ? 1 : 0;
+    let total = 0;
     for (const [key, label] of groups) {
       const items = (data.groups && data.groups[key]) || [];
       total += items.length;

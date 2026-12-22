@@ -579,7 +579,6 @@ async fn search_all_groups_response(state: Arc<TauriAppState>, q: &str) -> Resul
     Ok(json!({
         "ok": true,
         "data": {
-            "top": g.top_result.as_ref().map(search_item_to_js),
             "groups": {
                 "songs": g.songs.iter().map(track_to_js_item).collect::<Vec<_>>(),
                 "videos": videos,
@@ -599,7 +598,6 @@ async fn search_filtered_response(
 ) -> Result<Value, String> {
     match state.ytm.search_filtered(q, f).await {
         Ok(res) => {
-            let top = res.top_result.as_ref().map(search_item_to_js);
             let mut songs = Vec::new();
             let mut videos = Vec::new();
             let mut albums = Vec::new();
@@ -626,7 +624,6 @@ async fn search_filtered_response(
             Ok(json!({
                 "ok": true,
                 "data": {
-                    "top": top,
                     "groups": {
                         "songs": songs,
                         "videos": videos,
