@@ -1175,11 +1175,13 @@ mod search_promote_tests {
 
     #[test]
     fn promotes_exact_title_with_artist_to_top() {
-        let mut groups = SearchGroups::default();
-        groups.songs = vec![
-            track("a", "Some Other Song", &["Yorushika"]),
-            track("b", "Matasaburo", &["Yorushika"]),
-        ];
+        let mut groups = SearchGroups {
+            songs: vec![
+                track("a", "Some Other Song", &["Yorushika"]),
+                track("b", "Matasaburo", &["Yorushika"]),
+            ],
+            ..Default::default()
+        };
         promote_best_match("yorushika matasaburo", &mut groups);
         match &groups.top_result {
             Some(SearchResultItem::Track(t)) => assert_eq!(t.id, "b"),
@@ -1191,9 +1193,11 @@ mod search_promote_tests {
 
     #[test]
     fn promotes_exact_video_over_nonmatching_song() {
-        let mut groups = SearchGroups::default();
-        groups.songs = vec![track("a", "Live at Somewhere", &["Yorushika"])];
-        groups.videos = vec![track("v", "Matasaburo", &["Yorushika"])];
+        let mut groups = SearchGroups {
+            songs: vec![track("a", "Live at Somewhere", &["Yorushika"])],
+            videos: vec![track("v", "Matasaburo", &["Yorushika"])],
+            ..Default::default()
+        };
         promote_best_match("matasaburo", &mut groups);
         match &groups.top_result {
             Some(SearchResultItem::Track(t)) => assert_eq!(t.id, "v"),
@@ -1204,8 +1208,10 @@ mod search_promote_tests {
 
     #[test]
     fn prefix_only_match_does_not_promote() {
-        let mut groups = SearchGroups::default();
-        groups.videos = vec![track("v", "Matasaburo Live", &["Yorushika"])];
+        let mut groups = SearchGroups {
+            videos: vec![track("v", "Matasaburo Live", &["Yorushika"])],
+            ..Default::default()
+        };
         promote_best_match("matasaburo", &mut groups);
         assert!(groups.top_result.is_none());
         assert_eq!(groups.videos.len(), 1);
@@ -1213,8 +1219,10 @@ mod search_promote_tests {
 
     #[test]
     fn no_promotion_below_threshold() {
-        let mut groups = SearchGroups::default();
-        groups.songs = vec![track("a", "Yesterday Medley Mix", &["Someone"])];
+        let mut groups = SearchGroups {
+            songs: vec![track("a", "Yesterday Medley Mix", &["Someone"])],
+            ..Default::default()
+        };
         promote_best_match("yorushika matasaburo", &mut groups);
         assert!(groups.top_result.is_none());
         assert_eq!(groups.songs.len(), 1);
