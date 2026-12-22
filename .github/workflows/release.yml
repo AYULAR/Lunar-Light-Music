@@ -176,6 +176,9 @@ jobs:
 
   release:
     needs: build
+    # Publish whatever artifacts succeeded. A cancelled/failed matrix entry
+    # (e.g. macOS runners unavailable) must not lose the other platforms.
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -202,9 +205,21 @@ jobs:
               with open(path, encoding="utf-8") as f:
                   return f.read().strip()
 
-          missing = [a for a in assets.values() if not glob.glob(f"release/{a}.sig")]
-          if missing:
-              print("warning: updater signatures missing, skipping latest.json:", missing)
+          # Include only the platforms that were actually built and signed,
+          # so a missing matrix leg (e.g. macOS runners unavailable) degrades
+          # the updater for that platform instead of the whole manifest.
+          platforms = {}
+          for platform, asset in assets.items():
+              if glob.glob(f"release/{asset}.sig"):
+                  platforms[platform] = {
+                      "signature": signature(asset),
+                      "url": f"{base}/{asset}",
+                  }
+              else:
+                  print("warning: no signature for", platform, "- updater entry skipped")
+
+          if not platforms:
+              print("warning: no signed updater artifacts at all, skipping latest.json")
               raise SystemExit(0)
 
           manifest = {
@@ -212,10 +227,7 @@ jobs:
               "notes": f"Lunar Light Music {tag}",
               "pub_date": datetime.datetime.now(datetime.timezone.utc)
               .strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "platforms": {
-                  platform: {"signature": signature(asset), "url": f"{base}/{asset}"}
-                  for platform, asset in assets.items()
-              },
+              "platforms": platforms,
           }
           with open("release/latest.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, indent=2)
