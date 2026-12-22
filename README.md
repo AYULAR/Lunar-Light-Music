@@ -146,6 +146,7 @@ Measured on Linux `7.3.6-arch1-2` (x64, AMD Ryzen 7 8840U) playing the same trac
 | **Lunar Light Music (lightweight mode)** | **0.11** | **848.7** | **852.0** | **4.5%** | **3 / 3** | **0** |
 
 > RAM is the `VmRSS` sum of the process tree. In the background the visualizer, FFT streaming and UI polling stop automatically and only audio keeps playing.
+> Startup is measured from process start to window display. For Lunar Light Music the first home screen paint completes in ~0.7 s (about 0.37 s of that is WebKitGTK process initialization, i.e. platform cost present in any GTK webview app).
 
 ### Development
 
@@ -277,6 +278,7 @@ crates/
 | **Lunar Light Music (軽量モード)** | **0.11秒** | **848.7 MB** | **852.0 MB** | **4.5%** | **3 / 3** | **0回** |
 
 > メモリ値はプロセスツリー全体の `VmRSS` 合計です。バックグラウンド時はビジュアライザー・FFT 送信・UI ポーリングを自動停止し、音声再生のみ継続します。
+> 起動時間はプロセス起動からウィンドウ表示までです。Lunar Light Music はホーム画面の初期描画完了まで約 0.7 秒(このうち約 0.37 秒は WebKitGTK プロセスの初期化=どの GTK webview アプリでも発生するプラットフォーム分)です。
 
 ### 開発
 
