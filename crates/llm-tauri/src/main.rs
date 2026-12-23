@@ -133,6 +133,7 @@ fn main() {
         playback_state_store,
         home_cache_store,
         restore_pending: AtomicBool::new(has_saved_playback),
+        login_watcher_active: AtomicBool::new(false),
         sqlite_store,
         _audio_cache: audio_cache,
         updater,

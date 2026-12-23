@@ -1909,6 +1909,11 @@ if (typeof window.lunar.onAuthReady === 'function') {
       setTimeout(() => {
         loadSidebarPlaylists();
         refreshMyPlaylists();
+        // The auto-sync watcher applies login cookies while the settings
+        // page may be open; refresh it so the auth section updates.
+        if (currentView === 'page' && currentNav && currentNav.kind === 'settings') {
+          renderSettingsPage();
+        }
       }, 0);
     });
   });

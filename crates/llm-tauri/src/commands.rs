@@ -2534,27 +2534,37 @@ pub fn auth_import_header(state: State<'_, Arc<TauriAppState>>, header: String) 
 /// main thread (WebView2 needs the message loop during initialization), which
 /// shows up as a white window and a frozen app.
 #[tauri::command(async)]
-pub fn auth_open_login_window(app: AppHandle) -> Value {
-    if let Some(existing) = app.get_webview_window("ytm-login") {
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return json!({ "ok": true });
-    }
-    let profile_dir = TauriAppState::webview_profile_dir();
-    let _ = std::fs::create_dir_all(&profile_dir);
-    let url: url::Url = match "https://music.youtube.com/".parse() {
-        Ok(u) => u,
-        Err(e) => return json!({ "ok": false, "error": format!("URL エラー: {}", e) }),
+pub fn auth_open_login_window(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -> Value {
+    let spawned = match app.get_webview_window("ytm-login") {
+        Some(existing) => {
+            let _ = existing.show();
+            let _ = existing.set_focus();
+            true
+        }
+        None => {
+            let profile_dir = TauriAppState::webview_profile_dir();
+            let _ = std::fs::create_dir_all(&profile_dir);
+            let url: url::Url = match "https://music.youtube.com/".parse() {
+                Ok(u) => u,
+                Err(e) => return json!({ "ok": false, "error": format!("URL エラー: {}", e) }),
+            };
+            match WebviewWindowBuilder::new(&app, "ytm-login", WebviewUrl::External(url))
+                .title("YouTube Music ログイン")
+                .inner_size(520.0, 720.0)
+                .data_directory(profile_dir)
+                .build()
+            {
+                Ok(_) => true,
+                Err(e) => {
+                    return json!({ "ok": false, "error": format!("ログインウィンドウ作成失敗: {}", e) })
+                }
+            }
+        }
     };
-    match WebviewWindowBuilder::new(&app, "ytm-login", WebviewUrl::External(url))
-        .title("YouTube Music ログイン")
-        .inner_size(520.0, 720.0)
-        .data_directory(profile_dir)
-        .build()
-    {
-        Ok(_) => json!({ "ok": true }),
-        Err(e) => json!({ "ok": false, "error": format!("ログインウィンドウ作成失敗: {}", e) }),
+    if spawned {
+        spawn_login_watcher(app, Arc::clone(state.inner()));
     }
+    json!({ "ok": true })
 }
 
 /// Extracts login cookies from the login window. Threading requirements
@@ -2580,7 +2590,9 @@ pub fn auth_sync_login_window(app: AppHandle, state: State<'_, Arc<TauriAppState
                 Ok(v) => v,
                 Err(e) => json!({ "ok": false, "error": format!("同期のタイムアウト: {}", e) }),
             },
-            Err(e) => json!({ "ok": false, "error": format!("メインスレッドへのディスパッチ失敗: {}", e) }),
+            Err(e) => {
+                json!({ "ok": false, "error": format!("メインスレッドへのディスパッチ失敗: {}", e) })
+            }
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -2590,9 +2602,15 @@ pub fn auth_sync_login_window(app: AppHandle, state: State<'_, Arc<TauriAppState
 }
 
 fn sync_login_window_cookies(app: AppHandle, state: Arc<TauriAppState>) -> Value {
-    let Some(win) = app.get_webview_window("ytm-login") else {
-        return json!({ "ok": false, "error": "ログインウィンドウが開いていません" });
-    };
+    match collect_and_apply_login_cookies(&app, &state) {
+        Ok(status) => json!({ "ok": true, "status": status }),
+        Err((e, diag)) => json!({ "ok": false, "error": e, "diagnostic": diag }),
+    }
+}
+
+/// Reads the login window's cookies: the per-URI lookup first, then (for
+/// WebView2 quirks) the whole store filtered to YouTube/Google domains.
+fn collect_login_cookies(win: &tauri::WebviewWindow) -> CookieJar {
     let mut cookies = Vec::new();
     let mut seen: std::collections::HashSet<(String, String, String)> =
         std::collections::HashSet::new();
@@ -2641,8 +2659,6 @@ fn sync_login_window_cookies(app: AppHandle, state: Arc<TauriAppState>) -> Value
             c.name == "SAPISID" || c.name == "__Secure-1PAPISID" || c.name == "__Secure-3PAPISID"
         })
     };
-    // Fallback for WebView2: if the per-URI lookup did not surface the
-    // login cookies, read the whole cookie store and keep YouTube domains.
     if !has_sapisid(&cookies) {
         if let Ok(list) = win.cookies() {
             for c in list {
@@ -2653,36 +2669,94 @@ fn sync_login_window_cookies(app: AppHandle, state: Arc<TauriAppState>) -> Value
             }
         }
     }
-    let jar = CookieJar { cookies };
+    CookieJar { cookies }
+}
+
+/// Applies the login window's cookies when they carry a YouTube login.
+/// Errors carry a cookie-name diagnostic so a failing platform can be
+/// diagnosed from the message alone.
+fn collect_and_apply_login_cookies(
+    app: &AppHandle,
+    state: &TauriAppState,
+) -> Result<AuthStatusResponse, (String, Value)> {
+    let Some(win) = app.get_webview_window("ytm-login") else {
+        return Err((
+            "ログインウィンドウが開いていません".to_string(),
+            Value::Null,
+        ));
+    };
+    let jar = collect_login_cookies(&win);
     let diag = jar.diagnostic();
     if !jar.is_authenticated() {
         let mut names: Vec<String> = jar.cookies.iter().map(|c| c.name.clone()).collect();
         names.sort();
         names.dedup();
         names.truncate(10);
-        return json!({
-            "ok": false,
-            "error": format!(
+        return Err((
+            format!(
                 "ログイン Cookie (SAPISID) が未検出です (検出: {}件, HttpOnly: {}件, cookies: [{}])",
                 diag.total_youtube_cookies,
                 diag.http_only_count,
                 names.join(", ")
             ),
-            "diagnostic": diag
-        });
+            json!(diag),
+        ));
     }
     match apply_auth_jar(
-        &state,
+        state,
         jar,
         AuthProvider::WebViewLogin,
-        Some("WebKitGTK".to_string()),
+        Some("WebViewLogin".to_string()),
     ) {
         Ok(status) => {
             let _ = win.close();
-            json!({ "ok": true, "status": status })
+            Ok(status)
         }
-        Err(e) => json!({ "ok": false, "error": e, "diagnostic": diag }),
+        Err(e) => Err((e, json!(diag))),
     }
+}
+
+/// Polls the login window every 2 s (up to 10 min) until YouTube login
+/// cookies appear — i.e. the user finished signing in — then applies them
+/// and closes the window automatically. Runs on its own thread: the cookie
+/// read blocks on the main thread via tauri's dispatcher, and
+/// `apply_auth_jar` blocks on `state.rt`.
+fn spawn_login_watcher(app: AppHandle, state: Arc<TauriAppState>) {
+    use std::sync::atomic::Ordering;
+    if state.login_watcher_active.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        for _ in 0..300 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if app.get_webview_window("ytm-login").is_none() {
+                break; // user closed the window
+            }
+            let jar = match app.get_webview_window("ytm-login") {
+                Some(win) => collect_login_cookies(&win),
+                None => break,
+            };
+            if !jar.is_authenticated() {
+                continue;
+            }
+            match apply_auth_jar(
+                &state,
+                jar,
+                AuthProvider::WebViewLogin,
+                Some("WebViewLogin".to_string()),
+            ) {
+                Ok(_) => {
+                    if let Some(w) = app.get_webview_window("ytm-login") {
+                        let _ = w.close();
+                    }
+                    let _ = app.emit_to("main", "auth-ready", true);
+                }
+                Err(_) => break,
+            }
+            break;
+        }
+        state.login_watcher_active.store(false, Ordering::SeqCst);
+    });
 }
 
 #[tauri::command(async)]

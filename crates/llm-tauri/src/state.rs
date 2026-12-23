@@ -65,6 +65,9 @@ pub struct TauriAppState {
     pub playback_state_store: Option<PlaybackStateStore>,
     pub home_cache_store: Option<HomeCacheStore>,
     pub restore_pending: AtomicBool,
+    /// True while the login-window auto-sync watcher is running, so opening
+    /// the window twice does not spawn two pollers.
+    pub login_watcher_active: AtomicBool,
     pub sqlite_store: Option<Arc<SqliteStore>>,
     pub _audio_cache: Option<Arc<DiskLruCache>>,
     pub updater: UpdateController,
