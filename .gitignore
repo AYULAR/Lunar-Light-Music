@@ -20,6 +20,7 @@ SPEC.md
 cache/
 .cache/
 *.cache
+rustypipe_cache.json
 
 # Cookie / secret / env files
 cookies.txt

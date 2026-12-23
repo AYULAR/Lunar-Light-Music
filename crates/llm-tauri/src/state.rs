@@ -240,24 +240,33 @@ impl TauriAppState {
                 let g = st.inner.lock().unwrap();
                 g.auth_ytm.clone()
             };
-            let tracks = match auth_client {
-                Some(c) => match c.fetch_up_next(&video_id, None).await {
-                    Ok(v) => Ok(v),
-                    Err(_) => fetch_up_next_public(&video_id, None).await,
-                },
-                None => fetch_up_next_public(&video_id, None).await,
+            let find_aid = |tracks: &[Track]| -> Option<String> {
+                tracks
+                    .iter()
+                    .find(|t| t.id == video_id)
+                    .and_then(|t| t.artist_id.clone())
             };
-            let Ok(tracks) = tracks else {
+            let mut found_aid = None;
+            if let Some(c) = auth_client {
+                if let Ok(v) = c.fetch_up_next(&video_id, None).await {
+                    found_aid = find_aid(&v);
+                }
+            }
+            if found_aid.is_none() {
+                if let Ok(v) = fetch_up_next_public(&video_id, None).await {
+                    found_aid = find_aid(&v);
+                }
+            }
+            let Some(aid) = found_aid else {
                 return;
             };
-            let Some(aid) = tracks
-                .iter()
-                .find(|t| t.id == video_id)
-                .and_then(|t| t.artist_id.as_deref())
-            else {
-                return;
-            };
-            st.engine.patch_track_artist_id(&video_id, aid);
+            st.engine.patch_track_artist_id(&video_id, &aid);
+            let mut g = st.inner.lock().unwrap();
+            for item in g.queue.items.iter_mut() {
+                if item.id == video_id && item.artist_id.is_none() {
+                    item.artist_id = Some(aid.clone());
+                }
+            }
         });
     }
 

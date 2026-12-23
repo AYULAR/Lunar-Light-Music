@@ -324,6 +324,7 @@ let lowPowerSetting = false;
 function applyLowPowerMode(on) {
   lowPowerSetting = !!on;
   document.body.classList.toggle('low-power', lowPowerSetting);
+  try { localStorage.setItem('lunar-low-power', lowPowerSetting ? '1' : '0'); } catch {}
   viz.setLowPower(lowPowerSetting);
   syncBackendVizActive();
   if (lowPowerSetting && typeof hideSplash === 'function') hideSplash();
@@ -1358,6 +1359,7 @@ function setKeySettingsStatus(text, isError) {
   keySettingsStatusEl.classList.toggle('error', !!isError);
 }
 function openKeySettingsModal() {
+  shortcutsModalOpen = false;
   openModal('キー設定');
   const status = modalStatus(els.modalBody, '「変更」を押してキーを押すと、そのキーに割り当てます。');
   keySettingsStatusEl = status;
@@ -2060,8 +2062,8 @@ function hideSplash() {
     return;
   }
   splashHidden = true;
-  if (splashEl.hidden) {
-    // Never shown: no need to wait for a fade that cannot be seen.
+  if (splashEl.hidden || reduceMotionSetting || lowPowerSetting) {
+    // Never shown or motion disabled: no need to wait for a fade.
     splashEl.remove();
     resolveSplashDone();
     return;
@@ -2082,7 +2084,7 @@ function decideSplash(st) {
   const revealed = !splashEl.hidden;
   // Settings are authoritative once loaded; the localStorage mirror only
   // decides whether the splash is up from the very first paint.
-  if (st && st.showSplash !== true) {
+  if (!st || st.showSplash !== true) {
     if (revealed) {
       splashHidden = true;
       splashEl.classList.add('done');
@@ -2270,7 +2272,7 @@ window.addEventListener('keydown', (e) => {
     // The shortcuts list key toggles the shortcuts modal; every other key
     // keeps being ignored while a modal is open.
     const openDesc = keyDescriptor(e);
-    if (shortcutsModalOpen && openDesc && bindingFor('shortcuts').includes(openDesc)) {
+    if (!e.repeat && shortcutsModalOpen && openDesc && bindingFor('shortcuts').includes(openDesc)) {
       e.preventDefault();
       closeModal();
     }
@@ -2334,7 +2336,7 @@ els.artist.addEventListener('click', async () => {
   const name = els.artist.textContent.trim();
   if (!name) return;
   const res = await window.lunar.searchAll(name, 'artist').catch(() => null);
-  const found = res && res.ok && res.data && ((res.data.top && res.data.top.kind === 'artist' && res.data.top) || (res.data.groups.artists || [])[0]);
+  const found = res && res.ok && res.data && (res.data.groups.artists || [])[0];
   if (found) openItem(found);
 });
 els.album.addEventListener('click', () => {

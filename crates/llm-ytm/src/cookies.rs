@@ -1986,23 +1986,30 @@ fn classify_browse_kind(browse_id: &str, nav_ep: &Value) -> Option<&'static str>
 }
 
 fn extract_artist_and_album_from_runs(val: Option<&Value>) -> (String, String, String, String) {
-    let mut artist_name = String::new();
+    let mut artist_parts: Vec<String> = Vec::new();
     let mut artist_id = String::new();
     let mut album_name = String::new();
     let mut album_id = String::new();
+    let mut seen_sep = false;
     if let Some(runs) = val.and_then(|v| v.get("runs")).and_then(|r| r.as_array()) {
         for r in runs {
             let text = r.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            if text.contains('•') {
+                seen_sep = true;
+            }
             if let Some(ep) = r.pointer("/navigationEndpoint/browseEndpoint") {
                 let bid = ep.get("browseId").and_then(|b| b.as_str()).unwrap_or("");
                 let pt = ep
                     .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
                     .and_then(|p| p.as_str())
                     .unwrap_or("");
-                if (pt == "MUSIC_PAGE_TYPE_ARTIST" || bid.starts_with("UC")) && artist_id.is_empty()
-                {
-                    artist_id = bid.to_string();
-                    artist_name = text.to_string();
+                if pt == "MUSIC_PAGE_TYPE_ARTIST" || bid.starts_with("UC") {
+                    if artist_id.is_empty() {
+                        artist_id = bid.to_string();
+                    }
+                    if !seen_sep && !text.trim().is_empty() {
+                        artist_parts.push(text.trim().to_string());
+                    }
                 } else if (pt == "MUSIC_PAGE_TYPE_ALBUM"
                     || bid.starts_with("MPREb_")
                     || bid.starts_with("OLAK"))
@@ -2011,9 +2018,17 @@ fn extract_artist_and_album_from_runs(val: Option<&Value>) -> (String, String, S
                     album_id = bid.to_string();
                     album_name = text.to_string();
                 }
+            } else if !seen_sep && !artist_parts.is_empty() && !text.trim().is_empty() {
+                // Keep connector tokens between artist links (e.g. "&", "feat.", ",").
+                artist_parts.push(text.trim().to_string());
             }
         }
     }
+    let artist_name = artist_parts
+        .join(" ")
+        .replace(" ,", ",")
+        .trim()
+        .to_string();
     (artist_name, artist_id, album_name, album_id)
 }
 

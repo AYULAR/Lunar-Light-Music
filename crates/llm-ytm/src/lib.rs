@@ -464,10 +464,12 @@ impl YtmClient {
         let mut page = 1;
         while page < max_pages {
             let Some(ct) = ctoken.clone() else { break };
-            let more = q
+            let Ok(more) = q
                 .continuation::<TrackItem, _>(&ct, endpoint, visitor_data.as_deref())
                 .await
-                .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+            else {
+                break;
+            };
             for t in more.items {
                 if !out.iter().any(|x| x.id == t.id) {
                     out.push(convert_track(t));
@@ -501,10 +503,12 @@ impl YtmClient {
         let mut page = 1;
         while page < max_pages {
             let Some(ct) = ctoken.clone() else { break };
-            let more = q
+            let Ok(more) = q
                 .continuation::<AlbumItem, _>(&ct, endpoint, visitor_data.as_deref())
                 .await
-                .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+            else {
+                break;
+            };
             for a in more.items {
                 if !out.iter().any(|x| x.id == a.id) {
                     out.push(convert_album(a));
@@ -539,10 +543,12 @@ impl YtmClient {
         let mut page = 1;
         while page < max_pages {
             let Some(ct) = ctoken.clone() else { break };
-            let more = q
+            let Ok(more) = q
                 .continuation::<MusicPlaylistItem, _>(&ct, endpoint, visitor_data.as_deref())
                 .await
-                .map_err(|e| format!("YouTube Music search failed: {}", e))?;
+            else {
+                break;
+            };
             for p in more.items {
                 if !out.iter().any(|x| x.id == p.id) {
                     out.push(convert_playlist(p));
@@ -605,6 +611,15 @@ impl YtmClient {
         let (songs, videos, albums, artists, playlists) =
             tokio::join!(songs_f, videos_f, albums_f, artists_f, playlists_f);
         // A failing category only loses its own group, not the whole page.
+        // If every category failed, return an error so empty results are not cached.
+        if songs.is_err()
+            && videos.is_err()
+            && albums.is_err()
+            && artists.is_err()
+            && playlists.is_err()
+        {
+            return Err("YouTube Music search failed".to_string());
+        }
         let groups = SearchGroups {
             songs: songs.unwrap_or_default(),
             videos: videos.unwrap_or_default(),

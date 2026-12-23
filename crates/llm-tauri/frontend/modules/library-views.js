@@ -856,6 +856,7 @@ export function createLibraryViews(deps) {
     const res = await window.lunar.searchAll(q, filter).catch((err) => ({ ok: false, error: (err && err.message) || '不明なエラー' }));
     if (seq !== getNavSeq()) return;
     if (!res || !res.ok) {
+      els.searchList.textContent = '';
       els.searchStatus.textContent = `検索に失敗しました: ${(res && res.error) || '不明なエラー'}（Browse表示で公式検索も使えます）`;
       return;
     }

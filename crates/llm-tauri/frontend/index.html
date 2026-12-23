@@ -44,7 +44,8 @@
     // any renderer module runs. Guarded by the reduce-motion mirror.
     try {
       if (localStorage.getItem('lunar-splash') === '1'
-        && localStorage.getItem('lunar-reduce-motion') !== '1') {
+        && localStorage.getItem('lunar-reduce-motion') !== '1'
+        && localStorage.getItem('lunar-low-power') !== '1') {
         const sp = document.getElementById('splash');
         if (sp) { sp.hidden = false; window.__SPLASH_AT = performance.now(); }
       }

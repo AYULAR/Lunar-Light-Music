@@ -460,7 +460,8 @@ body.browsing #playerView { padding: 26px 36px; }
 /* The renderer picks the initial view (home) shortly after boot; before that
    no body class is set. Hide the expanded-player art placeholder in that
    window so it never flashes on startup. */
-body:not(.browsing):not(.expanded) .art-stage { display: none; }
+body:not(.browsing):not(.expanded) .art-stage,
+body:not(.browsing):not(.expanded) #playerDetails { display: none; }
 .nav-btns { display: flex; gap: 6px; flex: none; }
 .nav-btns button:disabled { opacity: .32; cursor: default; }
 .nav-btns svg { width: 19px; height: 19px; fill: currentColor; }

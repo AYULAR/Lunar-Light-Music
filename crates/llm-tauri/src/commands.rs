@@ -545,17 +545,17 @@ pub async fn search_all(
 ) -> Result<Value, String> {
     let q = q.trim().to_string();
     let filter_str = filter.unwrap_or_else(|| "all".to_string());
-    let f = match filter_str.as_str() {
-        "songs" => SearchFilter::Tracks,
-        "videos" => SearchFilter::Videos,
-        "albums" => SearchFilter::Albums,
-        "artists" => SearchFilter::Artists,
-        "playlists" => SearchFilter::Playlists,
-        _ => SearchFilter::All,
+    let (f, canonical_filter) = match filter_str.as_str() {
+        "song" | "songs" => (SearchFilter::Tracks, "songs"),
+        "video" | "videos" => (SearchFilter::Videos, "videos"),
+        "album" | "albums" => (SearchFilter::Albums, "albums"),
+        "artist" | "artists" => (SearchFilter::Artists, "artists"),
+        "playlist" | "playlists" => (SearchFilter::Playlists, "playlists"),
+        _ => (SearchFilter::All, "all"),
     };
 
     // 5-minute in-memory cache, mirroring the predecessor's search cache.
-    let cache_key = format!("{}:{}", filter_str, q.to_lowercase());
+    let cache_key = format!("{}:{}", canonical_filter, q.to_lowercase());
     if let Some(cached) = state.search_cache_get(&cache_key) {
         return Ok(cached);
     }
@@ -565,7 +565,9 @@ pub async fn search_all(
     } else {
         search_filtered_response(Arc::clone(state.inner()), &q, f).await
     }?;
-    state.search_cache_put(cache_key, result.clone());
+    if result.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        state.search_cache_put(cache_key, result.clone());
+    }
     Ok(result)
 }
 
