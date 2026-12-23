@@ -1,6 +1,6 @@
 import {
   pageScrollKey, fmt, fmtSpeed, barePlId,
-  hiResThumb, ytimgDowngrade, parseHexRgb, greeting
+  hiResThumb, ytimgDowngrade, blurArtUrl, parseHexRgb, greeting
 } from './modules/utils.js';
 import {
   KEY_ACTIONS, bindingFor as bindingForMap, displayKey, keyDescriptor, isTextEntryTarget
@@ -141,8 +141,8 @@ window.addEventListener('pagehide', flushPendingSettings);
 /* Decorative starfield (deterministic-ish, generated once). */
 makeStars(els.stars);
 
-function sampleArtworkRgb(url, onRgb) {
-  if (!url) return;
+function sampleArtworkRgb(url, onRgb, onFail) {
+  if (!url) { if (onFail) onFail(); return; }
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
@@ -154,8 +154,9 @@ function sampleArtworkRgb(url, onRgb) {
       // them before sampling or the accent turns dull/darker the moment
       // the higher-res variant replaces the preview ~1 s into a track.
       const iw = img.naturalWidth, ih = img.naturalHeight;
+      if (iw === 120 && ih === 90) { if (onFail) onFail(); return; }
       let sx = 0, sy = 0, sw = iw, sh = ih;
-      if (iw > 0 && ih / iw > 1.2) {
+      if (/i\.ytimg\.com\//.test(url) && iw > 0 && ih > 0 && Math.abs(iw / ih - 4 / 3) < 0.05) {
         const contentH = iw * 9 / 16;
         sy = (ih - contentH) / 2;
         sh = contentH;
@@ -167,10 +168,11 @@ function sampleArtworkRgb(url, onRgb) {
         const lum = (d[i] + d[i + 1] + d[i + 2]) / 3;
         if (lum > 26 && lum < 228) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
       }
-      if (!n) return;
+      if (!n) { if (onFail) onFail(); return; }
       onRgb(`${Math.round(r / n)}, ${Math.round(g / n)}, ${Math.round(b / n)}`);
-    } catch { /* cross-origin sample failed; keep previous accent */ }
+    } catch { /* cross-origin sample failed; keep previous accent */ if (onFail) onFail(); }
   };
+  img.onerror = () => { if (onFail) onFail(); };
   img.src = url;
 }
 
@@ -186,13 +188,16 @@ function animateAccentTo(rgbStr) {
   };
   const to = parse(rgbStr);
   if (!to) return;
-  const from = parse(root.getPropertyValue('--accent-rgb')) || to;
-  if (from[0] === to[0] && from[1] === to[1] && from[2] === to[2]) {
+  const from = parse(
+    root.getPropertyValue('--accent-rgb')
+    || getComputedStyle(document.documentElement).getPropertyValue('--accent-rgb')
+  ) || to;
+  cancelAnimationFrame(accentAnimRaf);
+  if (reduceMotionSetting || (from[0] === to[0] && from[1] === to[1] && from[2] === to[2])) {
     root.setProperty('--accent-rgb', rgbStr);
     root.setProperty('--accent', `rgb(${rgbStr})`);
     return;
   }
-  cancelAnimationFrame(accentAnimRaf);
   const t0 = performance.now();
   const DUR = 1400;
   const step = (now) => {
@@ -207,7 +212,7 @@ function animateAccentTo(rgbStr) {
 }
 
 let accentSeq = 0;
-function applyAccentFromArtwork(url, expectedVideoId) {
+function applyAccentFromArtwork(url, expectedVideoId, onFail) {
   if (currentSettings && currentSettings.accentColor) return; // manual override wins
   const seq = ++accentSeq;
   const targetId = expectedVideoId || currentArtVideoId || '';
@@ -216,6 +221,9 @@ function applyAccentFromArtwork(url, expectedVideoId) {
     if (targetId && currentArtVideoId && targetId !== currentArtVideoId) return;
     if (currentSettings && currentSettings.accentColor) return;
     animateAccentTo(rgb);
+  }, () => {
+    if (seq !== accentSeq) return;
+    if (onFail) onFail();
   });
 }
 const themeMedia = window.matchMedia('(prefers-color-scheme: light)');
@@ -365,6 +373,7 @@ function applyLyricsSize(px) {
 function applyManualAccent(hex) {
   const rgb = parseHexRgb(hex);
   if (!rgb) return;
+  cancelAnimationFrame(accentAnimRaf);
   const [r, g, b] = rgb;
   const root = document.documentElement.style;
   root.setProperty('--accent-rgb', `${r}, ${g}, ${b}`);
@@ -378,10 +387,11 @@ let toneAppliedVideoId = '';
 function showArtworkUrl(url, videoId) {
   currentArtwork = url;
   if (videoId) currentArtVideoId = videoId;
+  if (currentArtVideoId) toneAppliedVideoId = currentArtVideoId;
   document.body.classList.add('has-art');
   els.art.src = url;
   applyAccentFromArtwork(url, currentArtVideoId);
-  setBlurArtwork(url, currentArtVideoId);
+  setBlurArtwork(url);
 }
 function rejectArtwork(bad) {
   if (bad) rejectedArtUrls.add(bad);
@@ -414,50 +424,132 @@ els.art.addEventListener('error', () => {
 let currentBlurUrl = '';
 let blurToken = 0;
 let blurFadeRaf = 0;
-/// JS-driven crossfade: the CSS opacity transition on these imgs does not
-/// animate in WebKitGTK (the new layer painted at full opacity in a single
-/// frame), so the fade is stepped here like the accent tween.
-function crossfadeBlur(next, prev) {
+let blurHasActiveImage = false;
+/// JS-driven crossfade: keep the previous layer opaque underneath and fade
+/// only the newly decoded top layer from 0 -> 1 so total image alpha stays
+/// 1.0 throughout (no mid-fade thinning/dimming in WebKitGTK).
+function crossfadeBlur(next, prev, prevVisible) {
   cancelAnimationFrame(blurFadeRaf);
-  const fromNext = parseFloat(next.style.opacity || '0') || 0;
-  const fromPrev = parseFloat(prev.style.opacity || getComputedStyle(prev).opacity) || 0;
-  const t0 = performance.now();
+  blurFadeRaf = 0;
+  prev.style.zIndex = '1';
+  prev.style.opacity = prevVisible ? '1' : '0';
+  next.style.zIndex = '2';
+  next.style.opacity = '0';
   const DUR = reduceMotionSetting ? 0 : 1100;
+  if (DUR === 0) {
+    next.style.opacity = '1';
+    next.style.zIndex = '1';
+    prev.style.opacity = '0';
+    prev.style.zIndex = '0';
+    return;
+  }
+  const t0 = performance.now();
   const step = (now) => {
-    const t = DUR ? Math.min(1, (now - t0) / DUR) : 1;
+    const t = Math.min(1, (now - t0) / DUR);
     const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-    next.style.opacity = (fromNext + (1 - fromNext) * e).toFixed(3);
-    prev.style.opacity = (fromPrev * (1 - e)).toFixed(3);
-    if (t < 1) blurFadeRaf = requestAnimationFrame(step);
+    next.style.opacity = e.toFixed(3);
+    if (t < 1) {
+      blurFadeRaf = requestAnimationFrame(step);
+    } else {
+      blurFadeRaf = 0;
+      next.style.opacity = '1';
+      next.style.zIndex = '1';
+      prev.style.opacity = '0';
+      prev.style.zIndex = '0';
+    }
   };
   blurFadeRaf = requestAnimationFrame(step);
 }
+function clearBlurArtwork() {
+  blurToken++;
+  cancelAnimationFrame(blurFadeRaf);
+  blurFadeRaf = 0;
+  blurHasActiveImage = false;
+  currentBlurUrl = '';
+  document.body.classList.remove('has-art');
+  els.blurA.style.opacity = '0';
+  els.blurA.style.zIndex = '0';
+  els.blurA.removeAttribute('src');
+  els.blurB.style.opacity = '0';
+  els.blurB.style.zIndex = '0';
+  els.blurB.removeAttribute('src');
+}
 function setBlurArtwork(url) {
-  if (!url || url === currentBlurUrl) return;
-  currentBlurUrl = url;
+  const rawUrl = String(url || '');
+  const target = blurArtUrl(rawUrl);
+  if (!target || target === currentBlurUrl) return;
+  currentBlurUrl = target;
   const token = ++blurToken;
-  const next = activeBlur === els.blurA ? els.blurB : els.blurA;
-  const prev = activeBlur;
-  next.src = url;
-  const swap = () => {
-    if (token !== blurToken) return; // superseded by a newer track
-    next.classList.add('active');
-    prev.classList.remove('active');
-    crossfadeBlur(next, prev);
-    activeBlur = next;
+  const tried = new Set();
+  const nextCandidate = (candidateUrl) => {
+    const down = ytimgDowngrade(candidateUrl);
+    if (down && !tried.has(down)) return down;
+    if (rawUrl && !tried.has(rawUrl)) return rawUrl;
+    return '';
   };
-  if (next.complete && next.naturalWidth > 0 && next.naturalWidth !== 120) {
-    swap();
-    return;
-  }
-  // Crossfade only once the new image can actually render. Swapping layers
-  // while the new one is still downloading dims the backdrop and then
-  // snaps to the new color ~1 s later.
-  next.decode().then(swap).catch(() => {
-    // Broken variant: still swap so a stale jacket never lingers; ytimg's
-    // 120x90 placeholder is filtered by the size check above.
-    swap();
-  });
+  const loadAndApply = (candidateUrl) => {
+    tried.add(candidateUrl);
+    const loader = new Image();
+    const handleReady = () => {
+      if (token !== blurToken) return;
+      if (loader.naturalWidth === 0 || (loader.naturalWidth === 120 && loader.naturalHeight === 90)) {
+        const fallback = nextCandidate(candidateUrl);
+        if (fallback) { loadAndApply(fallback); return; }
+        return;
+      }
+      const other = activeBlur === els.blurA ? els.blurB : els.blurA;
+      let base = activeBlur;
+      if (blurFadeRaf) {
+        cancelAnimationFrame(blurFadeRaf);
+        blurFadeRaf = 0;
+        const activeOp = parseFloat(activeBlur.style.opacity) || 0;
+        const otherOp = parseFloat(other.style.opacity) || 0;
+        if (activeOp < 0.5 && otherOp >= 0.5 && other.getAttribute('src')) {
+          activeBlur.style.opacity = '0';
+          activeBlur.style.zIndex = '0';
+          base = other;
+        } else {
+          activeBlur.style.opacity = '1';
+          activeBlur.style.zIndex = '1';
+          other.style.opacity = '0';
+          other.style.zIndex = '0';
+          base = activeBlur;
+        }
+      }
+      const prev = base;
+      const next = base === els.blurA ? els.blurB : els.blurA;
+      const prevVisible = blurHasActiveImage && !!prev.getAttribute('src');
+      next.style.opacity = '0';
+      next.style.zIndex = '2';
+      next.src = candidateUrl;
+      const startSwap = () => {
+        if (token !== blurToken) return;
+        activeBlur = next;
+        blurHasActiveImage = true;
+        crossfadeBlur(next, prev, prevVisible);
+      };
+      if (typeof next.decode === 'function') {
+        next.decode().then(startSwap).catch(startSwap);
+      } else {
+        startSwap();
+      }
+    };
+    const handleError = () => {
+      if (token !== blurToken) return;
+      const fallback = nextCandidate(candidateUrl);
+      if (fallback) { loadAndApply(fallback); return; }
+    };
+    loader.onload = () => {
+      if (typeof loader.decode === 'function') {
+        loader.decode().then(handleReady).catch(handleReady);
+      } else {
+        handleReady();
+      }
+    };
+    loader.onerror = handleError;
+    loader.src = candidateUrl;
+  };
+  loadAndApply(target);
 }
 
 /* ---------------- view navigation ---------------- */
@@ -759,19 +851,26 @@ function optimisticPlay(item) {
     // Provisional artwork shows instantly in the expanded frame. For
     // video tracks the same full-frame image is kept after loading, so
     // nothing changes size or crop when the real artwork arrives.
-    // The blurred backdrop and accent color deliberately wait for the
-    // real artwork: preview thumbs are a different ytimg variant (often
-    // 4:3 letterboxed), and re-tinting from them caused a visible tone
-    // shift ~1 s later when the full-quality artwork landed.
+    // Also start the blurred backdrop and accent tween immediately using
+    // the 16:9 blurArtUrl variant so the transition begins on click; if
+    // sampling fails (e.g. 120x90 placeholder), clear toneAppliedVideoId
+    // so the next onState retries with the real artwork.
     currentArtwork = optimisticThumbUrl;
     els.art.src = optimisticThumbUrl;
     document.body.classList.add('has-art');
+    const optId = item.id;
+    toneAppliedVideoId = optId;
+    applyAccentFromArtwork(optimisticThumbUrl, optId, () => {
+      if (toneAppliedVideoId === optId) toneAppliedVideoId = '';
+    });
+    setBlurArtwork(optimisticThumbUrl);
   } else {
     lastStateArtwork = '';
     currentArtwork = '';
+    toneAppliedVideoId = '';
     els.miniArt.removeAttribute('src');
     els.art.removeAttribute('src');
-    document.body.classList.remove('has-art');
+    clearBlurArtwork();
   }
   document.body.classList.add('playing');
   els.status.textContent = '読み込み中';
@@ -1719,7 +1818,8 @@ window.lunar.onState((s) => {
   if (!staleForPending) {
     const art = s.artwork || '';
     const videoChanged = !!(s.videoId && s.videoId !== currentArtVideoId);
-    if (art && (art !== lastStateArtwork || videoChanged)) {
+    const needsTone = !!(s.videoId && toneAppliedVideoId !== s.videoId);
+    if (art && (art !== lastStateArtwork || videoChanged || needsTone)) {
       lastStateArtwork = art;
       currentArtVideoId = s.videoId || '';
       if (!rejectedArtUrls.has(art)) els.miniArt.src = art;
@@ -1735,7 +1835,10 @@ window.lunar.onState((s) => {
         : (/i\.ytimg\.com\/vi\//.test(art) && s.videoId)
           ? `https://i.ytimg.com/vi/${s.videoId}/sddefault.jpg`
           : hiResThumb(art);
-      if (!rejectedArtUrls.has(displayArt)) {
+      const artRejected = rejectedArtUrls.has(displayArt);
+      if (artRejected) {
+        if (videoChanged) toneAppliedVideoId = '';
+      } else {
         const alreadyShowing = els.art.src === displayArt;
         currentArtwork = displayArt;
         document.body.classList.add('has-art');
@@ -1768,7 +1871,7 @@ window.lunar.onState((s) => {
       toneAppliedVideoId = '';
       els.miniArt.removeAttribute('src');
       els.art.removeAttribute('src');
-      document.body.classList.remove('has-art');
+      clearBlurArtwork();
     }
   }
 

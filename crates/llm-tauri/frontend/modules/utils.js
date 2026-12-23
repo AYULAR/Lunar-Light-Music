@@ -35,8 +35,18 @@ export function hiResThumb(url, size = 1200) {
 
 export function ytimgDowngrade(url) {
   if (/\/maxresdefault\.jpg/.test(url)) return url.replace('/maxresdefault.jpg', '/sddefault.jpg');
+  if (/\/hq720\.jpg/.test(url)) return url.replace('/hq720.jpg', '/mqdefault.jpg');
   if (/\/sddefault\.jpg/.test(url)) return url.replace('/sddefault.jpg', '/hqdefault.jpg');
+  if (/\/mqdefault\.jpg/.test(url)) return url.replace('/mqdefault.jpg', '/hqdefault.jpg');
   return '';
+}
+
+export function blurArtUrl(url) {
+  if (!url) return '';
+  if (/^https?:\/\/i\.ytimg\.com\/vi\/[^/]+\/(sddefault|hqdefault|default)\.jpg$/.test(url)) {
+    return url.replace(/\/(sddefault|hqdefault|default)\.jpg$/, '/mqdefault.jpg');
+  }
+  return url;
 }
 
 export function parseHexRgb(hex) {

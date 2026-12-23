@@ -29,7 +29,6 @@ body {
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
-  transition: background 1s ease;
 }
 
 /* ---------- app shell: sidebar + main column ---------- */
@@ -87,9 +86,8 @@ body.has-art #jacketBlur { opacity: .85; }
      fought the per-frame writes and made the swap paint instantly. */
   opacity: 0;
 }
-#jacketBlur img.active { opacity: 1; }
 #jacketBlur::after {
-  content: ""; position: absolute; inset: 0;
+  content: ""; position: absolute; inset: 0; z-index: 3;
   background: linear-gradient(180deg, rgba(10,9,15,.40), rgba(10,9,15,.64) 68%, rgba(9,9,14,.84));
 }
 

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   barePlId,
+  blurArtUrl,
   computeLyricsActiveIndex,
   fmt,
   fmtOffsetSec,
@@ -69,7 +70,40 @@ test('ytimgDowngrade walks the thumbnail quality ladder', () => {
     ytimgDowngrade('https://i.ytimg.com/vi/x/sddefault.jpg'),
     'https://i.ytimg.com/vi/x/hqdefault.jpg',
   );
+  assert.equal(
+    ytimgDowngrade('https://i.ytimg.com/vi/x/hq720.jpg'),
+    'https://i.ytimg.com/vi/x/mqdefault.jpg',
+  );
+  assert.equal(
+    ytimgDowngrade('https://i.ytimg.com/vi/x/mqdefault.jpg'),
+    'https://i.ytimg.com/vi/x/hqdefault.jpg',
+  );
   assert.equal(ytimgDowngrade('https://i.ytimg.com/vi/x/hqdefault.jpg'), '');
+});
+
+test('blurArtUrl rewrites plain 4:3 ytimg thumbnails to mqdefault', () => {
+  assert.equal(
+    blurArtUrl('https://i.ytimg.com/vi/abc123/sddefault.jpg'),
+    'https://i.ytimg.com/vi/abc123/mqdefault.jpg',
+  );
+  assert.equal(
+    blurArtUrl('https://i.ytimg.com/vi/abc123/hqdefault.jpg'),
+    'https://i.ytimg.com/vi/abc123/mqdefault.jpg',
+  );
+  assert.equal(
+    blurArtUrl('https://i.ytimg.com/vi/abc123/default.jpg'),
+    'https://i.ytimg.com/vi/abc123/mqdefault.jpg',
+  );
+  assert.equal(
+    blurArtUrl('https://i.ytimg.com/vi/abc123/hq720.jpg?sqp=-oaymwEK&rs=xyz'),
+    'https://i.ytimg.com/vi/abc123/hq720.jpg?sqp=-oaymwEK&rs=xyz',
+  );
+  assert.equal(
+    blurArtUrl('https://lh3.googleusercontent.com/a/abc=w1200-h1200'),
+    'https://lh3.googleusercontent.com/a/abc=w1200-h1200',
+  );
+  assert.equal(blurArtUrl(''), '');
+  assert.equal(blurArtUrl(null), '');
 });
 
 test('parseHexRgb', () => {
