@@ -198,11 +198,9 @@ mod rubberband_ffi {
                         break;
                     }
                     out.reserve(got * ch);
-                    let mut channel_iters =
-                        self.planar_out.iter().map(|c| c.iter()).collect::<Vec<_>>();
-                    for _ in 0..got {
-                        for it in &mut channel_iters {
-                            out.push(it.next().copied().unwrap_or_default());
+                    for f in 0..got {
+                        for ch_buf in self.planar_out.iter().take(ch) {
+                            out.push(ch_buf[f]);
                         }
                     }
                 }
@@ -503,7 +501,8 @@ impl PitchTempoProcessor {
     }
 
     pub fn set_params(&mut self, speed: f32, pitch_semitones: i32, preserve_formant: bool) {
-        let clamped_speed = speed.clamp(0.5, 2.0);
+        let safe_speed = if speed.is_finite() { speed } else { 1.0 };
+        let clamped_speed = safe_speed.clamp(0.5, 2.0);
         let clamped_pitch = pitch_semitones.clamp(-12, 12);
         if (self.speed - clamped_speed).abs() > 1e-4
             || self.pitch_semitones != clamped_pitch

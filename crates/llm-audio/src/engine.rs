@@ -974,6 +974,9 @@ impl AudioEngine {
     }
 
     pub fn seek(&self, target_secs: f64) {
+        if !target_secs.is_finite() {
+            return;
+        }
         let st = self.state.lock().unwrap();
         if let Some(ref sess) = st.session {
             let clamped = target_secs.max(0.0);
@@ -987,6 +990,9 @@ impl AudioEngine {
     }
 
     pub fn set_volume(&self, volume: f32) {
+        if !volume.is_finite() {
+            return;
+        }
         let clamped = volume.clamp(0.0, 1.0);
         self.shared
             .volume_bits
@@ -1192,9 +1198,32 @@ impl MixerCallbackState {
         let target_vol = if self.shared.muted.load(Ordering::Relaxed) {
             0.0
         } else {
-            f32::from_bits(self.shared.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+            let raw = f32::from_bits(self.shared.volume_bits.load(Ordering::Relaxed));
+            if raw.is_finite() {
+                raw.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
         };
-        self.smoothed_vol += self.vol_smooth_alpha * (target_vol - self.smoothed_vol);
+        if !self.smoothed_vol.is_finite() {
+            self.smoothed_vol = target_vol;
+        } else {
+            self.smoothed_vol += self.vol_smooth_alpha * (target_vol - self.smoothed_vol);
+        }
+
+        // Always process flush_ring even while paused so seeking while paused
+        // drains stale pre-seek samples instead of stalling decode_deck.
+        if let Some(slot) = self.active.as_mut() {
+            if slot.metrics.flush_ring.swap(false, Ordering::AcqRel) {
+                let avail = slot.cons.occupied_len();
+                if avail > 0 {
+                    slot.cons.skip(avail);
+                }
+                slot.metrics
+                    .pcm_buffered_samples
+                    .store(0, Ordering::Relaxed);
+            }
+        }
 
         let active_ready = self
             .active
@@ -1568,7 +1597,7 @@ fn decode_deck<M: MediaSource + 'static>(
         .channels
         .map(|c| c.count())
         .unwrap_or(2)
-        .min(2);
+        .clamp(1, 2);
 
     if metrics.detected_duration_ms.load(Ordering::Relaxed) == 0 {
         if let Some(n_frames) = track.codec_params.n_frames {
@@ -1749,45 +1778,59 @@ fn decode_deck<M: MediaSource + 'static>(
             continue;
         }
 
-        let decoded_interleaved: &[f32] = if let Some(ref mut dec) = opus_decoder {
-            match dec.decode_float(&packet.data, &mut opus_pcm, false) {
-                Ok(frames) => &opus_pcm[..frames * source_channels],
-                Err(e) => {
-                    *metrics.decode_error.lock().unwrap() =
-                        Some(format!("Opus decode error: {}", e));
-                    break;
+        let (decoded_interleaved, actual_channels): (&[f32], usize) =
+            if let Some(ref mut dec) = opus_decoder {
+                match dec.decode_float(&packet.data, &mut opus_pcm, false) {
+                    Ok(frames) => (&opus_pcm[..frames * source_channels], source_channels),
+                    Err(e) => {
+                        *metrics.decode_error.lock().unwrap() =
+                            Some(format!("Opus decode error: {}", e));
+                        break;
+                    }
                 }
-            }
-        } else if let Some(ref mut dec) = symphonia_decoder {
-            match dec.decode(&packet) {
-                Ok(audio_buf) => {
-                    let spec = *audio_buf.spec();
-                    let capacity = audio_buf.capacity() as u64;
-                    let sbuf = sample_buf.get_or_insert_with(|| SampleBuffer::new(capacity, spec));
-                    sbuf.copy_interleaved_ref(audio_buf);
-                    sbuf.samples()
+            } else if let Some(ref mut dec) = symphonia_decoder {
+                match dec.decode(&packet) {
+                    Ok(audio_buf) => {
+                        let spec = *audio_buf.spec();
+                        let ch = spec.channels.count().max(1);
+                        let capacity = audio_buf.capacity() as u64;
+                        let need_new = match sample_buf.as_ref() {
+                            Some(s) => (audio_buf.capacity() * ch) > s.capacity(),
+                            None => true,
+                        };
+                        if need_new {
+                            sample_buf = Some(SampleBuffer::new(capacity, spec));
+                        }
+                        let sbuf = sample_buf.as_mut().unwrap();
+                        sbuf.copy_interleaved_ref(audio_buf);
+                        (sbuf.samples(), ch)
+                    }
+                    Err(SymphoniaError::DecodeError(_)) => continue,
+                    Err(e) => {
+                        *metrics.decode_error.lock().unwrap() =
+                            Some(format!("AAC decode error: {}", e));
+                        break;
+                    }
                 }
-                Err(SymphoniaError::DecodeError(_)) => continue,
-                Err(e) => {
-                    *metrics.decode_error.lock().unwrap() =
-                        Some(format!("AAC decode error: {}", e));
-                    break;
-                }
-            }
-        } else {
-            break;
-        };
+            } else {
+                break;
+            };
 
-        let frames_in = decoded_interleaved.len() / source_channels;
+        let frames_in = decoded_interleaved.len() / actual_channels;
         if let Some(ref mut rs) = resampler {
-            for frame in decoded_interleaved.chunks_exact(source_channels) {
+            for frame in decoded_interleaved.chunks_exact(actual_channels) {
                 for (ch, buf) in resample_in.iter_mut().enumerate() {
-                    let src_ch = ch.min(source_channels - 1);
+                    let src_ch = ch.min(actual_channels - 1);
                     buf.push(frame[src_ch]);
                 }
             }
             let needed = rs.input_frames_next();
             while resample_in[0].len() >= needed {
+                if metrics.quit.load(Ordering::Acquire)
+                    || metrics.pending_seek_ms.load(Ordering::Acquire) != NO_SEEK_MS
+                {
+                    break;
+                }
                 let chunk_refs: Vec<&[f32]> = resample_in.iter().map(|v| &v[..needed]).collect();
                 match rs.process(&chunk_refs, None) {
                     Ok(out_planar) => {
@@ -1797,11 +1840,13 @@ fn decode_deck<M: MediaSource + 'static>(
                         let out_frames = out_planar[0].len();
                         interleaved_out.clear();
                         interleaved_out.reserve(out_frames * out_channels);
-                        let mut channel_iters =
-                            out_planar.iter().map(|ch| ch.iter()).collect::<Vec<_>>();
-                        for _ in 0..out_frames {
-                            for it in &mut channel_iters {
-                                interleaved_out.push(it.next().copied().unwrap_or_default());
+                        let n_ch = out_planar.len().min(out_channels);
+                        for f in 0..out_frames {
+                            for ch_buf in out_planar.iter().take(n_ch) {
+                                interleaved_out.push(ch_buf[f]);
+                            }
+                            for _ in n_ch..out_channels {
+                                interleaved_out.push(0.0);
                             }
                         }
                         emit_processed_chunk(
@@ -1825,7 +1870,7 @@ fn decode_deck<M: MediaSource + 'static>(
                     }
                 }
             }
-        } else if source_channels == out_channels {
+        } else if actual_channels == out_channels {
             emit_processed_chunk(
                 decoded_interleaved,
                 out_rate,
@@ -1844,8 +1889,8 @@ fn decode_deck<M: MediaSource + 'static>(
             interleaved_out.reserve(frames_in * out_channels);
             for f in 0..frames_in {
                 for ch in 0..out_channels {
-                    let src_ch = ch.min(source_channels - 1);
-                    interleaved_out.push(decoded_interleaved[f * source_channels + src_ch]);
+                    let src_ch = ch.min(actual_channels - 1);
+                    interleaved_out.push(decoded_interleaved[f * actual_channels + src_ch]);
                 }
             }
             emit_processed_chunk(

@@ -35,7 +35,14 @@ impl BiquadCoeffs {
 
     /// RBJ Audio EQ Cookbook coefficients normalized by `a0`.
     fn design(kind: FilterKind, freq_hz: f32, sample_rate: f32, q: f32, gain_db: f32) -> Self {
-        if gain_db.abs() < 0.01 || sample_rate <= 0.0 {
+        if !freq_hz.is_finite()
+            || !sample_rate.is_finite()
+            || !q.is_finite()
+            || !gain_db.is_finite()
+            || gain_db.abs() < 0.01
+            || sample_rate <= 0.0
+            || q <= 0.0
+        {
             return Self::unity();
         }
         let nyquist = sample_rate * 0.49;
@@ -218,6 +225,12 @@ impl MasterDspChain {
     /// Processes a single stereo frame in-place without allocations.
     #[inline]
     pub fn process_frame(&mut self, mut l: f32, mut r: f32) -> (f32, f32) {
+        if !l.is_finite() {
+            l = 0.0;
+        }
+        if !r.is_finite() {
+            r = 0.0;
+        }
         if self.settings.eq_enabled {
             l *= self.preamp_gain;
             r *= self.preamp_gain;
@@ -271,6 +284,20 @@ fn soft_limit(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nan_inputs_do_not_poison_dsp() {
+        let coeffs = BiquadCoeffs::design(FilterKind::Peaking, f32::NAN, 48000.0, 1.0, 6.0);
+        assert_eq!(coeffs.b0, 1.0);
+        let coeffs_q = BiquadCoeffs::design(FilterKind::Peaking, 1000.0, 48000.0, 0.0, 6.0);
+        assert_eq!(coeffs_q.b0, 1.0);
+
+        let mut chain = MasterDspChain::new(48000);
+        let (l, r) = chain.process_frame(f32::NAN, f32::INFINITY);
+        assert!(l.is_finite() && r.is_finite());
+        let (l2, r2) = chain.process_frame(0.25, -0.25);
+        assert!(l2.is_finite() && r2.is_finite());
+    }
 
     fn sine_rms(freq_hz: f32, sample_rate: u32, frames: usize, chain: &mut MasterDspChain) -> f32 {
         let mut sum_sq = 0.0_f64;

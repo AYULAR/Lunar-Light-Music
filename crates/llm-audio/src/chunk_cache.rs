@@ -15,6 +15,8 @@ pub struct CacheState {
     pub total_len: Option<u64>,
     pub downloaded_bytes: u64,
     pub priority_chunk: Option<u64>,
+    pub read_chunk: u64,
+    pub next_seq_chunk: u64,
     pub finished_all: bool,
     pub error: Option<String>,
     pub cancelled: bool,
@@ -27,6 +29,8 @@ impl CacheState {
             total_len,
             downloaded_bytes: 0,
             priority_chunk: None,
+            read_chunk: 0,
+            next_seq_chunk: 0,
             finished_all: false,
             error: None,
             cancelled: false,
@@ -132,11 +136,20 @@ fn next_missing_chunk(state: &CacheState) -> Option<u64> {
             return Some(prio);
         }
     }
-    let total_chunks = state
-        .total_len
-        .map(|len| len.div_ceil(CHUNK_SIZE))
-        .unwrap_or(1);
-    (0..total_chunks).find(|idx| !state.chunks.contains_key(idx))
+    if let Some(len) = state.total_len {
+        let total_chunks = len.div_ceil(CHUNK_SIZE);
+        let start = state.read_chunk.min(total_chunks);
+        // Scan forward from the active read cursor first so evicted chunks behind
+        // playback are not infinitely re-downloaded for >32 MiB tracks.
+        (start..total_chunks).find(|idx| !state.chunks.contains_key(idx))
+    } else {
+        // Total length unknown: advance sequentially past the highest fetched chunk.
+        let mut idx = state.next_seq_chunk;
+        while state.chunks.contains_key(&idx) {
+            idx += 1;
+        }
+        Some(idx)
+    }
 }
 
 pub async fn download_chunks_task(
@@ -254,6 +267,9 @@ pub async fn download_chunks_task(
 
         let (lock, cvar) = &*shared;
         let mut state = lock.lock().unwrap();
+        if state.cancelled {
+            break;
+        }
         if let Some(t) = parsed_total {
             state.total_len = Some(t);
         }
@@ -283,9 +299,17 @@ pub async fn download_chunks_task(
             break;
         } else {
             let chunk_vec = bytes.to_vec();
+            let chunk_len = chunk_vec.len() as u64;
             if !state.chunks.contains_key(&chunk_idx) {
-                state.downloaded_bytes += chunk_vec.len() as u64;
+                state.downloaded_bytes += chunk_len;
                 state.chunks.insert(chunk_idx, chunk_vec);
+            }
+            if chunk_idx >= state.next_seq_chunk {
+                state.next_seq_chunk = chunk_idx + 1;
+            }
+            if state.total_len.is_none() && chunk_len < CHUNK_SIZE {
+                state.total_len = Some(chunk_idx * CHUNK_SIZE + chunk_len);
+                state.finished_all = true;
             }
             // Keep in-memory buffers bounded for very long tracks/videos.
             while state.downloaded_bytes > MAX_IN_MEMORY_BYTES && state.chunks.len() > 2 {
@@ -357,6 +381,7 @@ impl Read for ChunkedMediaSource {
 
             let chunk_idx = self.pos / CHUNK_SIZE;
             let within = (self.pos % CHUNK_SIZE) as usize;
+            state.read_chunk = chunk_idx;
 
             if let Some(chunk) = state.chunks.get(&chunk_idx) {
                 if within < chunk.len() {
@@ -366,7 +391,7 @@ impl Read for ChunkedMediaSource {
                     self.pos += to_copy as u64;
                     return Ok(to_copy);
                 }
-                if state.finished_all {
+                if state.finished_all || (chunk.len() as u64) < CHUNK_SIZE {
                     return Ok(0);
                 }
             } else if state.finished_all {
@@ -495,5 +520,30 @@ mod tests {
         let n3 = src.read(&mut tail).unwrap();
         assert_eq!(n3, 2);
         assert_eq!(&tail[..2], &[0xBB; 2]);
+    }
+
+    #[test]
+    fn next_missing_chunk_skips_evicted_chunks_behind_read_cursor() {
+        let mut state = CacheState::new(Some(CHUNK_SIZE * 5));
+        state.chunks.insert(2, vec![0; 4]);
+        state.chunks.insert(3, vec![0; 4]);
+        state.read_chunk = 2;
+        assert_eq!(next_missing_chunk(&state), Some(4));
+
+        state.chunks.insert(4, vec![0; 4]);
+        assert_eq!(next_missing_chunk(&state), None);
+
+        // Explicit priority_chunk behind read_chunk is still fetched.
+        state.priority_chunk = Some(0);
+        assert_eq!(next_missing_chunk(&state), Some(0));
+    }
+
+    #[test]
+    fn next_missing_chunk_advances_sequentially_when_total_len_unknown() {
+        let mut state = CacheState::new(None);
+        assert_eq!(next_missing_chunk(&state), Some(0));
+        state.chunks.insert(0, vec![0; CHUNK_SIZE as usize]);
+        state.next_seq_chunk = 1;
+        assert_eq!(next_missing_chunk(&state), Some(1));
     }
 }
