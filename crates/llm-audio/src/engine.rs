@@ -1845,8 +1845,11 @@ fn decode_deck<M: MediaSource + 'static>(
                             for ch_buf in out_planar.iter().take(n_ch) {
                                 interleaved_out.push(ch_buf[f]);
                             }
-                            for _ in n_ch..out_channels {
-                                interleaved_out.push(0.0);
+                            if n_ch < out_channels {
+                                interleaved_out.resize(
+                                    interleaved_out.len() + (out_channels - n_ch),
+                                    0.0,
+                                );
                             }
                         }
                         emit_processed_chunk(
