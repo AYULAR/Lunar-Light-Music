@@ -240,6 +240,7 @@ fn main() {
         .manage(Arc::clone(&app_state))
         .invoke_handler(tauri::generate_handler![
             commands::player_toggle,
+            commands::player_set_paused,
             commands::player_next,
             commands::player_prev,
             commands::player_shuffle,

@@ -533,9 +533,32 @@ export function createPlayerControls(deps) {
     els.barSeek.addEventListener('pointerup', endBarSeek);
     els.barSeek.addEventListener('pointercancel', endBarSeek);
 
-    els.seek.addEventListener('pointerdown', () => { seeking = true; });
-    els.seek.addEventListener('pointerup', () => { seeking = false; });
-    els.seek.addEventListener('pointercancel', () => { seeking = false; });
+    let seekWasPlaying = false;
+    let seekStartVal = null;
+    const endSeekDrag = () => {
+      if (seeking && seekWasPlaying) window.lunar.setPaused(false);
+      seekWasPlaying = false;
+      seeking = false;
+    };
+    els.seek.addEventListener('pointerdown', () => {
+      seeking = true;
+      seekStartVal = els.seek.value;
+      // Scrubbing with audio still running sounds wrong: pause while the
+      // drag is in progress and resume on release (only if it was playing).
+      seekWasPlaying = document.body.classList.contains('playing');
+      if (seekWasPlaying) window.lunar.setPaused(true);
+    });
+    els.seek.addEventListener('pointerup', () => {
+      if (els.seek.value === seekStartVal) {
+        // No value change committed: 'change' will not fire, resume now.
+        endSeekDrag();
+      } else {
+        // 'change' (which seeks) fires right after; resume there. Fallback
+        // in case it never arrives — endSeekDrag is idempotent.
+        setTimeout(endSeekDrag, 200);
+      }
+    });
+    els.seek.addEventListener('pointercancel', endSeekDrag);
     window.addEventListener('pointerup', () => { if (seeking) seeking = false; });
     els.seek.addEventListener('input', () => {
       const pct = els.seek.value / 10;
@@ -548,6 +571,8 @@ export function createPlayerControls(deps) {
       setCurrentTimeSec(target);
       setLastStateAt(Date.now());
       window.lunar.seek(target);
+      if (seekWasPlaying) window.lunar.setPaused(false);
+      seekWasPlaying = false;
       seeking = false;
     });
 

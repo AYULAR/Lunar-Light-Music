@@ -35,6 +35,7 @@
 
   window.lunar = {
     toggle: () => invoke('player_toggle'),
+    setPaused: (paused) => invoke('player_set_paused', { paused }),
     next: () => invoke('player_next'),
     prev: () => invoke('player_prev'),
     shuffle: () => invoke('player_shuffle'),

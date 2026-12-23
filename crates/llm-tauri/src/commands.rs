@@ -247,6 +247,13 @@ pub fn player_toggle(state: State<'_, Arc<TauriAppState>>) {
     state.engine.play_or_pause();
 }
 
+/// Explicit pause/resume, used by the seek-drag UX: playback pauses while
+/// the user scrubs and resumes on release (only if it was playing before).
+#[tauri::command(async)]
+pub fn player_set_paused(state: State<'_, Arc<TauriAppState>>, paused: bool) {
+    state.engine.set_paused(paused);
+}
+
 #[tauri::command(async)]
 pub fn player_next(state: State<'_, Arc<TauriAppState>>) {
     let next_t = {

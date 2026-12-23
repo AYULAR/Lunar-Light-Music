@@ -80,6 +80,7 @@ const els = {
 
 let duration = 0;
 let miniSeeking = false; // bottom-bar seek drag in progress
+let miniSeekWasPlaying = false;
 let currentArtwork = '';
 let currentVideoId = '';
 let currentArtistId = '';
@@ -369,12 +370,28 @@ els.art.addEventListener('load', () => {
 els.art.addEventListener('error', () => {
   if (els.art.src) rejectArtwork(els.art.src);
 });
+let currentBlurUrl = '';
 function setBlurArtwork(url) {
+  if (!url || url === currentBlurUrl) return;
+  currentBlurUrl = url;
   const next = activeBlur === els.blurA ? els.blurB : els.blurA;
+  const prev = activeBlur;
   next.src = url;
-  next.classList.add('active');
-  activeBlur.classList.remove('active');
-  activeBlur = next;
+  // Crossfade only once the new image can actually render. Swapping the
+  // .active class immediately faded the old art out while the new one was
+  // still downloading, so the backdrop went dark and then snapped to the
+  // new color ~1 s later.
+  const swap = () => {
+    if (currentBlurUrl !== url) return; // superseded by a newer track
+    next.classList.add('active');
+    prev.classList.remove('active');
+    activeBlur = next;
+  };
+  if (next.complete && next.naturalWidth > 0) {
+    swap();
+    return;
+  }
+  next.decode().then(swap).catch(swap);
 }
 
 /* ---------------- view navigation ---------------- */
@@ -1957,6 +1974,9 @@ if (els.barSeek) {
     if (e.button !== undefined && e.button !== 0) return;
     if (!(duration > 0)) return;
     miniSeeking = true;
+    // Pause while scrubbing; resume on release if it was playing.
+    miniSeekWasPlaying = isPlayingState;
+    if (miniSeekWasPlaying) window.lunar.setPaused(true);
     try { els.barSeek.setPointerCapture(e.pointerId); } catch { /* not critical */ }
     const pct = miniSeekPctFromEvent(e);
     els.miniSeekFill.style.transform = `translateX(${(pct * 100 - 100).toFixed(1)}%)`;
@@ -1971,12 +1991,14 @@ if (els.barSeek) {
     if (!miniSeeking) return;
     e.stopPropagation();
     miniSeeking = false;
+    if (miniSeekWasPlaying) window.lunar.setPaused(false);
+    miniSeekWasPlaying = false;
     if (!(duration > 0)) return;
     const target = miniSeekPctFromEvent(e) * duration;
     window.lunar.seek(target).catch(() => {});
   };
   els.barSeek.addEventListener('pointerup', endMiniSeek);
-  els.barSeek.addEventListener('pointercancel', () => { miniSeeking = false; });
+  els.barSeek.addEventListener('pointercancel', endMiniSeek);
   els.barSeek.addEventListener('click', (e) => e.stopPropagation());
 }
 els.playerClose.addEventListener('click', () => closeExpanded());
