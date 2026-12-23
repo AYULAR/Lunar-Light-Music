@@ -314,6 +314,72 @@ pub fn import_cookies_from_browser(browser: &str, dest: &Path) -> Result<CookieJ
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("設定ディレクトリ作成エラー: {}", e))?;
     }
+    // Preferred: the bundled yt-dlp binary exports browser cookies natively.
+    // This needs no Python runtime, which matters on Windows where `python3`
+    // usually does not exist. Fall back to the Python helper only when the
+    // binary is not bundled (plain dev builds).
+    match import_cookies_with_ytdlp(&browser, dest) {
+        Ok(jar) => Ok(jar),
+        Err(e) if e == PY_FALLBACK => import_cookies_with_python(&browser, dest),
+        Err(e) => Err(e),
+    }
+}
+
+/// Sentinel telling `import_cookies_from_browser` to try the Python helper.
+const PY_FALLBACK: &str = "\u{1}python-fallback\u{1}";
+
+/// Cookie extraction via the bundled yt-dlp binary. yt-dlp saves its cookie
+/// jar on exit, so we check the file even when the (irrelevant) info
+/// extraction for the dummy URL fails.
+fn import_cookies_with_ytdlp(browser: &str, dest: &Path) -> Result<CookieJar, String> {
+    let ytdlp = crate::resolve_bundled_tool("yt-dlp");
+    if !ytdlp.is_file() {
+        return Err(PY_FALLBACK.to_string());
+    }
+    let _ = std::fs::remove_file(dest);
+    let mut cmd = Command::new(&ytdlp);
+    cmd.args([
+        "--cookies-from-browser",
+        browser,
+        "--cookies",
+        &dest.to_string_lossy(),
+        "--skip-download",
+        "--no-playlist",
+        "--quiet",
+        "https://www.youtube.com/",
+    ]);
+    let output = crate::output_with_timeout(&mut cmd, Duration::from_secs(90))
+        .map_err(|e| format!("yt-dlp 実行エラー: {}", e))?;
+    if dest.is_file() {
+        if let Ok(jar) = CookieJar::load_from_file(dest) {
+            if jar.is_authenticated() {
+                set_private_permissions(dest);
+                return Ok(jar);
+            }
+        }
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let msg = stderr
+        .lines()
+        .rev()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .trim_end_matches(['.', '。']);
+    Err(format!(
+        "Cookie 取得失敗 ({}): {}",
+        browser,
+        if msg.is_empty() {
+            format!("yt-dlp exited with {}", output.status)
+        } else {
+            msg.to_string()
+        }
+    ))
+}
+
+/// Cookie extraction via a Python helper (yt_dlp package). Kept as a
+/// fallback for dev builds without the bundled binary.
+fn import_cookies_with_python(browser: &str, dest: &Path) -> Result<CookieJar, String> {
     let py_script = r##"
 import sys
 from yt_dlp.cookies import extract_cookies_from_browser
@@ -341,11 +407,38 @@ if count == 0:
     sys.exit(2)
 "##;
 
-    // 60s: generous because an OS keyring approval prompt may wait for the user.
-    let mut cookie_cmd = Command::new("python3");
-    cookie_cmd.args(["-c", py_script, &browser, &dest.to_string_lossy()]);
-    let output = crate::output_with_timeout(&mut cookie_cmd, Duration::from_secs(60))
-        .map_err(|e| format!("python3 / yt_dlp 実行エラー: {}", e))?;
+    // 60s: generous because an OS keyring approval prompt may wait for the
+    // user. On Windows, `python3` usually only exists as the Microsoft Store
+    // stub, so probe the common interpreter names in order.
+    let candidates: Vec<(&str, Vec<&str>)> = if cfg!(windows) {
+        vec![("python3", vec![]), ("python", vec![]), ("py", vec!["-3"])]
+    } else {
+        vec![("python3", vec![]), ("python", vec![])]
+    };
+    let mut last_err = String::from("Python インタプリタが見つかりません");
+    let mut output = None;
+    for (program, prefix) in candidates {
+        let mut cookie_cmd = Command::new(program);
+        cookie_cmd
+            .args(&prefix)
+            .args(["-c", py_script, browser, &dest.to_string_lossy()]);
+        match crate::output_with_timeout(&mut cookie_cmd, Duration::from_secs(60)) {
+            Ok(out) => {
+                // 9009 is cmd's "command not found": the Microsoft Store
+                // python3 stub reports this when Python is not installed.
+                if out.status.code() == Some(9009) {
+                    last_err = format!("{program}: not found (9009)");
+                    continue;
+                }
+                output = Some(out);
+                break;
+            }
+            Err(e) => {
+                last_err = format!("{program}: {e}");
+            }
+        }
+    }
+    let output = output.ok_or(last_err)?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

@@ -2529,7 +2529,11 @@ pub fn auth_import_header(state: State<'_, Arc<TauriAppState>>, header: String) 
     }
 }
 
-#[tauri::command]
+/// Opens the YouTube Music login window. This MUST stay an `async` command:
+/// on Windows, creating a webview from a synchronous command deadlocks the
+/// main thread (WebView2 needs the message loop during initialization), which
+/// shows up as a white window and a frozen app.
+#[tauri::command(async)]
 pub fn auth_open_login_window(app: AppHandle) -> Value {
     if let Some(existing) = app.get_webview_window("ytm-login") {
         let _ = existing.show();
@@ -2553,7 +2557,11 @@ pub fn auth_open_login_window(app: AppHandle) -> Value {
     }
 }
 
-#[tauri::command]
+/// Extracts login cookies from the login window. This MUST stay an `async`
+/// command: `cookies_for_url` waits for a WebView2 cookie-manager callback
+/// that runs on the main thread, so calling it from a synchronous command
+/// deadlocks on Windows.
+#[tauri::command(async)]
 pub fn auth_sync_login_window(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -> Value {
     let Some(win) = app.get_webview_window("ytm-login") else {
         return json!({ "ok": false, "error": "ログインウィンドウが開いていません" });
