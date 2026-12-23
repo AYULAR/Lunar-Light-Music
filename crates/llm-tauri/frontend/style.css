@@ -83,7 +83,9 @@ body.has-art #jacketBlur { opacity: .85; }
   position: absolute; inset: 0; width: 100%; height: 100%;
   object-fit: cover; transform: scale(1.15);
   filter: blur(36px) saturate(1.4) brightness(.64);
-  opacity: 0; transition: opacity 1.1s ease;
+  /* opacity is stepped from JS (crossfadeBlur): a CSS transition here
+     fought the per-frame writes and made the swap paint instantly. */
+  opacity: 0;
 }
 #jacketBlur img.active { opacity: 1; }
 #jacketBlur::after {

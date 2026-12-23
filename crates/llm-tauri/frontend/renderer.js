@@ -374,6 +374,7 @@ function applyManualAccent(hex) {
 let activeBlur = els.blurA;
 const rejectedArtUrls = new Set();
 let currentArtVideoId = '';
+let toneAppliedVideoId = '';
 function showArtworkUrl(url, videoId) {
   currentArtwork = url;
   if (videoId) currentArtVideoId = videoId;
@@ -412,54 +413,51 @@ els.art.addEventListener('error', () => {
 });
 let currentBlurUrl = '';
 let blurToken = 0;
-function setBlurArtwork(url, videoId) {
-  // Prefer 16:9 no-letterbox variants: mixing a 4:3 (black-barred)
-  // variant with a 16:9 one changed the blurred backdrop's tone mid-track.
-  const chain = [];
-  if (videoId) {
-    chain.push(`https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`);
-    chain.push(`https://i.ytimg.com/vi/${videoId}/hq720.jpg`);
-    chain.push(`https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`);
-  }
-  if (url) chain.push(url);
-  const candidates = [...new Set(chain)].filter(Boolean);
-  if (!candidates.length || candidates[0] === currentBlurUrl) return;
-  currentBlurUrl = candidates[0];
+let blurFadeRaf = 0;
+/// JS-driven crossfade: the CSS opacity transition on these imgs does not
+/// animate in WebKitGTK (the new layer painted at full opacity in a single
+/// frame), so the fade is stepped here like the accent tween.
+function crossfadeBlur(next, prev) {
+  cancelAnimationFrame(blurFadeRaf);
+  const fromNext = parseFloat(next.style.opacity || '0') || 0;
+  const fromPrev = parseFloat(prev.style.opacity || getComputedStyle(prev).opacity) || 0;
+  const t0 = performance.now();
+  const DUR = reduceMotionSetting ? 0 : 1100;
+  const step = (now) => {
+    const t = DUR ? Math.min(1, (now - t0) / DUR) : 1;
+    const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    next.style.opacity = (fromNext + (1 - fromNext) * e).toFixed(3);
+    prev.style.opacity = (fromPrev * (1 - e)).toFixed(3);
+    if (t < 1) blurFadeRaf = requestAnimationFrame(step);
+  };
+  blurFadeRaf = requestAnimationFrame(step);
+}
+function setBlurArtwork(url) {
+  if (!url || url === currentBlurUrl) return;
+  currentBlurUrl = url;
   const token = ++blurToken;
   const next = activeBlur === els.blurA ? els.blurB : els.blurA;
   const prev = activeBlur;
-  let idx = 0;
+  next.src = url;
   const swap = () => {
     if (token !== blurToken) return; // superseded by a newer track
     next.classList.add('active');
     prev.classList.remove('active');
+    crossfadeBlur(next, prev);
     activeBlur = next;
   };
-  const tryLoad = () => {
-    if (token !== blurToken) return;
-    next.src = candidates[idx];
-    const ready = () => {
-      if (token !== blurToken) return;
-      // ytimg serves a 120x90 gray placeholder for missing variants.
-      if (next.naturalWidth === 120 && next.naturalHeight === 90) throw new Error('placeholder');
-      swap();
-    };
-    if (next.complete && next.naturalWidth > 0 && next.naturalWidth !== 120) {
-      ready();
-      return;
-    }
-    // Crossfade only once the new image can actually render. Swapping the
-    // .active class immediately faded the old art out while the new one was
-    // still downloading, so the backdrop went dark and then snapped to the
-    // new color ~1 s later.
-    next.decode().then(ready).catch(() => {
-      if (token !== blurToken) return;
-      idx += 1;
-      if (idx < candidates.length) tryLoad();
-      else swap();
-    });
-  };
-  tryLoad();
+  if (next.complete && next.naturalWidth > 0 && next.naturalWidth !== 120) {
+    swap();
+    return;
+  }
+  // Crossfade only once the new image can actually render. Swapping layers
+  // while the new one is still downloading dims the backdrop and then
+  // snaps to the new color ~1 s later.
+  next.decode().then(swap).catch(() => {
+    // Broken variant: still swap so a stale jacket never lingers; ytimg's
+    // 120x90 placeholder is filtered by the size check above.
+    swap();
+  });
 }
 
 /* ---------------- view navigation ---------------- */
@@ -761,11 +759,13 @@ function optimisticPlay(item) {
     // Provisional artwork shows instantly in the expanded frame. For
     // video tracks the same full-frame image is kept after loading, so
     // nothing changes size or crop when the real artwork arrives.
+    // The blurred backdrop and accent color deliberately wait for the
+    // real artwork: preview thumbs are a different ytimg variant (often
+    // 4:3 letterboxed), and re-tinting from them caused a visible tone
+    // shift ~1 s later when the full-quality artwork landed.
     currentArtwork = optimisticThumbUrl;
     els.art.src = optimisticThumbUrl;
     document.body.classList.add('has-art');
-    applyAccentFromArtwork(optimisticThumbUrl, item.id);
-    setBlurArtwork(optimisticThumbUrl);
   } else {
     lastStateArtwork = '';
     currentArtwork = '';
@@ -1745,9 +1745,17 @@ window.lunar.onState((s) => {
           void els.artFrame.offsetWidth; // restart the entrance animation
           els.artFrame.classList.add('swap');
         }
-        if (videoChanged || !alreadyShowing) {
-          applyAccentFromArtwork(displayArt, s.videoId || currentArtVideoId);
-          setBlurArtwork(displayArt);
+        // The blurred backdrop and accent tint follow the STABLE signed
+        // artwork exactly once per track. displayArt can swap variants
+        // (optimistic preview -> sddefault) within the same track, and
+        // re-tinting from each variant is what made the backdrop shift
+        // tone ~1 s into every track.
+        if (videoChanged) toneAppliedVideoId = '';
+        const toneArt = (/i\.ytimg\.com\/vi\//.test(art) && s.videoId) ? art : displayArt;
+        if (s.videoId && toneAppliedVideoId !== s.videoId) {
+          toneAppliedVideoId = s.videoId;
+          applyAccentFromArtwork(toneArt, s.videoId || currentArtVideoId);
+          setBlurArtwork(toneArt);
         }
       }
     } else if (!art && s.videoId && s.videoId !== prevVideoIdForState && optimisticThumbForId !== s.videoId) {
@@ -1757,6 +1765,7 @@ window.lunar.onState((s) => {
       currentArtVideoId = s.videoId;
       lastStateArtwork = '';
       currentArtwork = '';
+      toneAppliedVideoId = '';
       els.miniArt.removeAttribute('src');
       els.art.removeAttribute('src');
       document.body.classList.remove('has-art');
