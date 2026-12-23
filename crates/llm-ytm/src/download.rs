@@ -126,8 +126,14 @@ impl DownloadManager {
             }
         }
         cmd.args(["-o", &template.to_string_lossy(), &url])
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
 
         let captured_path: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
         let last_err_line: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));

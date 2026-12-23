@@ -6,7 +6,7 @@ use llm_core::{
     effective_key_bindings, is_valid_video_id, AudioCodecPreference, SearchFilter,
     SearchResultItem, StatsRange, ThemeMode, Track, VizColorMode, VizStyle, KEY_ACTION_DEFS,
 };
-use llm_storage::{AuthProvider, AuthStorageBackend};
+use llm_storage::AuthProvider;
 use llm_ytm::cookies::{
     bare_playlist_id, fetch_up_next_public, import_cookies_from_browser, AuthenticatedYtmClient,
     CookieJar, NetscapeCookie,
@@ -43,7 +43,7 @@ fn save_settings_and_apply(state: &TauriAppState) {
 
 fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
     let h = hex.trim().strip_prefix('#')?;
-    if h.len() != 6 {
+    if h.len() != 6 || !h.is_ascii() {
         return None;
     }
     let r = u8::from_str_radix(&h[0..2], 16).ok()?;
@@ -2068,12 +2068,17 @@ pub async fn pick_download_dir(
     } else {
         PathBuf::from(&current)
     };
-    let picked = app
-        .dialog()
-        .file()
-        .set_title("ダウンロード先フォルダを選択")
-        .set_directory(start_dir)
-        .blocking_pick_folder();
+    let app_for_dialog = app.clone();
+    let picked = tokio::task::spawn_blocking(move || {
+        app_for_dialog
+            .dialog()
+            .file()
+            .set_title("ダウンロード先フォルダを選択")
+            .set_directory(start_dir)
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| format!("フォルダ選択ダイアログエラー: {}", e))?;
     match picked {
         None => Ok(json!({ "ok": true, "dir": current, "cancelled": true })),
         Some(fp) => match fp.into_path() {
@@ -2232,7 +2237,8 @@ pub fn sleep_timer_set_minutes(
     {
         let mut g = state.inner.lock().unwrap();
         g.sleep_track_end = false;
-        g.sleep_deadline = Some(Instant::now() + Duration::from_secs(minutes.max(1) * 60));
+        let clamped = minutes.clamp(1, 24 * 60);
+        g.sleep_deadline = Some(Instant::now() + Duration::from_secs(clamped.saturating_mul(60)));
     }
     emit_sleep_timer_state(&app, &state)
 }
@@ -2349,7 +2355,9 @@ pub fn updater_download_and_install(app: AppHandle, state: State<'_, Arc<TauriAp
         let update = match updater.check().await {
             Ok(Some(u)) => u,
             Ok(None) => {
-                st.updater.mark_not_available();
+                st.updater.fail_download(
+                    "この環境向けの自動更新パッケージが見つかりません。リリースページから手動で更新してください。",
+                );
                 emit_updater_state(&emitter, &st);
                 return;
             }
@@ -2363,6 +2371,7 @@ pub fn updater_download_and_install(app: AppHandle, state: State<'_, Arc<TauriAp
 
         let version = update.version.clone();
         let st_progress = Arc::clone(&st);
+        let st_before_exit = Arc::clone(&st);
         let emitter_progress = emitter.clone();
         let mut received: u64 = 0;
         let mut last_reported: u8 = 0;
@@ -2379,7 +2388,9 @@ pub fn updater_download_and_install(app: AppHandle, state: State<'_, Arc<TauriAp
                         }
                     }
                 },
-                || {},
+                move || {
+                    st_before_exit.save_playback_state_now();
+                },
             )
             .await;
 
@@ -2401,8 +2412,15 @@ pub fn updater_download_and_install(app: AppHandle, state: State<'_, Arc<TauriAp
 /// the installer launched by `updater_download_and_install` already exits
 /// the app, so this is a no-op there in practice.
 #[tauri::command(async)]
-pub fn updater_install(app: AppHandle) -> Value {
-    app.restart()
+pub fn updater_install(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -> Value {
+    use llm_api::updater::UpdateStatus;
+    if state.updater.state().status != UpdateStatus::Downloaded {
+        return json!({ "ok": false, "error": "ダウンロード済みの更新がありません" });
+    }
+    state.save_playback_state_now();
+    tauri_plugin_single_instance::destroy(&app);
+    app.request_restart();
+    json!({ "ok": true })
 }
 
 #[tauri::command(async)]
@@ -2819,6 +2837,10 @@ fn spawn_login_watcher(app: AppHandle, state: Arc<TauriAppState>) {
 
 #[tauri::command(async)]
 pub fn auth_logout(state: State<'_, Arc<TauriAppState>>) -> AuthStatusResponse {
+    let _apply_guard = state
+        .login_apply_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _ = state.auth_store.clear();
     state.resolver.set_cookie_path(None);
     {
@@ -2832,5 +2854,3 @@ pub fn auth_logout(state: State<'_, Arc<TauriAppState>>) -> AuthStatusResponse {
     }
     state.auth_status()
 }
-
-pub fn _unused_backend_import(_b: AuthStorageBackend) {}

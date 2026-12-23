@@ -95,7 +95,10 @@ impl CookieJar {
                 continue;
             }
             let (http_only, line) =
-                if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("#HttpOnly_") {
+                if trimmed
+                    .get(..10)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("#HttpOnly_"))
+                {
                     (true, &trimmed[10..])
                 } else if trimmed.starts_with('#') {
                     continue;
@@ -1890,10 +1893,13 @@ pub async fn fetch_up_next_public(
     video_id: &str,
     playlist_id: Option<&str>,
 ) -> Result<Vec<Track>, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|e| format!("HTTP client error: {}", e))?;
+    static PUBLIC_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = PUBLIC_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(12))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
     let explicit_pl = playlist_id.filter(|s| !s.is_empty());
     let mut body = json!({
         "context": {

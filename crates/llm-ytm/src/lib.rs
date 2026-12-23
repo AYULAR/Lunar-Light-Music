@@ -60,6 +60,11 @@ pub(crate) fn output_with_timeout(cmd: &mut Command, timeout: Duration) -> Resul
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
 
     let out_thread = child.stdout.take().map(|mut pipe| {

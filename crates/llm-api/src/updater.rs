@@ -87,6 +87,7 @@ pub fn sanitize_release_url(url: Option<&str>) -> String {
 #[derive(Clone)]
 pub struct UpdateController {
     state: Arc<Mutex<UpdateState>>,
+    gen: Arc<std::sync::atomic::AtomicU64>,
     client: Client,
 }
 
@@ -105,6 +106,7 @@ impl UpdateController {
                 message: String::new(),
                 progress: 0,
             })),
+            gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             client,
         }
     }
@@ -121,6 +123,7 @@ impl UpdateController {
         if st.status == UpdateStatus::Downloading {
             return false;
         }
+        self.gen.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         st.status = UpdateStatus::Downloading;
         st.progress = 0;
         st.message.clear();
@@ -171,6 +174,8 @@ impl UpdateController {
             st.current_version.clone()
         };
 
+        let my_gen = self.gen.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        let gen_ref = Arc::clone(&self.gen);
         let state_ref = Arc::clone(&self.state);
         let client = self.client.clone();
 
@@ -183,11 +188,17 @@ impl UpdateController {
                 .send()
                 .await;
 
+            if gen_ref.load(std::sync::atomic::Ordering::Acquire) != my_gen {
+                return;
+            }
             match res {
                 Ok(resp) => {
                     let status = resp.status();
                     if status.as_u16() == 404 {
                         let mut st = state_ref.lock().unwrap();
+                        if gen_ref.load(std::sync::atomic::Ordering::Acquire) != my_gen {
+                            return;
+                        }
                         st.status = UpdateStatus::NotAvailable;
                         st.available_version.clear();
                         st.release_url = RELEASES_URL.to_string();
@@ -196,6 +207,9 @@ impl UpdateController {
                     }
                     if !status.is_success() {
                         let mut st = state_ref.lock().unwrap();
+                        if gen_ref.load(std::sync::atomic::Ordering::Acquire) != my_gen {
+                            return;
+                        }
                         st.status = UpdateStatus::Error;
                         st.message = format!("GitHub Releases 確認失敗 ({})", status.as_u16());
                         return;
@@ -213,6 +227,9 @@ impl UpdateController {
                                     data.get("html_url").and_then(|v| v.as_str()),
                                 );
                                 let mut st = state_ref.lock().unwrap();
+                                if gen_ref.load(std::sync::atomic::Ordering::Acquire) != my_gen {
+                                    return;
+                                }
                                 st.release_url = release_url;
                                 if !clean_tag.is_empty()
                                     && compare_versions(&current_version, clean_tag)
@@ -229,12 +246,18 @@ impl UpdateController {
                             }
                             Err(e) => {
                                 let mut st = state_ref.lock().unwrap();
+                                if gen_ref.load(std::sync::atomic::Ordering::Acquire) != my_gen {
+                                    return;
+                                }
                                 st.status = UpdateStatus::Error;
                                 st.message = format!("応答解析エラー: {}", e);
                             }
                         },
                         Err(e) => {
                             let mut st = state_ref.lock().unwrap();
+                            if gen_ref.load(std::sync::atomic::Ordering::Acquire) != my_gen {
+                                return;
+                            }
                             st.status = UpdateStatus::Error;
                             st.message = format!("通信エラー: {}", e);
                         }
@@ -242,6 +265,9 @@ impl UpdateController {
                 }
                 Err(e) => {
                     let mut st = state_ref.lock().unwrap();
+                    if gen_ref.load(std::sync::atomic::Ordering::Acquire) != my_gen {
+                        return;
+                    }
                     st.status = UpdateStatus::Error;
                     st.message = format!("更新確認エラー: {}", e);
                 }

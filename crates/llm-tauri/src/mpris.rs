@@ -100,7 +100,7 @@ impl MprisPlayer {
         match snap.status {
             PlaybackStatus::Playing => "Playing",
             PlaybackStatus::Paused | PlaybackStatus::Loading => "Paused",
-            PlaybackStatus::Ended | PlaybackStatus::Idle | PlaybackStatus::Error => "Stopped",
+            PlaybackStatus::Ended | PlaybackStatus::Idle | PlaybackStatus::Error(_) => "Stopped",
         }
     }
 
