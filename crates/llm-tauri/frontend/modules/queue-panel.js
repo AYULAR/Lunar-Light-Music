@@ -11,6 +11,7 @@ export function createQueuePanel(deps) {
     closeSidePanel,
     getCurrentVideoId,
     makeRow,
+    fillSubtitleSegments,
     renderSkeletons
   } = deps;
 
@@ -53,7 +54,13 @@ export function createQueuePanel(deps) {
     t.textContent = item.title || '';
     const s = document.createElement('span');
     s.className = 'r-sub';
-    s.textContent = item.subtitle || '';
+    if (typeof fillSubtitleSegments === 'function') {
+      // Renders the artist/album as clickable sub-links like every other
+      // row; clicking them navigates instead of restarting the track.
+      fillSubtitleSegments(s, item, false);
+    } else {
+      s.textContent = item.subtitle || '';
+    }
     meta.append(t, s);
     row.append(wrap, meta);
     return row;
@@ -104,7 +111,10 @@ export function createQueuePanel(deps) {
       suppressClick: (ev) => { ev.preventDefault(); ev.stopPropagation(); }
     };
     queueDragState = st;
-    try { row.setPointerCapture(e.pointerId); } catch { /* not critical */ }
+    // NOTE: no setPointerCapture here. Capturing on pointerdown retargets
+    // the synthesized click to the row, so clicks on the artist/album
+    // sub-links inside the row played the track instead of navigating.
+    // Capture starts only when the row actually starts moving (below).
     // In guest (official) queue mode there is no custom queue yet:
     // seed one from the displayed rows so dragging works there too.
     if (!lastQueueCustomActive && lastQueueRows.length) {
@@ -132,6 +142,9 @@ export function createQueuePanel(deps) {
     else if (e.clientY > bodyRect.bottom - 36) body.scrollTop += 14;
     if (!st.dragging) {
       st.dragging = true;
+      // Now that a real drag has started, capture the pointer so moves
+      // outside the row keep driving the drag.
+      try { row.setPointerCapture(e.pointerId); } catch { /* not critical */ }
       // Capture row centers in the ORIGINAL layout: insertion follows
       // the standard center-crossing rule against these fixed points
       // (live rects shift mid-drag and made small drags unreliable).

@@ -79,6 +79,7 @@ const els = {
 };
 
 let duration = 0;
+let miniSeeking = false; // bottom-bar seek drag in progress
 let currentArtwork = '';
 let currentVideoId = '';
 let currentArtistId = '';
@@ -618,6 +619,7 @@ let lastMiniSeekPct = -1;
 let lastCurTimeText = '';
 let lastHighlightedVid = '';
 function setMiniSeekPct(pct) {
+  if (miniSeeking) return; // user is dragging the bar; don't fight the preview
   const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
   const rounded = Math.round(clamped * 10) / 10;
   if (rounded === lastMiniSeekPct) return;
@@ -1508,6 +1510,7 @@ const queuePanel = createQueuePanel({
   closeSidePanel,
   getCurrentVideoId: () => currentVideoId,
   makeRow: libraryViews.makeRow,
+  fillSubtitleSegments: libraryViews.fillSubtitleSegments,
   renderSkeletons: libraryViews.renderSkeletons
 });
 queuePanel.bindEvents();
@@ -1938,6 +1941,44 @@ els.miniPlayer.addEventListener('click', (e) => {
   if (e.target.closest('button, input')) return;
   goPlayer();
 });
+
+/* Bottom-bar seek: click or drag on the thin progress bar seeks the track
+   in place. Events are stopped so the bar never triggers the bar's
+   open-expanded-player click, which is what previously happened (the bar
+   was display-only and clicks bubbled to the mini player). */
+function miniSeekPctFromEvent(e) {
+  const rect = els.barSeek.getBoundingClientRect();
+  if (rect.width <= 0) return 0;
+  return Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+}
+if (els.barSeek) {
+  els.barSeek.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    if (e.button !== undefined && e.button !== 0) return;
+    if (!(duration > 0)) return;
+    miniSeeking = true;
+    try { els.barSeek.setPointerCapture(e.pointerId); } catch { /* not critical */ }
+    const pct = miniSeekPctFromEvent(e);
+    els.miniSeekFill.style.transform = `translateX(${(pct * 100 - 100).toFixed(1)}%)`;
+  });
+  els.barSeek.addEventListener('pointermove', (e) => {
+    if (!miniSeeking) return;
+    e.stopPropagation();
+    const pct = miniSeekPctFromEvent(e);
+    els.miniSeekFill.style.transform = `translateX(${(pct * 100 - 100).toFixed(1)}%)`;
+  });
+  const endMiniSeek = (e) => {
+    if (!miniSeeking) return;
+    e.stopPropagation();
+    miniSeeking = false;
+    if (!(duration > 0)) return;
+    const target = miniSeekPctFromEvent(e) * duration;
+    window.lunar.seek(target).catch(() => {});
+  };
+  els.barSeek.addEventListener('pointerup', endMiniSeek);
+  els.barSeek.addEventListener('pointercancel', () => { miniSeeking = false; });
+  els.barSeek.addEventListener('click', (e) => e.stopPropagation());
+}
 els.playerClose.addEventListener('click', () => closeExpanded());
 els.trackToast.addEventListener('click', () => {
   els.trackToast.hidden = true;

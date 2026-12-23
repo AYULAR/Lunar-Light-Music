@@ -1075,6 +1075,7 @@ export function createLibraryViews(deps) {
     bindEvents,
     makeRow,
     makeCard,
+    fillSubtitleSegments,
     renderSkeletons,
     renderSections,
     stopHomeMore,
