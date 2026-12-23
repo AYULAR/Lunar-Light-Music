@@ -272,7 +272,8 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
       partsRgb = hslToRgb((now * 0.045) % 360, 0.85, 0.6);
       [baseHue, baseSat, baseLight] = rgbToHsl(partsRgb);
     } else {
-      const rgbKey = `${vizColorMode}:${rgb}`;
+      const colorKey = vizColorMode === 'custom' ? vizCustomColor.join(',') : rgb;
+      const rgbKey = `${vizColorMode}:${colorKey}`;
       if (cachedRgbKey !== rgbKey) {
         cachedPartsRgb = vizColorMode === 'custom'
           ? vizCustomColor
@@ -283,7 +284,8 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
       partsRgb = cachedPartsRgb;
       [baseHue, baseSat, baseLight] = cachedHsl;
     }
-    const gradKey = `${vizCanvasH}:${vizCanvasW}:${Math.round(maxH)}:${vizColorMode}:${rgb}:${bars}:${isLight ? 1 : 0}:${isGaming ? Math.floor(now / 120) : ''}`;
+    const gradColorKey = vizColorMode === 'custom' ? vizCustomColor.join(',') : rgb;
+    const gradKey = `${vizCanvasH}:${vizCanvasW}:${Math.round(maxH)}:${vizColorMode}:${gradColorKey}:${bars}:${isLight ? 1 : 0}:${isGaming ? Math.floor(now / 120) : ''}`;
     if (!cachedGrad || cachedGradKey !== gradKey) {
       buildPaletteCache(gradKey, availW, maxH, isLight, isGaming, baseHue, baseSat, baseLight, partsRgb);
     }
@@ -390,7 +392,7 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
     const pAlphaScale = isDecaying ? Math.min(1, maxSettled * 4) : 1;
     if (pAlphaScale > 0.02) {
       ctx.save();
-      ctx.fillStyle = `rgb(${rgb})`;
+      ctx.fillStyle = `rgb(${partsRgb.join(', ')})`;
       for (const p of vizParticles) {
         if (isPlaying || vizCurrent.level > 0.02) {
           p.y -= p.s * speedBoost * dtSec;
@@ -516,7 +518,11 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
     if (st.vizColorMode === 'gaming' || st.vizColorMode === 'accent' || st.vizColorMode === 'custom') vizColorMode = st.vizColorMode;
     if (st.vizStyle === 'wave' || st.vizStyle === 'bars') vizStyle = st.vizStyle;
     const rgb = parseHexRgb(st.vizCustomColor);
-    if (rgb) vizCustomColor = rgb;
+    if (rgb) {
+      vizCustomColor = rgb;
+      cachedRgbKey = '';
+      cachedGradKey = '';
+    }
   }
 
   function setLevels(lv) {

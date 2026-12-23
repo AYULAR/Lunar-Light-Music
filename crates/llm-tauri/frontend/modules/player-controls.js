@@ -428,19 +428,6 @@ export function createPlayerControls(deps) {
     if (r && r.custom && r.item) optimisticPlay(r.item);
   }
 
-  function barSeekToClientX(x, checkABLoop = false) {
-    const duration = getDuration();
-    if (!duration) return;
-    const r = els.barSeek.getBoundingClientRect();
-    const pct = Math.max(0, Math.min(1, (x - r.left) / r.width));
-    const target = pct * duration;
-    if (checkABLoop) checkABLoopOnSeek(target);
-    setCurrentTimeSec(target);
-    setLastStateAt(Date.now());
-    if (typeof setMiniSeekPct === 'function') setMiniSeekPct(pct * 100);
-    window.lunar.seek(target);
-  }
-
   function bindVolumeWheel(el) {
     if (!el) return;
     el.addEventListener('wheel', (e) => {
@@ -487,6 +474,7 @@ export function createPlayerControls(deps) {
     els.sleepBtn.addEventListener('click', openSleepModal);
 
     setInterval(() => {
+      if (document.hidden) return;
       if (sleepTimerState && sleepTimerState.mode === 'minutes') refreshSleepBtn();
     }, 500);
     window.lunar.onSleepTimer((s) => {
@@ -555,8 +543,14 @@ export function createPlayerControls(deps) {
       }
     });
     els.seek.addEventListener('pointercancel', () => endSeekDrag(true));
-    window.addEventListener('pointerup', () => { if (seeking) endSeekDrag(true); });
-    window.addEventListener('pointercancel', () => { if (seeking) endSeekDrag(true); });
+    window.addEventListener('pointerup', (e) => {
+      if (e.target === els.seek) return;
+      if (seeking) endSeekDrag(true);
+    });
+    window.addEventListener('pointercancel', (e) => {
+      if (e.target === els.seek) return;
+      if (seeking) endSeekDrag(true);
+    });
     els.seek.addEventListener('input', () => {
       const pct = els.seek.value / 10;
       els.curTime.textContent = fmt((pct / 100) * getDuration());

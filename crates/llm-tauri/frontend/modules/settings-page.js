@@ -1,5 +1,68 @@
 import { VIZ_PRESETS } from './visualizer.js';
-import { createGlassSelect } from './custom-select.js';
+import { createGlassSelect, closeActiveGlassSelect } from './custom-select.js';
+
+let activeUpdaterHandlers = null;
+
+/**
+ * Updates the updater section inside an already-rendered Settings page in place
+ * so scroll position, focused inputs, and open dropdowns are preserved.
+ */
+export function updateSettingsUpdaterUI(updState) {
+  const statusEl = document.getElementById('upd-status-val');
+  const verEl = document.getElementById('upd-ver-val');
+  const actionsEl = document.getElementById('upd-actions');
+  if (!statusEl || !actionsEl) return false;
+  const upd = updState || {};
+  if (verEl) verEl.textContent = upd.currentVersion ? `v${upd.currentVersion}` : '—';
+  if (upd.status === 'checking') statusEl.textContent = '確認中...';
+  else if (upd.status === 'available') statusEl.textContent = `v${upd.availableVersion} が利用可能`;
+  else if (upd.status === 'downloading') statusEl.textContent = `ダウンロード中 (${upd.progress || 0}%)`;
+  else if (upd.status === 'downloaded') statusEl.textContent = `v${upd.availableVersion || ''} 準備完了`;
+  else if (upd.status === 'not-available') statusEl.textContent = '最新です';
+  else if (upd.status === 'error') statusEl.textContent = `エラー${upd.message ? `: ${upd.message}` : ''}`;
+  else statusEl.textContent = '未確認';
+
+  const handlers = activeUpdaterHandlers || {};
+  actionsEl.textContent = '';
+  const checkBtn = document.createElement('button');
+  checkBtn.type = 'button';
+  checkBtn.id = 'upd-check-btn';
+  checkBtn.className = 'chip';
+  checkBtn.textContent = '今すぐ確認';
+  checkBtn.disabled = upd.status === 'checking' || upd.status === 'downloading';
+  checkBtn.addEventListener('click', () => {
+    if (typeof handlers.checkForUpdates === 'function') handlers.checkForUpdates().catch(() => {});
+  });
+  actionsEl.appendChild(checkBtn);
+
+  if (upd.status === 'available' && upd.canInstall && typeof handlers.downloadUpdate === 'function') {
+    const dlUpdBtn = document.createElement('button');
+    dlUpdBtn.type = 'button';
+    dlUpdBtn.id = 'upd-dl-btn';
+    dlUpdBtn.className = 'chip active';
+    dlUpdBtn.textContent = '更新をダウンロード';
+    dlUpdBtn.addEventListener('click', () => { handlers.downloadUpdate().catch(() => {}); });
+    actionsEl.appendChild(dlUpdBtn);
+  } else if (upd.status === 'downloaded' && typeof handlers.installUpdate === 'function') {
+    const instBtn = document.createElement('button');
+    instBtn.type = 'button';
+    instBtn.className = 'chip active';
+    instBtn.textContent = '再起動してインストール';
+    instBtn.addEventListener('click', () => { handlers.installUpdate().catch(() => {}); });
+    actionsEl.appendChild(instBtn);
+  }
+
+  if ((upd.fallbackToManual || (upd.status === 'available' && !upd.canInstall) || upd.status === 'error')
+      && typeof handlers.openReleasePage === 'function') {
+    const relBtn = document.createElement('button');
+    relBtn.type = 'button';
+    relBtn.className = 'chip';
+    relBtn.textContent = 'GitHub Releases を開く';
+    relBtn.addEventListener('click', () => { handlers.openReleasePage().catch(() => {}); });
+    actionsEl.appendChild(relBtn);
+  }
+  return true;
+}
 
 export function renderSettingsPage(deps) {
   const {
@@ -38,6 +101,7 @@ export function renderSettingsPage(deps) {
 
   const curSettings = getCurrentSettings();
   const st = curSettings || { eqEnabled: false, eqGains: [0, 0, 0, 0, 0], preampDb: 0, limiter: true, fadeInSec: 0 };
+  closeActiveGlassSelect();
   container.textContent = '';
 
   const rerender = () => renderSettingsPage(deps);
@@ -559,6 +623,7 @@ export function renderSettingsPage(deps) {
   const verRow = row(updGroup, '現在のバージョン');
   const verVal = document.createElement('span');
   verVal.className = 's-val';
+  verVal.id = 'upd-ver-val';
   verVal.textContent = upd.currentVersion ? `v${upd.currentVersion}` : '—';
   verRow.appendChild(verVal);
 
@@ -571,51 +636,14 @@ export function renderSettingsPage(deps) {
   const updStatus = document.createElement('span');
   updStatus.className = 's-val';
   updStatus.id = 'upd-status-val';
-  if (upd.status === 'checking') updStatus.textContent = '確認中...';
-  else if (upd.status === 'available') updStatus.textContent = `v${upd.availableVersion} が利用可能`;
-  else if (upd.status === 'downloading') updStatus.textContent = `ダウンロード中 (${upd.progress || 0}%)`;
-  else if (upd.status === 'downloaded') updStatus.textContent = `v${upd.availableVersion || ''} 準備完了`;
-  else if (upd.status === 'not-available') updStatus.textContent = '最新です';
-  else if (upd.status === 'error') updStatus.textContent = `エラー${upd.message ? `: ${upd.message}` : ''}`;
-  else updStatus.textContent = '未確認';
-
-  const checkBtn = document.createElement('button');
-  checkBtn.type = 'button';
-  checkBtn.id = 'upd-check-btn';
-  checkBtn.className = 'chip';
-  checkBtn.textContent = '今すぐ確認';
-  checkBtn.disabled = upd.status === 'checking' || upd.status === 'downloading';
-  checkBtn.addEventListener('click', () => {
-    if (typeof checkForUpdates === 'function') checkForUpdates().catch(() => {});
-  });
-  updRow.append(updStatus, checkBtn);
-
-  if (upd.status === 'available' && upd.canInstall && typeof downloadUpdate === 'function') {
-    const dlUpdBtn = document.createElement('button');
-    dlUpdBtn.type = 'button';
-    dlUpdBtn.id = 'upd-dl-btn';
-    dlUpdBtn.className = 'chip active';
-    dlUpdBtn.textContent = '更新をダウンロード';
-    dlUpdBtn.addEventListener('click', () => { downloadUpdate().catch(() => {}); });
-    updRow.appendChild(dlUpdBtn);
-  } else if (upd.status === 'downloaded' && typeof installUpdate === 'function') {
-    const instBtn = document.createElement('button');
-    instBtn.type = 'button';
-    instBtn.className = 'chip active';
-    instBtn.textContent = '再起動してインストール';
-    instBtn.addEventListener('click', () => { installUpdate().catch(() => {}); });
-    updRow.appendChild(instBtn);
-  }
-
-  if ((upd.fallbackToManual || (upd.status === 'available' && !upd.canInstall) || upd.status === 'error')
-      && typeof openReleasePage === 'function') {
-    const relBtn = document.createElement('button');
-    relBtn.type = 'button';
-    relBtn.className = 'chip';
-    relBtn.textContent = 'GitHub Releases を開く';
-    relBtn.addEventListener('click', () => { openReleasePage().catch(() => {}); });
-    updRow.appendChild(relBtn);
-  }
+  const updActions = document.createElement('span');
+  updActions.id = 'upd-actions';
+  updActions.style.display = 'inline-flex';
+  updActions.style.gap = '6px';
+  updActions.style.flexWrap = 'wrap';
+  updRow.append(updStatus, updActions);
+  activeUpdaterHandlers = { checkForUpdates, downloadUpdate, installUpdate, openReleasePage };
+  updateSettingsUpdaterUI(upd);
 
   if (window.lunar && typeof window.lunar.authGetStatus === 'function') {
     const authGroup = group('YouTube Music 認証 (3段ハイブリッド)');

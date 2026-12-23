@@ -240,6 +240,7 @@ export function createQueuePanel(deps) {
       row.classList.add('queue-flash');
       setTimeout(() => row.classList.remove('queue-flash'), 3200);
     } catch {
+      lastQueueSig = '';
       queueRerenderPending = true;
     }
     if (queueRerenderPending) {
@@ -364,6 +365,9 @@ export function createQueuePanel(deps) {
     const res = await window.lunar.getQueue(currentVideoId).catch((err) => ({ ok: false, error: (err && err.message) || '不明なエラー' }));
     if (seq !== getPanelSeq() || getPanelType() !== 'queue') return;
     if (!res || !res.ok) {
+      if (!els.sidePanelBody.querySelector('.section-block')) {
+        els.sidePanelBody.textContent = '';
+      }
       els.sidePanelStatus.textContent = `読み込みに失敗しました: ${(res && res.error) || '不明なエラー'}`;
       return;
     }

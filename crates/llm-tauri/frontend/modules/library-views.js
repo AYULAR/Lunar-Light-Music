@@ -96,7 +96,10 @@ export function createLibraryViews(deps) {
     }
   }
 
+  let cacheEpoch = 0;
+
   function invalidatePageCache(prefix) {
+    cacheEpoch++;
     if (!prefix) {
       pageCache.clear();
       try {
@@ -608,6 +611,7 @@ export function createLibraryViews(deps) {
       });
       const sections = [...(page.sections || [])];
       if (!picks.length && !sections.length) {
+        els.homeExtras.hidden = true;
         renderEmptyCard(
           els.pageSections,
           'ホームを読み込めませんでした',
@@ -691,6 +695,7 @@ export function createLibraryViews(deps) {
     els.libraryChips.hidden = true;
     els.homeExtras.hidden = true;
     stopHomeMore();
+    clearChunkObservers();
     els.pageSections.textContent = '';
     els.pageStatus.textContent = '';
     els.pageHero.classList.remove('artist-hero');
@@ -720,11 +725,12 @@ export function createLibraryViews(deps) {
 
     const startFetch = () => {
       const existing = cacheable ? pageCache.get(cacheKey) : null;
-      if (existing && existing.promise) return existing.promise;
+      if (existing && existing.promise && !opts.force) return existing.promise;
+      const startEpoch = cacheEpoch;
       const promise = factory()
         .catch((err) => ({ ok: false, error: (err && err.message) || '不明なエラー' }))
         .then((res) => {
-          if (cacheable && res && res.ok) {
+          if (cacheable && res && res.ok && cacheEpoch === startEpoch) {
             const nextEntry = { at: Date.now(), res, promise: null };
             pageCache.set(cacheKey, nextEntry);
             persistCacheEntry(kind, cacheKey, nextEntry);
@@ -911,9 +917,16 @@ export function createLibraryViews(deps) {
   }
 
   function suggestRow(label, sub, thumb, onClick, opts = {}) {
-    const b = document.createElement('button');
-    b.type = 'button';
+    const b = document.createElement('div');
+    b.setAttribute('role', 'button');
+    b.tabIndex = 0;
     b.className = 'suggest-row';
+    b.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        onClick();
+      }
+    });
     if (opts.icon) {
       const ic = document.createElement('span');
       ic.className = 'suggest-icon';

@@ -10,7 +10,7 @@ import {
 } from './modules/ambient.js';
 import { createModalController } from './modules/modal.js';
 import { createVisualizer } from './modules/visualizer.js';
-import { renderSettingsPage as renderSettingsPageView } from './modules/settings-page.js';
+import { renderSettingsPage as renderSettingsPageView, updateSettingsUpdaterUI } from './modules/settings-page.js';
 import { renderStatsPage as renderStatsPageView } from './modules/stats-page.js';
 import { createLyricsPanel } from './modules/lyrics-panel.js';
 import { createQueuePanel } from './modules/queue-panel.js';
@@ -277,7 +277,9 @@ setTimeout(() => {
   window.lunar.getUpdateState().then((s) => {
     if (!s) return;
     updateState = s;
-    if (currentView === 'page' && currentNav && currentNav.kind === 'settings') renderSettingsPage();
+    if (currentView === 'page' && currentNav && currentNav.kind === 'settings') {
+      if (!updateSettingsUpdaterUI(s)) renderSettingsPage();
+    }
   }).catch(() => {});
 }, 150);
 window.lunar.onUpdateState((s) => {
@@ -285,14 +287,7 @@ window.lunar.onUpdateState((s) => {
   const prevStatus = updateState && updateState.status;
   updateState = s;
   if (currentView === 'page' && currentNav && currentNav.kind === 'settings') {
-    const statusEl = document.getElementById('upd-status-val');
-    const checkBtn = document.getElementById('upd-check-btn');
-    const dlBtn = document.getElementById('upd-dl-btn');
-    if (s.status === 'downloading' && statusEl) {
-      statusEl.textContent = `ダウンロード中 (${s.progress || 0}%)`;
-      if (checkBtn) checkBtn.disabled = true;
-      if (dlBtn) { dlBtn.disabled = true; dlBtn.hidden = true; }
-    } else if (prevStatus !== s.status) {
+    if (!updateSettingsUpdaterUI(s) && prevStatus !== s.status) {
       renderSettingsPage();
     }
   }
@@ -1548,10 +1543,10 @@ function renderStatsPage(stats) {
       if (!name) return;
       els.searchInput.value = name;
       pushCurrentNav();
-      currentNav = { type: 'search', query: name, filter: 'artists' };
+      currentNav = { type: 'search', query: name, filter: 'artist' };
       setView('search');
       els.searchTitle.textContent = `「${name}」の検索結果`;
-      doSearch(name, 'artists');
+      doSearch(name, 'artist');
     }
   });
 }
@@ -2234,6 +2229,10 @@ if (els.barSeek) {
 }
 els.playerClose.addEventListener('click', () => closeExpanded());
 els.trackToast.addEventListener('click', () => {
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = 0;
+  }
   els.trackToast.hidden = true;
   if (toastClickAction) {
     const action = toastClickAction;
@@ -2344,8 +2343,10 @@ els.artist.addEventListener('click', async () => {
   }
   const name = els.artist.textContent.trim();
   if (!name) return;
+  const seq = navSeq;
   const res = await window.lunar.searchAll(name, 'artist').catch(() => null);
-  const found = res && res.ok && res.data && (res.data.groups.artists || [])[0];
+  if (seq !== navSeq) return;
+  const found = res?.data?.groups?.artists?.[0];
   if (found) openItem(found);
 });
 els.album.addEventListener('click', () => {
@@ -2400,11 +2401,12 @@ els.homeBtn.addEventListener('click', () => openPage(greeting(), () => window.lu
 els.libraryBtn.addEventListener('click', () => openPage('ライブラリ', () => window.lunar.getLibrary(), { kind: 'library' }));
 els.historyBtn.addEventListener('click', () => openPage('履歴', () => window.lunar.getHistory(), { kind: 'history' }));
 els.statsBtn.addEventListener('click', () => openPage('統計', () => fetchStatsPage(currentStatsRange), { kind: 'stats', cacheKey: `stats:${currentStatsRange}` }));
-els.settingsBtn.addEventListener('click', () => openPage('設定', async () => {
+const fetchSettingsPage = async () => {
   const st = await window.lunar.getSettings().catch(() => null);
   mergeSettings(st);
   return { ok: true, page: { title: '設定', subtitle: '', thumbnail: '', kind: 'settings', sections: [] } };
-}, { kind: 'settings' }));
+};
+els.settingsBtn.addEventListener('click', () => openPage('設定', fetchSettingsPage, { kind: 'settings' }));
 els.queueBtn.addEventListener('click', () => queuePanel.open());
 els.theaterBtn.addEventListener('click', () => toggleTheater());
 els.lyricsBtn.addEventListener('click', () => lyricsPanel.open());
@@ -2418,7 +2420,7 @@ if (startView === 'library') {
 } else if (startView === 'stats') {
   openPage('統計', () => fetchStatsPage(currentStatsRange), { kind: 'stats', cacheKey: `stats:${currentStatsRange}`, push: false });
 } else if (startView === 'settings') {
-  openPage('設定', async () => ({ ok: true, page: { title: '設定', subtitle: '', thumbnail: '', kind: 'settings', sections: [] } }), { kind: 'settings', push: false });
+  openPage('設定', fetchSettingsPage, { kind: 'settings', push: false });
 } else if (startView === 'queue') {
   openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false });
   setTimeout(() => els.barQueue.click(), 1200);

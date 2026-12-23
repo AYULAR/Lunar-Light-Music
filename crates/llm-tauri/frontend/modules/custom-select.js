@@ -1,5 +1,13 @@
 let activeMenuCleanup = null;
 
+/** Closes any currently open glass-select floating menu and removes its global listeners. */
+export function closeActiveGlassSelect() {
+  if (activeMenuCleanup) {
+    activeMenuCleanup();
+    activeMenuCleanup = null;
+  }
+}
+
 /**
  * Creates a glass-styled custom dropdown matching the Lunar theme.
  */
@@ -135,12 +143,16 @@ export function createGlassSelect({
     positionMenu();
 
     const onOutside = (e) => {
-      if (!root.contains(e.target) && (!menuEl || !menuEl.contains(e.target))) {
+      if (!root.isConnected || (!root.contains(e.target) && (!menuEl || !menuEl.contains(e.target)))) {
         close();
       }
     };
     const onKey = (e) => {
       if (!isOpen) return;
+      if (!root.isConnected) {
+        close();
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();

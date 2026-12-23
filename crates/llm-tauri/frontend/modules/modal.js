@@ -1,7 +1,10 @@
+import { closeActiveGlassSelect } from './custom-select.js';
+
 export function createModalController({ overlay, titleEl, bodyEl, closeBtn, onAfterClose }) {
   let seq = 0;
 
   function openModal(title) {
+    closeActiveGlassSelect();
     seq++;
     titleEl.textContent = title || '';
     bodyEl.textContent = '';
@@ -9,6 +12,7 @@ export function createModalController({ overlay, titleEl, bodyEl, closeBtn, onAf
   }
 
   function closeModal() {
+    closeActiveGlassSelect();
     seq++;
     if (onAfterClose) onAfterClose();
     overlay.hidden = true;
