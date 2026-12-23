@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use llm_core::AppSettings;
 use serde::{Deserialize, Serialize};
 
-use crate::cache::atomic_write;
+use crate::cache::atomic_write_private;
 
 const KEYRING_SERVICE: &str = "lunar-light-music";
 const KEYRING_USER: &str = "ytm-cookies";
@@ -153,7 +153,7 @@ impl AuthStore {
     fn write_private_file(&self, path: &Path, content: &str) -> Result<(), String> {
         fs::create_dir_all(&self.config_dir)
             .map_err(|e| format!("Failed to create config dir {:?}: {}", self.config_dir, e))?;
-        atomic_write(path, content.as_bytes())?;
+        atomic_write_private(path, content.as_bytes())?;
         Self::set_private_perms(path);
         Ok(())
     }
@@ -232,7 +232,7 @@ impl AuthStore {
         };
         let meta_json = serde_json::to_vec_pretty(&meta)
             .map_err(|e| format!("Failed to serialize auth metadata: {}", e))?;
-        atomic_write(&self.meta_path(), &meta_json)?;
+        atomic_write_private(&self.meta_path(), &meta_json)?;
         Self::set_private_perms(&self.meta_path());
 
         // Keep runtime yt-dlp cookie file in sync if it already exists
@@ -249,9 +249,15 @@ impl AuthStore {
         }
 
         // Migrate legacy `cookies.txt` if present
-        if let Ok(legacy) = fs::read_to_string(self.legacy_cookie_path()) {
+        let legacy_path = self.legacy_cookie_path();
+        if let Ok(legacy) = fs::read_to_string(&legacy_path) {
             if !legacy.trim().is_empty() {
-                let _ = self.save_netscape_cookies(&legacy, AuthProvider::CookiesFile, None, None);
+                if self
+                    .save_netscape_cookies(&legacy, AuthProvider::CookiesFile, None, None)
+                    .is_ok()
+                {
+                    let _ = fs::remove_file(&legacy_path);
+                }
                 return Some(legacy);
             }
         }

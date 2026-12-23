@@ -1,7 +1,11 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde::{Deserialize, Serialize};
 
@@ -88,7 +92,11 @@ impl DiskLruCache {
     }
 
     fn data_path(&self, safe_id: &str, ext_hint: &str) -> PathBuf {
-        let ext = if ext_hint.is_empty() { "bin" } else { ext_hint };
+        let ext: String = ext_hint
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        let ext = if ext.is_empty() { "bin" } else { ext.as_str() };
         self.dir.join(format!("{}.{}", safe_id, ext))
     }
 
@@ -144,6 +152,16 @@ impl DiskLruCache {
         let safe_id = sanitize_id(video_id);
         let data_path = self.data_path(&safe_id, &meta.ext_hint);
         let meta_path = self.meta_path(&safe_id);
+
+        // Remove any old data file if the codec/extension changed for this video_id.
+        if let Ok(raw) = fs::read_to_string(&meta_path) {
+            if let Ok(old_meta) = serde_json::from_str::<CachedAudioMeta>(&raw) {
+                let old_path = self.data_path(&safe_id, &old_meta.ext_hint);
+                if old_path != data_path {
+                    let _ = fs::remove_file(old_path);
+                }
+            }
+        }
 
         meta.size = data.len() as u64;
         if meta.last_accessed_ms == 0 {
@@ -318,9 +336,40 @@ impl ImageDiskCache {
     }
 }
 
+fn tmp_path_for(path: &Path) -> PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".tmp.{}.{}", std::process::id(), seq));
+    PathBuf::from(name)
+}
+
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let tmp = tmp_path_for(path);
     fs::write(&tmp, bytes).map_err(|e| format!("Failed to write {:?}: {}", tmp, e))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed to rename {:?} -> {:?}: {}", tmp, path, e)
+    })
+}
+
+pub(crate) fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = tmp_path_for(path);
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("Failed to create {:?}: {}", tmp, e))?;
+    if let Err(e) = file.write_all(bytes) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed to write {:?}: {}", tmp, e));
+    }
+    drop(file);
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("Failed to rename {:?} -> {:?}: {}", tmp, path, e)

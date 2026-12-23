@@ -25,6 +25,7 @@ pub enum SessionAction {
 pub struct ListenSessionTracker {
     active_track: Option<Track>,
     row_id: Option<i64>,
+    insert_attempted: bool,
     listened_secs: f64,
     last_persisted_secs: u64,
     paused_secs: f64,
@@ -81,6 +82,7 @@ impl ListenSessionTracker {
             }
             self.active_track = Some(cur.clone());
             self.row_id = None;
+            self.insert_attempted = false;
             self.listened_secs = 0.0;
             self.last_persisted_secs = 0;
             self.paused_secs = 0.0;
@@ -92,7 +94,8 @@ impl ListenSessionTracker {
             let rounded = self.listened_secs.round() as u64;
 
             if self.row_id.is_none() {
-                if self.listened_secs >= MIN_PLAY_SEC {
+                if !self.insert_attempted && self.listened_secs >= MIN_PLAY_SEC {
+                    self.insert_attempted = true;
                     self.last_persisted_secs = rounded;
                     actions.push(SessionAction::Insert {
                         track: cur.clone(),
@@ -143,6 +146,7 @@ impl ListenSessionTracker {
             None
         };
         self.active_track = None;
+        self.insert_attempted = false;
         self.listened_secs = 0.0;
         self.last_persisted_secs = 0;
         self.paused_secs = 0.0;

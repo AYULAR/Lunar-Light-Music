@@ -18,6 +18,23 @@ pub struct MprisPlayer {
     state: Arc<TauriAppState>,
 }
 
+fn track_object_path(track_id: &str) -> String {
+    let mut object_id: String = track_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if object_id.is_empty() {
+        object_id.push('_');
+    }
+    format!("/org/mpris/MediaPlayer2/track/{object_id}")
+}
+
 impl MprisPlayer {
     fn snapshot(&self) -> llm_core::PlaybackSnapshot {
         self.state.engine.snapshot()
@@ -60,7 +77,18 @@ impl MprisPlayer {
         self.state.engine.seek(pos.max(0.0));
     }
 
-    fn set_position(&self, _track_id: zbus::zvariant::ObjectPath<'_>, position_us: i64) {
+    fn set_position(&self, track_id: zbus::zvariant::ObjectPath<'_>, position_us: i64) {
+        if position_us < 0 {
+            return;
+        }
+        let snap = self.snapshot();
+        let Some(track) = snap.current_track else {
+            return;
+        };
+        let expected = track_object_path(&track.id);
+        if track_id.as_str() != expected {
+            return;
+        }
         self.state
             .engine
             .seek((position_us as f64 / 1_000_000.0).max(0.0));
@@ -72,13 +100,7 @@ impl MprisPlayer {
         match snap.status {
             PlaybackStatus::Playing => "Playing",
             PlaybackStatus::Paused | PlaybackStatus::Loading => "Paused",
-            _ => {
-                if snap.current_track.is_some() {
-                    "Paused"
-                } else {
-                    "Stopped"
-                }
-            }
+            PlaybackStatus::Ended | PlaybackStatus::Idle | PlaybackStatus::Error => "Stopped",
         }
     }
 
@@ -89,10 +111,7 @@ impl MprisPlayer {
         let Some(track) = snap.current_track else {
             return map;
         };
-        let object_id = track.id.replace('-', "_");
-        if let Ok(path) = zbus::zvariant::ObjectPath::try_from(format!(
-            "/org/mpris/MediaPlayer2/track/{object_id}"
-        )) {
+        if let Ok(path) = zbus::zvariant::ObjectPath::try_from(track_object_path(&track.id)) {
             map.insert("mpris:trackid", zbus::zvariant::Value::ObjectPath(path));
         }
         if snap.duration_secs > 0.0 {
@@ -141,8 +160,11 @@ impl MprisPlayer {
     }
 
     async fn set_volume(&self, volume: f64) {
-        let pct = (volume.clamp(0.0, 1.0) * 100.0) as f32;
-        self.state.handle_api_command(ApiCommand::SetVolume(pct));
+        if !volume.is_finite() {
+            return;
+        }
+        let v = volume.clamp(0.0, 1.0) as f32;
+        self.state.handle_api_command(ApiCommand::SetVolume(v));
     }
 
     #[zbus(property)]

@@ -385,8 +385,11 @@ impl TauriAppState {
                 let pos = self.engine.snapshot().position_secs;
                 self.engine.seek((pos + delta).max(0.0));
             }
-            ApiCommand::SetVolume(pct) => {
-                let v = (pct / 100.0).clamp(0.0, 1.0);
+            ApiCommand::SetVolume(vol) => {
+                if !vol.is_finite() {
+                    return;
+                }
+                let v = vol.clamp(0.0, 1.0);
                 self.engine.set_volume(v);
                 self.engine.set_muted(v <= 0.001);
                 let mut g = self.inner.lock().unwrap();

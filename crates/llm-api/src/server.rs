@@ -155,12 +155,13 @@ fn is_allowed_loopback_origin(origin: &str) -> bool {
         return false;
     };
     let host_part = rest.split('/').next().unwrap_or("");
-    if host_part == "127.0.0.1" || host_part == "localhost" {
+    if host_part == "127.0.0.1" || host_part == "localhost" || host_part == "[::1]" {
         return true;
     }
     if let Some(port) = host_part
         .strip_prefix("127.0.0.1:")
         .or_else(|| host_part.strip_prefix("localhost:"))
+        .or_else(|| host_part.strip_prefix("[::1]:"))
     {
         return !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
     }
@@ -217,11 +218,19 @@ fn parse_json_body(bytes: &Bytes) -> Result<Value, (StatusCode, Json<Value>)> {
     if bytes.is_empty() {
         return Ok(json!({}));
     }
-    let val = serde_json::from_slice::<Value>(bytes).unwrap_or_else(|_| json!({}));
+    let val = serde_json::from_slice::<Value>(bytes).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid json" })),
+        )
+    })?;
     if val.is_object() {
         Ok(val)
     } else {
-        Ok(json!({}))
+        Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "expected json object" })),
+        ))
     }
 }
 
@@ -820,6 +829,8 @@ pub struct ApiServerController {
     last_error: Arc<Mutex<Option<String>>>,
     running_sig: Option<(u16, String)>,
     shutdown_tx: Option<oneshot::Sender<()>>,
+    server_task: Option<tokio::task::JoinHandle<()>>,
+    generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Default for ApiServerController {
@@ -835,6 +846,8 @@ impl ApiServerController {
             last_error: Arc::new(Mutex::new(None)),
             running_sig: None,
             shutdown_tx: None,
+            server_task: None,
+            generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -847,6 +860,7 @@ impl ApiServerController {
     }
 
     pub fn stop(&mut self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
@@ -868,6 +882,7 @@ impl ApiServerController {
     ) {
         if !enabled {
             self.stop();
+            self.server_task = None;
             *self.last_error.lock().unwrap() = None;
             return;
         }
@@ -887,6 +902,7 @@ impl ApiServerController {
         }
 
         self.stop();
+        let prev_task = self.server_task.take();
         *self.last_error.lock().unwrap() = None;
 
         let expected_port = Arc::new(AtomicU16::new(clamped_port));
@@ -901,10 +917,19 @@ impl ApiServerController {
         let router = build_router(state);
 
         let (tx, rx) = oneshot::channel::<()>();
+        let my_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let gen_ref = Arc::clone(&self.generation);
         let bound_port_ref = Arc::clone(&self.bound_port);
         let last_err_ref = Arc::clone(&self.last_error);
 
-        rt.spawn(async move {
+        let task = rt.spawn(async move {
+            // Wait for any previous server instance to drop its TcpListener before rebinding.
+            if let Some(prev) = prev_task {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), prev).await;
+            }
+            if gen_ref.load(Ordering::Acquire) != my_gen {
+                return;
+            }
             let addr = SocketAddr::from(([127, 0, 0, 1], clamped_port));
             match TcpListener::bind(addr).await {
                 Ok(listener) => {
@@ -913,22 +938,29 @@ impl ApiServerController {
                         .map(|a| a.port())
                         .unwrap_or(clamped_port);
                     expected_port.store(actual, Ordering::Relaxed);
-                    bound_port_ref.store(actual, Ordering::Relaxed);
+                    if gen_ref.load(Ordering::Acquire) == my_gen {
+                        bound_port_ref.store(actual, Ordering::Relaxed);
+                    }
                     let _ = axum::serve(listener, router)
                         .with_graceful_shutdown(async move {
                             let _ = rx.await;
                         })
                         .await;
-                    bound_port_ref.store(0, Ordering::Relaxed);
+                    if gen_ref.load(Ordering::Acquire) == my_gen {
+                        bound_port_ref.store(0, Ordering::Relaxed);
+                    }
                 }
                 Err(e) => {
-                    *last_err_ref.lock().unwrap() = Some(format!("API bind error: {}", e));
-                    bound_port_ref.store(0, Ordering::Relaxed);
+                    if gen_ref.load(Ordering::Acquire) == my_gen {
+                        *last_err_ref.lock().unwrap() = Some(format!("API bind error: {}", e));
+                        bound_port_ref.store(0, Ordering::Relaxed);
+                    }
                 }
             }
         });
 
         self.shutdown_tx = Some(tx);
+        self.server_task = Some(task);
         self.running_sig = Some((clamped_port, eff_token));
     }
 }

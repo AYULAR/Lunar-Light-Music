@@ -95,9 +95,13 @@ pub fn build_discord_activity(
         }
     }
     if !paused && duration_secs > 0.0 {
-        let start = ((now_ms as f64 - position_secs * 1000.0) / 1000.0).floor() as i64;
-        let end =
-            ((now_ms as f64 + (duration_secs - position_secs) * 1000.0) / 1000.0).floor() as i64;
+        let pos = if position_secs.is_finite() {
+            position_secs.clamp(0.0, duration_secs)
+        } else {
+            0.0
+        };
+        let start = ((now_ms as f64 - pos * 1000.0) / 1000.0).floor() as i64;
+        let end = ((now_ms as f64 + (duration_secs - pos) * 1000.0) / 1000.0).floor() as i64;
         activity["timestamps"] = json!({
             "start": start,
             "end": end
@@ -260,7 +264,7 @@ async fn discord_worker_loop(
     ipc_dir: Option<PathBuf>,
 ) {
     loop {
-        let desired = rx.borrow().clone();
+        let desired = rx.borrow_and_update().clone();
         if !desired.enabled {
             set_status(&status, "無効");
             if rx.changed().await.is_err() {
@@ -291,7 +295,12 @@ async fn discord_worker_loop(
         let handshake = encode_discord_frame(0, &json!({ "v": 1, "client_id": desired.client_id }));
         if stream.write_all(&handshake).await.is_err() {
             set_status(&status, "ハンドシェイク失敗");
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                res = rx.changed() => {
+                    if res.is_err() { break; }
+                }
+            }
             continue;
         }
 
@@ -302,11 +311,26 @@ async fn discord_worker_loop(
             .is_err()
         {
             set_status(&status, "応答タイムアウト");
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                res = rx.changed() => {
+                    if res.is_err() { break; }
+                }
+            }
             continue;
         }
-        let len =
-            i32::from_le_bytes([head[4], head[5], head[6], head[7]]).clamp(0, 1_048_576) as usize;
+        let raw_len = i32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+        if !(0..=1_048_576).contains(&raw_len) {
+            set_status(&status, "プロトコルエラー");
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                res = rx.changed() => {
+                    if res.is_err() { break; }
+                }
+            }
+            continue;
+        }
+        let len = raw_len as usize;
         let mut payload = vec![0u8; len];
         if len > 0
             && tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut payload))
@@ -314,7 +338,12 @@ async fn discord_worker_loop(
                 .is_err()
         {
             set_status(&status, "応答タイムアウト");
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                res = rx.changed() => {
+                    if res.is_err() { break; }
+                }
+            }
             continue;
         }
 
@@ -329,8 +358,11 @@ async fn discord_worker_loop(
                 if reader.read_exact(&mut h).await.is_err() {
                     break;
                 }
-                let frame_len =
-                    i32::from_le_bytes([h[4], h[5], h[6], h[7]]).clamp(0, 1_048_576) as usize;
+                let raw_frame_len = i32::from_le_bytes([h[4], h[5], h[6], h[7]]);
+                if !(0..=1_048_576).contains(&raw_frame_len) {
+                    break;
+                }
+                let frame_len = raw_frame_len as usize;
                 let mut body = vec![0u8; frame_len];
                 if frame_len > 0 && reader.read_exact(&mut body).await.is_err() {
                     break;
@@ -351,10 +383,10 @@ async fn discord_worker_loop(
 
         let mut prev_key = String::new();
         let mut prev_start: Option<i64> = None;
-        let mut active_client_id = desired.client_id.clone();
+        let active_client_id = desired.client_id.clone();
 
         loop {
-            let cur = rx.borrow().clone();
+            let cur = rx.borrow_and_update().clone();
             if !cur.enabled || cur.client_id != active_client_id {
                 break;
             }
@@ -386,7 +418,6 @@ async fn discord_worker_loop(
                         reader_task.abort();
                         return;
                     }
-                    active_client_id = cur.client_id;
                 }
                 _ = &mut disc_rx => {
                     set_status(&status, "切断 (再接続待機)");
@@ -396,7 +427,14 @@ async fn discord_worker_loop(
         }
 
         reader_task.abort();
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        if rx.borrow().enabled {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                res = rx.changed() => {
+                    if res.is_err() { break; }
+                }
+            }
+        }
     }
 }
 

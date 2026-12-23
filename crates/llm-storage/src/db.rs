@@ -39,6 +39,7 @@ impl SqliteStore {
             .map_err(|e| format!("Failed to open SQLite DB {:?}: {}", path, e))?;
         conn.execute_batch(
             "
+            PRAGMA busy_timeout = 5000;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
 
@@ -88,13 +89,23 @@ impl SqliteStore {
             .unwrap_or(0);
         if user_version < 1 {
             Self::migrate_collapse_duplicate_plays(&mut conn)?;
-            conn.execute_batch("PRAGMA user_version = 1;")
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("Failed to begin migration v1 tx: {}", e))?;
+            tx.execute_batch("PRAGMA user_version = 1;")
                 .map_err(|e| format!("Failed to bump DB user_version: {}", e))?;
+            tx.commit()
+                .map_err(|e| format!("Failed to commit migration v1 tx: {}", e))?;
         }
         if user_version < 2 {
             // Clear artist avatars previously cached with a loose `items.first()` fallback.
-            conn.execute_batch("DELETE FROM artist_avatars; PRAGMA user_version = 2;")
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("Failed to begin migration v2 tx: {}", e))?;
+            tx.execute_batch("DELETE FROM artist_avatars; PRAGMA user_version = 2;")
                 .map_err(|e| format!("Failed to clear stale artist avatars: {}", e))?;
+            tx.commit()
+                .map_err(|e| format!("Failed to commit migration v2 tx: {}", e))?;
         }
 
         Ok(Self {

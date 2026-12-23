@@ -1,10 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use llm_core::AppSettings;
 
 use crate::auth::{AppSecrets, AuthStore};
-use crate::cache::atomic_write;
+use crate::cache::atomic_write_private;
 
 /// JSON-backed settings persistence (`~/.config/lunar-light-music/settings.json`).
 /// Secret fields (API token, Last.fm credentials) are never written here:
@@ -13,6 +14,7 @@ use crate::cache::atomic_write;
 #[derive(Debug, Clone)]
 pub struct SettingsStore {
     path: PathBuf,
+    save_lock: Arc<Mutex<()>>,
 }
 
 impl SettingsStore {
@@ -25,7 +27,10 @@ impl SettingsStore {
     }
 
     pub fn with_path(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            save_lock: Arc::new(Mutex::new(())),
+        }
     }
 
     /// Loads settings exactly as stored in the file (secrets, if a legacy file
@@ -63,9 +68,10 @@ impl SettingsStore {
         let mut merged = auth.load_secrets();
         if legacy.has_any() {
             merged.fill_missing_from(&legacy);
-            let _ = auth.save_secrets(&merged);
-            let sanitized = Self::sanitized(&settings);
-            let _ = self.write_settings(&sanitized);
+            if auth.save_secrets(&merged).is_ok() {
+                let sanitized = Self::sanitized(&settings);
+                let _ = self.write_settings(&sanitized);
+            }
         }
         merged.apply_to(&mut settings);
         settings
@@ -74,6 +80,7 @@ impl SettingsStore {
     /// Persists `settings`, routing secret fields to `auth` and writing the
     /// remaining fields with the secrets stripped (file mode `0600` on Unix).
     pub fn save(&self, settings: &AppSettings, auth: &AuthStore) -> Result<(), String> {
+        let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         auth.save_secrets(&AppSecrets::from_settings(settings))?;
         self.write_settings(&Self::sanitized(settings))
     }
@@ -91,7 +98,7 @@ impl SettingsStore {
         }
         let json = serde_json::to_vec_pretty(settings)
             .map_err(|e| format!("Failed to serialize settings: {}", e))?;
-        atomic_write(&self.path, &json)?;
+        atomic_write_private(&self.path, &json)?;
         Self::set_private_perms(&self.path);
         Ok(())
     }

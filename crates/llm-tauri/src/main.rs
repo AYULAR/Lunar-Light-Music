@@ -179,6 +179,11 @@ fn main() {
         let client = ytm_for_api.clone();
         Box::pin(async move { client.search_tracks(&q).await })
     });
+    let api_cmd_tx_for_loop = api_cmd_tx.clone();
+    let ytm_for_api_sync = app_state.ytm.clone();
+    let api_env_port = std::env::var("LLM_API_PORT")
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok());
     let mut api_ctrl = ApiServerController::new();
     api_ctrl.sync(
         &rt_handle,
@@ -459,7 +464,8 @@ fn main() {
             let app_handle = handle.clone();
             let api_snap = Arc::clone(&api_snapshot);
             std::thread::spawn(move || {
-                let _keep_api_ctrl = api_ctrl;
+                let mut api_ctrl = api_ctrl;
+                let mut last_api_sig: Option<(bool, u16, String)> = None;
                 let mut last_state_emit = Instant::now() - Duration::from_secs(1);
                 let mut last_emitted_sig: Option<PlayerStateSig> = None;
                 let mut last_viz_emit = Instant::now() - Duration::from_secs(1);
@@ -487,13 +493,18 @@ fn main() {
                     let is_playing = snap.status == PlaybackStatus::Playing;
 
                     // Local SQLite listening stats (one row per session, >=10s threshold)
-                    let stats_actions = stats_tracker.tick(
+                    let mut stats_actions = stats_tracker.tick(
                         snap.current_track.as_ref(),
                         is_playing,
                         snap.position_secs,
                         snap.duration_secs,
                         dt,
                     );
+                    if snap.status == PlaybackStatus::Ended {
+                        if let Some(a) = stats_tracker.flush() {
+                            stats_actions.push(a);
+                        }
+                    }
                     if let Some(ref db) = state_arc.sqlite_store {
                         for action in stats_actions {
                             match action {
@@ -571,11 +582,38 @@ fn main() {
                     );
 
                     // Last.fm scrobbling (now-playing at >=3s, scrobble at threshold)
+                    let eff_api_port = api_env_port.unwrap_or(discord_settings.api_port);
+                    let eff_api_enabled = discord_settings.api_enabled || api_env_port.is_some();
+                    let api_sig = (
+                        eff_api_enabled,
+                        eff_api_port,
+                        discord_settings.api_token.clone(),
+                    );
+                    if last_api_sig.as_ref() != Some(&api_sig) {
+                        last_api_sig = Some(api_sig);
+                        let ytm_for_api = ytm_for_api_sync.clone();
+                        let search_fn: ApiSearchFn = Arc::new(move |q: String| {
+                            let client = ytm_for_api.clone();
+                            Box::pin(async move { client.search_tracks(&q).await })
+                        });
+                        api_ctrl.sync(
+                            &state_arc.rt,
+                            eff_api_enabled,
+                            eff_api_port,
+                            &discord_settings.api_token,
+                            Arc::clone(&api_snap),
+                            api_cmd_tx_for_loop.clone(),
+                            search_fn,
+                            Arc::new(|| {}),
+                        );
+                    }
+
                     state_arc.lastfm.lock().unwrap().on_tick(
                         &state_arc.rt,
                         &discord_settings,
                         snap.current_track.as_ref(),
                         is_playing,
+                        snap.position_secs,
                         snap.duration_secs,
                     );
 

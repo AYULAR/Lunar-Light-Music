@@ -75,6 +75,7 @@ struct ActiveScrobble {
     album: String,
     duration: f64,
     start_timestamp: u64,
+    last_pos_secs: f64,
     last_tick: Option<Instant>,
     played_secs: f64,
     now_playing_sent: bool,
@@ -150,8 +151,15 @@ impl LastfmController {
             .bytes()
             .await
             .map_err(|e| format!("Last.fm read failed: {}", e))?;
-        let json: Value =
-            serde_json::from_slice(&bytes).map_err(|e| format!("Last.fm invalid JSON: {}", e))?;
+        let json: Value = match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                if !status.is_success() {
+                    return Err(format!("Last.fm HTTP {}", status));
+                }
+                return Err(format!("Last.fm invalid JSON: {}", e));
+            }
+        };
         if let Some(err_code) = json.get("error").and_then(|v| v.as_i64()) {
             let msg = json
                 .get("message")
@@ -214,7 +222,13 @@ impl LastfmController {
                     #[cfg(target_os = "macos")]
                     let _ = Command::new("open").arg(&url).spawn();
                     #[cfg(target_os = "windows")]
-                    let _ = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+                    {
+                        use std::os::windows::process::CommandExt;
+                        let _ = Command::new("cmd")
+                            .args(["/C", "start", "", &url])
+                            .creation_flags(0x0800_0000)
+                            .spawn();
+                    }
                     *on_done.lock().unwrap() = Some(Ok(url));
                 }
                 Err(err) => {
@@ -290,12 +304,14 @@ impl LastfmController {
         self.active = None;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn on_tick(
         &mut self,
         rt: &Handle,
         settings: &AppSettings,
         track: Option<&Track>,
         is_playing: bool,
+        position_secs: f64,
         duration_secs: f64,
     ) {
         if !settings.lastfm_enabled
@@ -316,11 +332,19 @@ impl LastfmController {
         }
 
         let now = Instant::now();
-        if self
-            .active
-            .as_ref()
-            .map(|a| a.video_id != t.id)
-            .unwrap_or(true)
+        let replay_restart = self.active.as_ref().is_some_and(|a| {
+            a.video_id == t.id
+                && is_playing
+                && duration_secs > 10.0
+                && a.last_pos_secs > (duration_secs - 5.0)
+                && position_secs < 3.0
+        });
+        if replay_restart
+            || self
+                .active
+                .as_ref()
+                .map(|a| a.video_id != t.id)
+                .unwrap_or(true)
         {
             let ts = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -333,6 +357,7 @@ impl LastfmController {
                 album: t.album.as_deref().unwrap_or("").trim().to_string(),
                 duration: duration_secs.max(t.duration_secs.unwrap_or(0) as f64),
                 start_timestamp: ts,
+                last_pos_secs: position_secs,
                 last_tick: if is_playing { Some(now) } else { None },
                 played_secs: 0.0,
                 now_playing_sent: false,
@@ -344,6 +369,7 @@ impl LastfmController {
         let Some(ref mut act) = self.active else {
             return;
         };
+        act.last_pos_secs = position_secs;
         if duration_secs > 0.0 {
             act.duration = duration_secs;
         }
