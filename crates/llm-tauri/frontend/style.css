@@ -160,20 +160,9 @@ button { font: inherit; color: var(--text); cursor: pointer; user-select: none; 
   padding: clamp(18px, 3.5vw, 44px) clamp(22px, 4.5vw, 60px);
 }
 .art-stage { position: relative; width: min(100%, 640px); justify-self: center; aspect-ratio: var(--art-aspect, 1); }
-/* The accent pair is registered so its changes (artwork-derived color on
-   track change) interpolate instead of snapping: the ~1 s gap between a
-   track switch and the sampled artwork color becomes a smooth fade. */
-@property --accent-rgb {
-  syntax: '<number>#';
-  inherits: true;
-  initial-value: 167, 139, 250;
-}
-@property --accent {
-  syntax: '<color>';
-  inherits: true;
-  initial-value: #a78bfa;
-}
-:root { transition: --accent-rgb 1.4s ease, --accent 1.4s ease; }
+/* Accent color changes are tweened from JS (renderer.js animateAccentTo):
+   CSS transitions on custom properties did not interpolate reliably in
+   WebKitGTK, which made the artwork-derived backdrop snap. */
 .art-glow {
   position: absolute; inset: 0;
   background: radial-gradient(closest-side, rgba(var(--accent-rgb), .42), rgba(var(--accent-rgb), .14) 55%, transparent 78%);

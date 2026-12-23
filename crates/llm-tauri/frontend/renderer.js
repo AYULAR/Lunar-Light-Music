@@ -150,7 +150,17 @@ function sampleArtworkRgb(url, onRgb) {
       const c = document.createElement('canvas');
       c.width = 24; c.height = 24;
       const ctx = c.getContext('2d');
-      ctx.drawImage(img, 0, 0, 24, 24);
+      // 4:3 ytimg variants letterbox 16:9 content with black bars; crop
+      // them before sampling or the accent turns dull/darker the moment
+      // the higher-res variant replaces the preview ~1 s into a track.
+      const iw = img.naturalWidth, ih = img.naturalHeight;
+      let sx = 0, sy = 0, sw = iw, sh = ih;
+      if (iw > 0 && ih / iw > 1.2) {
+        const contentH = iw * 9 / 16;
+        sy = (ih - contentH) / 2;
+        sh = contentH;
+      }
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, 24, 24);
       const d = ctx.getImageData(0, 0, 24, 24).data;
       let r = 0, g = 0, b = 0, n = 0;
       for (let i = 0; i < d.length; i += 16) {
@@ -164,6 +174,38 @@ function sampleArtworkRgb(url, onRgb) {
   img.src = url;
 }
 
+let accentAnimRaf = 0;
+/// Tweens --accent-rgb/--accent to the target color. CSS transitions on
+/// custom properties proved unreliable in WebKitGTK, so the fade is driven
+/// here; retargeting mid-flight starts from the current animated value.
+function animateAccentTo(rgbStr) {
+  const root = document.documentElement.style;
+  const parse = (s) => {
+    const m = /(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(s || '');
+    return m ? [+m[1], +m[2], +m[3]] : null;
+  };
+  const to = parse(rgbStr);
+  if (!to) return;
+  const from = parse(root.getPropertyValue('--accent-rgb')) || to;
+  if (from[0] === to[0] && from[1] === to[1] && from[2] === to[2]) {
+    root.setProperty('--accent-rgb', rgbStr);
+    root.setProperty('--accent', `rgb(${rgbStr})`);
+    return;
+  }
+  cancelAnimationFrame(accentAnimRaf);
+  const t0 = performance.now();
+  const DUR = 1400;
+  const step = (now) => {
+    const t = Math.min(1, (now - t0) / DUR);
+    const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    const s = from.map((v, i) => Math.round(v + (to[i] - v) * e)).join(', ');
+    root.setProperty('--accent-rgb', s);
+    root.setProperty('--accent', `rgb(${s})`);
+    if (t < 1) accentAnimRaf = requestAnimationFrame(step);
+  };
+  accentAnimRaf = requestAnimationFrame(step);
+}
+
 let accentSeq = 0;
 function applyAccentFromArtwork(url, expectedVideoId) {
   if (currentSettings && currentSettings.accentColor) return; // manual override wins
@@ -173,9 +215,7 @@ function applyAccentFromArtwork(url, expectedVideoId) {
     if (seq !== accentSeq) return;
     if (targetId && currentArtVideoId && targetId !== currentArtVideoId) return;
     if (currentSettings && currentSettings.accentColor) return;
-    const root = document.documentElement.style;
-    root.setProperty('--accent-rgb', rgb);
-    root.setProperty('--accent', `rgb(${rgb})`);
+    animateAccentTo(rgb);
   });
 }
 const themeMedia = window.matchMedia('(prefers-color-scheme: light)');
@@ -340,7 +380,7 @@ function showArtworkUrl(url, videoId) {
   document.body.classList.add('has-art');
   els.art.src = url;
   applyAccentFromArtwork(url, currentArtVideoId);
-  setBlurArtwork(url);
+  setBlurArtwork(url, currentArtVideoId);
 }
 function rejectArtwork(bad) {
   if (bad) rejectedArtUrls.add(bad);
@@ -371,27 +411,55 @@ els.art.addEventListener('error', () => {
   if (els.art.src) rejectArtwork(els.art.src);
 });
 let currentBlurUrl = '';
-function setBlurArtwork(url) {
-  if (!url || url === currentBlurUrl) return;
-  currentBlurUrl = url;
+let blurToken = 0;
+function setBlurArtwork(url, videoId) {
+  // Prefer 16:9 no-letterbox variants: mixing a 4:3 (black-barred)
+  // variant with a 16:9 one changed the blurred backdrop's tone mid-track.
+  const chain = [];
+  if (videoId) {
+    chain.push(`https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`);
+    chain.push(`https://i.ytimg.com/vi/${videoId}/hq720.jpg`);
+    chain.push(`https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`);
+  }
+  if (url) chain.push(url);
+  const candidates = [...new Set(chain)].filter(Boolean);
+  if (!candidates.length || candidates[0] === currentBlurUrl) return;
+  currentBlurUrl = candidates[0];
+  const token = ++blurToken;
   const next = activeBlur === els.blurA ? els.blurB : els.blurA;
   const prev = activeBlur;
-  next.src = url;
-  // Crossfade only once the new image can actually render. Swapping the
-  // .active class immediately faded the old art out while the new one was
-  // still downloading, so the backdrop went dark and then snapped to the
-  // new color ~1 s later.
+  let idx = 0;
   const swap = () => {
-    if (currentBlurUrl !== url) return; // superseded by a newer track
+    if (token !== blurToken) return; // superseded by a newer track
     next.classList.add('active');
     prev.classList.remove('active');
     activeBlur = next;
   };
-  if (next.complete && next.naturalWidth > 0) {
-    swap();
-    return;
-  }
-  next.decode().then(swap).catch(swap);
+  const tryLoad = () => {
+    if (token !== blurToken) return;
+    next.src = candidates[idx];
+    const ready = () => {
+      if (token !== blurToken) return;
+      // ytimg serves a 120x90 gray placeholder for missing variants.
+      if (next.naturalWidth === 120 && next.naturalHeight === 90) throw new Error('placeholder');
+      swap();
+    };
+    if (next.complete && next.naturalWidth > 0 && next.naturalWidth !== 120) {
+      ready();
+      return;
+    }
+    // Crossfade only once the new image can actually render. Swapping the
+    // .active class immediately faded the old art out while the new one was
+    // still downloading, so the backdrop went dark and then snapped to the
+    // new color ~1 s later.
+    next.decode().then(ready).catch(() => {
+      if (token !== blurToken) return;
+      idx += 1;
+      if (idx < candidates.length) tryLoad();
+      else swap();
+    });
+  };
+  tryLoad();
 }
 
 /* ---------------- view navigation ---------------- */
