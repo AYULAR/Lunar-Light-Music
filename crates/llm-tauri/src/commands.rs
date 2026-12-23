@@ -2301,8 +2301,21 @@ pub fn updater_open_release(app: AppHandle, state: State<'_, Arc<TauriAppState>>
     json!({ "ok": opened, "url": url })
 }
 
-fn emit_updater_state(app: &AppHandle, state: &TauriAppState) {
+pub(crate) fn emit_updater_state(app: &AppHandle, state: &TauriAppState) {
     let u = state.updater.state();
+    let sig = (
+        format!("{:?}", u.status),
+        u.available_version.clone(),
+        u.progress,
+        u.message.clone(),
+    );
+    {
+        let mut last = state.last_updater_sig.lock().unwrap();
+        if last.as_ref() == Some(&sig) {
+            return;
+        }
+        *last = Some(sig);
+    }
     let _ = app.emit_to("main", "updater-state", updater_state_json(&u));
 }
 
@@ -2328,7 +2341,9 @@ pub fn updater_download_and_install(app: AppHandle, state: State<'_, Arc<TauriAp
             }
         };
 
-        st.updater.begin_download();
+        if !st.updater.begin_download() {
+            return;
+        }
         emit_updater_state(&emitter, &st);
 
         let update = match updater.check().await {
@@ -2586,35 +2601,63 @@ pub fn auth_open_login_window(app: AppHandle, state: State<'_, Arc<TauriAppState
 ///   thread (running it there deadlocks). The async worker is correct.
 #[tauri::command(async)]
 pub fn auth_sync_login_window(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -> Value {
+    let state_arc = Arc::clone(state.inner());
+    match sync_login_window_cookies(&app, &state_arc) {
+        Ok(status) => {
+            let _ = app.emit_to("main", "auth-ready", true);
+            json!({ "ok": true, "status": status })
+        }
+        Err((e, diag)) => json!({ "ok": false, "error": e, "diagnostic": diag }),
+    }
+}
+
+/// Reads cookies from the `ytm-login` webview window. On Linux (WebKitGTK),
+/// wry pumps `gtk::main_iteration()` from the calling thread, so ONLY the
+/// cookie read is dispatched to the main thread; network verification stays
+/// on the caller's background thread so the UI never freezes.
+fn read_login_cookies_cross_thread(app: &AppHandle) -> Result<CookieJar, (String, Value)> {
     #[cfg(target_os = "linux")]
     {
         let app2 = app.clone();
-        let state2 = Arc::clone(state.inner());
         let (tx, rx) = std::sync::mpsc::channel();
         let dispatched = app.run_on_main_thread(move || {
-            let _ = tx.send(sync_login_window_cookies(app2, state2));
+            let res = match app2.get_webview_window("ytm-login") {
+                Some(win) => Ok(collect_login_cookies(&win)),
+                None => Err((
+                    "ログインウィンドウが開いていません".to_string(),
+                    Value::Null,
+                )),
+            };
+            let _ = tx.send(res);
         });
         match dispatched {
-            Ok(()) => match rx.recv_timeout(std::time::Duration::from_secs(30)) {
-                Ok(v) => v,
-                Err(e) => json!({ "ok": false, "error": format!("同期のタイムアウト: {}", e) }),
-            },
-            Err(e) => {
-                json!({ "ok": false, "error": format!("メインスレッドへのディスパッチ失敗: {}", e) })
-            }
+            Ok(()) => rx
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .unwrap_or_else(|e| Err((format!("Cookie 読み取りタイムアウト: {}", e), Value::Null))),
+            Err(e) => Err((
+                format!("メインスレッドへのディスパッチ失敗: {}", e),
+                Value::Null,
+            )),
         }
     }
     #[cfg(not(target_os = "linux"))]
     {
-        sync_login_window_cookies(app, Arc::clone(state.inner()))
+        match app.get_webview_window("ytm-login") {
+            Some(win) => Ok(collect_login_cookies(&win)),
+            None => Err((
+                "ログインウィンドウが開いていません".to_string(),
+                Value::Null,
+            )),
+        }
     }
 }
 
-fn sync_login_window_cookies(app: AppHandle, state: Arc<TauriAppState>) -> Value {
-    match collect_and_apply_login_cookies(&app, &state) {
-        Ok(status) => json!({ "ok": true, "status": status }),
-        Err((e, diag)) => json!({ "ok": false, "error": e, "diagnostic": diag }),
-    }
+fn sync_login_window_cookies(
+    app: &AppHandle,
+    state: &TauriAppState,
+) -> Result<AuthStatusResponse, (String, Value)> {
+    let _apply_guard = state.login_apply_lock.lock().unwrap();
+    collect_and_apply_login_cookies(app, state)
 }
 
 /// Reads the login window's cookies: the per-URI lookup first, then (for
@@ -2671,8 +2714,8 @@ fn collect_login_cookies(win: &tauri::WebviewWindow) -> CookieJar {
     if !has_sapisid(&cookies) {
         if let Ok(list) = win.cookies() {
             for c in list {
-                let domain = c.domain().unwrap_or_default();
-                if domain.ends_with("youtube.com") || domain.ends_with("google.com") {
+                let domain = c.domain().unwrap_or_default().trim_start_matches('.').to_ascii_lowercase();
+                if domain == "youtube.com" || domain.ends_with(".youtube.com") {
                     push_cookie(c, &mut cookies, &mut seen);
                 }
             }
@@ -2688,13 +2731,7 @@ fn collect_and_apply_login_cookies(
     app: &AppHandle,
     state: &TauriAppState,
 ) -> Result<AuthStatusResponse, (String, Value)> {
-    let Some(win) = app.get_webview_window("ytm-login") else {
-        return Err((
-            "ログインウィンドウが開いていません".to_string(),
-            Value::Null,
-        ));
-    };
-    let jar = collect_login_cookies(&win);
+    let jar = read_login_cookies_cross_thread(app)?;
     let diag = jar.diagnostic();
     if !jar.is_authenticated() {
         let mut names: Vec<String> = jar.cookies.iter().map(|c| c.name.clone()).collect();
@@ -2718,7 +2755,9 @@ fn collect_and_apply_login_cookies(
         Some("WebViewLogin".to_string()),
     ) {
         Ok(status) => {
-            let _ = win.close();
+            if let Some(win) = app.get_webview_window("ytm-login") {
+                let _ = win.close();
+            }
             Ok(status)
         }
         Err(e) => Err((e, json!(diag))),
@@ -2727,26 +2766,35 @@ fn collect_and_apply_login_cookies(
 
 /// Polls the login window every 2 s (up to 10 min) until YouTube login
 /// cookies appear — i.e. the user finished signing in — then applies them
-/// and closes the window automatically. Runs on its own thread: the cookie
-/// read blocks on the main thread via tauri's dispatcher, and
-/// `apply_auth_jar` blocks on `state.rt`.
+/// and closes the window automatically. Uses a generation counter so a fast
+/// close/reopen always gets a fresh watcher, and only reads cookies on the
+/// main thread (Linux) so network verification never blocks the UI.
 fn spawn_login_watcher(app: AppHandle, state: Arc<TauriAppState>) {
     use std::sync::atomic::Ordering;
-    if state.login_watcher_active.swap(true, Ordering::SeqCst) {
-        return;
-    }
+    let gen = state.login_watcher_gen.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         for _ in 0..300 {
             std::thread::sleep(std::time::Duration::from_secs(2));
+            if state.login_watcher_gen.load(Ordering::SeqCst) != gen {
+                break; // superseded by a newer login window
+            }
             if app.get_webview_window("ytm-login").is_none() {
                 break; // user closed the window
             }
-            let jar = match app.get_webview_window("ytm-login") {
-                Some(win) => collect_login_cookies(&win),
-                None => break,
+            let Ok(jar) = read_login_cookies_cross_thread(&app) else {
+                continue;
             };
             if !jar.is_authenticated() {
                 continue;
+            }
+            if state.login_watcher_gen.load(Ordering::SeqCst) != gen
+                || app.get_webview_window("ytm-login").is_none()
+            {
+                break;
+            }
+            let _apply_guard = state.login_apply_lock.lock().unwrap();
+            if app.get_webview_window("ytm-login").is_none() {
+                break;
             }
             match apply_auth_jar(
                 &state,
@@ -2760,11 +2808,12 @@ fn spawn_login_watcher(app: AppHandle, state: Arc<TauriAppState>) {
                     }
                     let _ = app.emit_to("main", "auth-ready", true);
                 }
-                Err(_) => break,
+                Err(e) => {
+                    eprintln!("[auth] login watcher apply failed: {}", e);
+                }
             }
             break;
         }
-        state.login_watcher_active.store(false, Ordering::SeqCst);
     });
 }
 

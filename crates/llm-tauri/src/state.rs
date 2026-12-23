@@ -65,9 +65,13 @@ pub struct TauriAppState {
     pub playback_state_store: Option<PlaybackStateStore>,
     pub home_cache_store: Option<HomeCacheStore>,
     pub restore_pending: AtomicBool,
-    /// True while the login-window auto-sync watcher is running, so opening
-    /// the window twice does not spawn two pollers.
-    pub login_watcher_active: AtomicBool,
+    /// Generation counter for the login-window auto-sync watcher, so closing
+    /// and reopening quickly never skips spawning a watcher for the new window.
+    pub login_watcher_gen: std::sync::atomic::AtomicU64,
+    /// Serializes cookie application between the watcher and manual sync button.
+    pub login_apply_lock: Mutex<()>,
+    /// Last updater-state signature emitted to the frontend (deduplicates emits).
+    pub last_updater_sig: Mutex<Option<(String, String, u8, String)>>,
     pub sqlite_store: Option<Arc<SqliteStore>>,
     pub _audio_cache: Option<Arc<DiskLruCache>>,
     pub updater: UpdateController,

@@ -554,6 +554,7 @@ export function renderSettingsPage(deps) {
   lfmAuthRow.append(lfmStatus, lfmStartBtn, lfmCompleteBtn, lfmDisconnectBtn);
 
   const updGroup = group('アップデート');
+  updGroup.id = 'settings-update-group';
   const upd = (typeof getUpdateState === 'function' ? getUpdateState() : null) || {};
   const verRow = row(updGroup, '現在のバージョン');
   const verVal = document.createElement('span');
@@ -580,6 +581,7 @@ export function renderSettingsPage(deps) {
 
   const checkBtn = document.createElement('button');
   checkBtn.type = 'button';
+  checkBtn.id = 'upd-check-btn';
   checkBtn.className = 'chip';
   checkBtn.textContent = '今すぐ確認';
   checkBtn.disabled = upd.status === 'checking' || upd.status === 'downloading';
@@ -591,6 +593,7 @@ export function renderSettingsPage(deps) {
   if (upd.status === 'available' && upd.canInstall && typeof downloadUpdate === 'function') {
     const dlUpdBtn = document.createElement('button');
     dlUpdBtn.type = 'button';
+    dlUpdBtn.id = 'upd-dl-btn';
     dlUpdBtn.className = 'chip active';
     dlUpdBtn.textContent = '更新をダウンロード';
     dlUpdBtn.addEventListener('click', () => { downloadUpdate().catch(() => {}); });
@@ -789,7 +792,7 @@ export function renderSettingsPage(deps) {
     openWvBtn.textContent = 'ログイン画面を開く';
     openWvBtn.addEventListener('click', async () => {
       const res = await window.lunar.authOpenLoginWindow().catch((e) => ({ ok: false, error: String(e) }));
-      if (res && res.ok) authStatusText.textContent = 'ログイン後に「Cookie を同期」を押してください';
+      if (res && res.ok) authStatusText.textContent = 'ログイン完了後に自動で同期されます（手動の「Cookie を同期」も使用可）';
       else authStatusText.textContent = `エラー: ${(res && res.error) || 'ウィンドウを開けません'}`;
     });
     const syncWvBtn = document.createElement('button');

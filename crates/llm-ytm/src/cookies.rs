@@ -333,9 +333,6 @@ const PY_FALLBACK: &str = "\u{1}python-fallback\u{1}";
 /// extraction for the dummy URL fails.
 fn import_cookies_with_ytdlp(browser: &str, dest: &Path) -> Result<CookieJar, String> {
     let ytdlp = crate::resolve_bundled_tool("yt-dlp");
-    if !ytdlp.is_file() {
-        return Err(PY_FALLBACK.to_string());
-    }
     let _ = std::fs::remove_file(dest);
     let mut cmd = Command::new(&ytdlp);
     cmd.args([
@@ -348,14 +345,28 @@ fn import_cookies_with_ytdlp(browser: &str, dest: &Path) -> Result<CookieJar, St
         "--quiet",
         "https://www.youtube.com/",
     ]);
-    let output = crate::output_with_timeout(&mut cmd, Duration::from_secs(90))
-        .map_err(|e| format!("yt-dlp 実行エラー: {}", e))?;
+    let output = match crate::output_with_timeout(&mut cmd, Duration::from_secs(90)) {
+        Ok(out) => out,
+        Err(e) => {
+            if e.contains("No such file") || e.contains("not found") || e.contains("os error 2") {
+                return Err(PY_FALLBACK.to_string());
+            }
+            return Err(format!("yt-dlp 実行エラー: {}", e));
+        }
+    };
     if dest.is_file() {
+        set_private_permissions(dest);
         if let Ok(jar) = CookieJar::load_from_file(dest) {
             if jar.is_authenticated() {
-                set_private_permissions(dest);
                 return Ok(jar);
             }
+        }
+        let _ = std::fs::remove_file(dest);
+        if output.status.success() {
+            return Err(format!(
+                "{} に YouTube Music のログイン Cookie (SAPISID) が見つかりません",
+                browser
+            ));
         }
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -367,6 +378,12 @@ fn import_cookies_with_ytdlp(browser: &str, dest: &Path) -> Result<CookieJar, St
         .unwrap_or("")
         .trim_end_matches(['.', '。']);
     let msg = if msg.is_empty() {
+        if output.status.success() {
+            return Err(format!(
+                "{} に YouTube Music のログイン Cookie (SAPISID) が見つかりません",
+                browser
+            ));
+        }
         format!("yt-dlp exited with {}", output.status)
     } else {
         msg.to_string()
@@ -437,6 +454,11 @@ if count == 0:
                 // python3 stub reports this when Python is not installed.
                 if out.status.code() == Some(9009) {
                     last_err = format!("{program}: not found (9009)");
+                    continue;
+                }
+                let stderr_s = String::from_utf8_lossy(&out.stderr);
+                if !out.status.success() && stderr_s.contains("No module named 'yt_dlp'") {
+                    last_err = format!("{program}: yt_dlp module not installed");
                     continue;
                 }
                 output = Some(out);

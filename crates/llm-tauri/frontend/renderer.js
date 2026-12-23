@@ -282,30 +282,39 @@ setTimeout(() => {
 }, 150);
 window.lunar.onUpdateState((s) => {
   if (!s) return;
+  const prevStatus = updateState && updateState.status;
   updateState = s;
   if (currentView === 'page' && currentNav && currentNav.kind === 'settings') {
-    if (s.status === 'downloading') {
-      // Progress ticks arrive for every percent; patch the label in place
-      // instead of re-rendering the whole settings page (which flickers).
-      const el = document.getElementById('upd-status-val');
-      if (el) el.textContent = `ダウンロード中 (${s.progress || 0}%)`;
-      else renderSettingsPage();
-    } else {
+    const statusEl = document.getElementById('upd-status-val');
+    const checkBtn = document.getElementById('upd-check-btn');
+    const dlBtn = document.getElementById('upd-dl-btn');
+    if (s.status === 'downloading' && statusEl) {
+      statusEl.textContent = `ダウンロード中 (${s.progress || 0}%)`;
+      if (checkBtn) checkBtn.disabled = true;
+      if (dlBtn) { dlBtn.disabled = true; dlBtn.hidden = true; }
+    } else if (prevStatus !== s.status) {
       renderSettingsPage();
     }
   }
-  if (s.status === 'available' && s.availableVersion) {
+  if (s.status === 'available' && s.availableVersion && prevStatus !== 'available') {
     showToast({
       title: `新しいバージョン v${s.availableVersion} が利用可能です`,
       artist: 'クリックで設定 → アップデートを開きます',
       artwork: '',
-      onClick: () => els.settingsBtn.click()
+      important: true,
+      onClick: () => {
+        els.settingsBtn.click();
+        setTimeout(() => {
+          document.getElementById('settings-update-group')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 80);
+      }
     });
-  } else if (s.status === 'downloaded' && s.availableVersion) {
+  } else if (s.status === 'downloaded' && s.availableVersion && prevStatus !== 'downloaded') {
     showToast({
       title: `v${s.availableVersion} のダウンロードが完了しました`,
       artist: 'クリックで再起動してインストールします',
       artwork: '',
+      important: true,
       onClick: () => window.lunar.installUpdate().catch(() => {})
     });
   }
@@ -1739,7 +1748,7 @@ let pendingToast = null;
 let toastTimer = null;
 let toastClickAction = null;
 function showToast(s) {
-  if (currentSettings && currentSettings.toastEnabled === false) return;
+  if (!s.important && currentSettings && currentSettings.toastEnabled === false) return;
   els.toastTitle.textContent = s.title || '';
   els.toastArtist.textContent = s.artist || '';
   if (s.artwork) {
@@ -1755,7 +1764,7 @@ function showToast(s) {
   toastTimer = setTimeout(() => {
     els.trackToast.hidden = true;
     toastClickAction = null;
-  }, 4500);
+  }, s.important ? 10000 : 4500);
 }
 
 window.lunar.onState((s) => {

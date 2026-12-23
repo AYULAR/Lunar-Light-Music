@@ -133,7 +133,9 @@ fn main() {
         playback_state_store,
         home_cache_store,
         restore_pending: AtomicBool::new(has_saved_playback),
-        login_watcher_active: AtomicBool::new(false),
+        login_watcher_gen: std::sync::atomic::AtomicU64::new(0),
+        login_apply_lock: Mutex::new(()),
+        last_updater_sig: Mutex::new(None),
         sqlite_store,
         _audio_cache: audio_cache,
         updater,
@@ -464,7 +466,6 @@ fn main() {
                 let mut last_playback_save = Instant::now();
                 let mut last_playback_sig: Option<(String, bool, bool, llm_core::RepeatMode, usize, Option<usize>)> = None;
                 let mut last_nextup_sig: Option<(String, String)> = None;
-                let mut last_updater_sig: Option<(String, String, String)> = None;
                 let mut last_tick = Instant::now();
                 let mut stats_tracker = stats_session::ListenSessionTracker::new();
                 let mut ytm_history = llm_ytm::cookies::YtmHistorySyncer::new();
@@ -578,24 +579,9 @@ fn main() {
                         snap.duration_secs,
                     );
 
-                    // Forward updater state changes (the controller has no
-                    // frontend handle of its own; poll its snapshot here).
-                    {
-                        let u = state_arc.updater.state();
-                        let sig = (
-                            format!("{:?}", u.status),
-                            u.available_version.clone(),
-                            u.message.clone(),
-                        );
-                        if last_updater_sig.as_ref() != Some(&sig) {
-                            last_updater_sig = Some(sig);
-                            let _ = app_handle.emit_to(
-                                "main",
-                                "updater-state",
-                                commands::updater_state_json(&u),
-                            );
-                        }
-                    }
+                    // Forward updater state changes (deduplicated with commands.rs
+                    // via state_arc.last_updater_sig).
+                    commands::emit_updater_state(&app_handle, &state_arc);
 
                     // SponsorBlock: fetch segments in the background and seek
                     // past non-music sections while playing.

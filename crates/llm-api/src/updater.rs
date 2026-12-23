@@ -116,11 +116,15 @@ impl UpdateController {
     /// Transitions used by the native (tauri-plugin-updater) download flow
     /// in llm-tauri. The controller itself only discovers *availability*;
     /// the actual download/install is driven from the app layer.
-    pub fn begin_download(&self) {
+    pub fn begin_download(&self) -> bool {
         let mut st = self.state.lock().unwrap();
+        if st.status == UpdateStatus::Downloading {
+            return false;
+        }
         st.status = UpdateStatus::Downloading;
         st.progress = 0;
         st.message.clear();
+        true
     }
 
     pub fn download_progress(&self, progress: u8) {
@@ -156,7 +160,10 @@ impl UpdateController {
     pub fn check_now(&self, rt: &Handle) {
         let current_version = {
             let mut st = self.state.lock().unwrap();
-            if st.status == UpdateStatus::Checking {
+            if matches!(
+                st.status,
+                UpdateStatus::Checking | UpdateStatus::Downloading | UpdateStatus::Downloaded
+            ) {
                 return;
             }
             st.status = UpdateStatus::Checking;
