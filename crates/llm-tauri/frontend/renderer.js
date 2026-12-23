@@ -233,12 +233,30 @@ window.lunar.onUpdateState((s) => {
   if (!s) return;
   updateState = s;
   if (currentView === 'page' && currentNav && currentNav.kind === 'settings') {
-    renderSettingsPage();
+    if (s.status === 'downloading') {
+      // Progress ticks arrive for every percent; patch the label in place
+      // instead of re-rendering the whole settings page (which flickers).
+      const el = document.getElementById('upd-status-val');
+      if (el) el.textContent = `ダウンロード中 (${s.progress || 0}%)`;
+      else renderSettingsPage();
+    } else {
+      renderSettingsPage();
+    }
   }
   if (s.status === 'available' && s.availableVersion) {
-    showToast({ title: `新しいバージョン v${s.availableVersion} が利用可能です`, artist: '設定 → アップデートから確認できます', artwork: '' });
+    showToast({
+      title: `新しいバージョン v${s.availableVersion} が利用可能です`,
+      artist: 'クリックで設定 → アップデートを開きます',
+      artwork: '',
+      onClick: () => els.settingsBtn.click()
+    });
   } else if (s.status === 'downloaded' && s.availableVersion) {
-    showToast({ title: `v${s.availableVersion} のダウンロードが完了しました`, artist: '設定から再起動してインストールできます', artwork: '' });
+    showToast({
+      title: `v${s.availableVersion} のダウンロードが完了しました`,
+      artist: 'クリックで設定 → アップデートを開きます',
+      artwork: '',
+      onClick: () => els.settingsBtn.click()
+    });
   }
 });
 
@@ -1525,6 +1543,7 @@ playerControls.bindEvents();
 let lastToastId = '';
 let pendingToast = null;
 let toastTimer = null;
+let toastClickAction = null;
 function showToast(s) {
   if (currentSettings && currentSettings.toastEnabled === false) return;
   els.toastTitle.textContent = s.title || '';
@@ -1536,9 +1555,13 @@ function showToast(s) {
     els.toastArt.removeAttribute('src');
     els.toastArt.hidden = true;
   }
+  toastClickAction = typeof s.onClick === 'function' ? s.onClick : null;
   els.trackToast.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { els.trackToast.hidden = true; }, 4500);
+  toastTimer = setTimeout(() => {
+    els.trackToast.hidden = true;
+    toastClickAction = null;
+  }, 4500);
 }
 
 window.lunar.onState((s) => {
@@ -1913,6 +1936,12 @@ els.miniPlayer.addEventListener('click', (e) => {
 els.playerClose.addEventListener('click', () => closeExpanded());
 els.trackToast.addEventListener('click', () => {
   els.trackToast.hidden = true;
+  if (toastClickAction) {
+    const action = toastClickAction;
+    toastClickAction = null;
+    action();
+    return;
+  }
   if (!document.body.classList.contains('expanded')) openExpanded();
 });
 els.winMin.addEventListener('click', () => window.lunar.minimize());

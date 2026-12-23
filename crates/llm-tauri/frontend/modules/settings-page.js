@@ -569,6 +569,7 @@ export function renderSettingsPage(deps) {
   const updRow = row(updGroup, 'アップデート確認');
   const updStatus = document.createElement('span');
   updStatus.className = 's-val';
+  updStatus.id = 'upd-status-val';
   if (upd.status === 'checking') updStatus.textContent = '確認中...';
   else if (upd.status === 'available') updStatus.textContent = `v${upd.availableVersion} が利用可能`;
   else if (upd.status === 'downloading') updStatus.textContent = `ダウンロード中 (${upd.progress || 0}%)`;

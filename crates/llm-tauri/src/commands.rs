@@ -2567,32 +2567,61 @@ pub fn auth_sync_login_window(app: AppHandle, state: State<'_, Arc<TauriAppState
         return json!({ "ok": false, "error": "ログインウィンドウが開いていません" });
     };
     let mut cookies = Vec::new();
+    let mut seen: std::collections::HashSet<(String, String, String)> =
+        std::collections::HashSet::new();
+    let push_cookie =
+        |c: tauri::webview::cookie::Cookie<'static>,
+         cookies: &mut Vec<NetscapeCookie>,
+         seen: &mut std::collections::HashSet<(String, String, String)>| {
+            let key = (
+                c.name().to_string(),
+                c.domain().unwrap_or_default().to_string(),
+                c.path().unwrap_or_default().to_string(),
+            );
+            if !seen.insert(key) {
+                return;
+            }
+            let expires = c
+                .expires()
+                .and_then(|exp| match exp {
+                    tauri::webview::cookie::Expiration::DateTime(dt) => {
+                        u64::try_from(dt.unix_timestamp()).ok()
+                    }
+                    tauri::webview::cookie::Expiration::Session => Some(0),
+                })
+                .unwrap_or(0);
+            cookies.push(NetscapeCookie {
+                domain: c.domain().unwrap_or(".youtube.com").to_string(),
+                http_only: c.http_only().unwrap_or(false),
+                path: c.path().unwrap_or("/").to_string(),
+                secure: c.secure().unwrap_or(false),
+                expires,
+                name: c.name().to_string(),
+                value: c.value().to_string(),
+            });
+        };
     for target in ["https://music.youtube.com/", "https://www.youtube.com/"] {
         if let Ok(url) = target.parse::<url::Url>() {
             if let Ok(list) = win.cookies_for_url(url) {
                 for c in list {
-                    let domain = c.domain().unwrap_or(".youtube.com").to_string();
-                    let path = c.path().unwrap_or("/").to_string();
-                    let secure = c.secure().unwrap_or(false);
-                    let http_only = c.http_only().unwrap_or(false);
-                    let expires = c
-                        .expires()
-                        .and_then(|exp| match exp {
-                            tauri::webview::cookie::Expiration::DateTime(dt) => {
-                                u64::try_from(dt.unix_timestamp()).ok()
-                            }
-                            tauri::webview::cookie::Expiration::Session => Some(0),
-                        })
-                        .unwrap_or(0);
-                    cookies.push(NetscapeCookie {
-                        domain,
-                        http_only,
-                        path,
-                        secure,
-                        expires,
-                        name: c.name().to_string(),
-                        value: c.value().to_string(),
-                    });
+                    push_cookie(c, &mut cookies, &mut seen);
+                }
+            }
+        }
+    }
+    let has_sapisid = |cookies: &[NetscapeCookie]| {
+        cookies.iter().any(|c| {
+            c.name == "SAPISID" || c.name == "__Secure-1PAPISID" || c.name == "__Secure-3PAPISID"
+        })
+    };
+    // Fallback for WebView2: if the per-URI lookup did not surface the
+    // login cookies, read the whole cookie store and keep YouTube domains.
+    if !has_sapisid(&cookies) {
+        if let Ok(list) = win.cookies() {
+            for c in list {
+                let domain = c.domain().unwrap_or_default();
+                if domain.ends_with("youtube.com") || domain.ends_with("google.com") {
+                    push_cookie(c, &mut cookies, &mut seen);
                 }
             }
         }
@@ -2600,11 +2629,17 @@ pub fn auth_sync_login_window(app: AppHandle, state: State<'_, Arc<TauriAppState
     let jar = CookieJar { cookies };
     let diag = jar.diagnostic();
     if !jar.is_authenticated() {
+        let mut names: Vec<String> = jar.cookies.iter().map(|c| c.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        names.truncate(10);
         return json!({
             "ok": false,
             "error": format!(
-                "ログイン Cookie (SAPISID) が未検出です (検出: {}件, HttpOnly: {}件)",
-                diag.total_youtube_cookies, diag.http_only_count
+                "ログイン Cookie (SAPISID) が未検出です (検出: {}件, HttpOnly: {}件, cookies: [{}])",
+                diag.total_youtube_cookies,
+                diag.http_only_count,
+                names.join(", ")
             ),
             "diagnostic": diag
         });

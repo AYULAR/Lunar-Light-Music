@@ -366,15 +366,24 @@ fn import_cookies_with_ytdlp(browser: &str, dest: &Path) -> Result<CookieJar, St
         .find(|l| !l.is_empty())
         .unwrap_or("")
         .trim_end_matches(['.', '。']);
-    Err(format!(
-        "Cookie 取得失敗 ({}): {}",
-        browser,
-        if msg.is_empty() {
-            format!("yt-dlp exited with {}", output.status)
-        } else {
-            msg.to_string()
-        }
-    ))
+    let msg = if msg.is_empty() {
+        format!("yt-dlp exited with {}", output.status)
+    } else {
+        msg.to_string()
+    };
+    // Chromium 127+ encrypts cookies with app-bound encryption, which no
+    // external reader (yt-dlp included) can bypass on Windows.
+    let lower = msg.to_ascii_lowercase();
+    let hint = if lower.contains("dpapi")
+        || lower.contains("decrypt")
+        || lower.contains("app-bound")
+        || lower.contains("appbound")
+    {
+        "。Chromium 系ブラウザは v127 から暗号化が強化され取得できない場合があります。Firefox からの取得か、アプリ内ログインをお試しください"
+    } else {
+        ""
+    };
+    Err(format!("Cookie 取得失敗 ({}): {}{}", browser, msg, hint))
 }
 
 /// Cookie extraction via a Python helper (yt_dlp package). Kept as a
