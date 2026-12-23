@@ -253,9 +253,9 @@ window.lunar.onUpdateState((s) => {
   } else if (s.status === 'downloaded' && s.availableVersion) {
     showToast({
       title: `v${s.availableVersion} のダウンロードが完了しました`,
-      artist: 'クリックで設定 → アップデートを開きます',
+      artist: 'クリックで再起動してインストールします',
       artwork: '',
-      onClick: () => els.settingsBtn.click()
+      onClick: () => window.lunar.installUpdate().catch(() => {})
     });
   }
 });

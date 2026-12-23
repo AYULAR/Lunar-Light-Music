@@ -2557,12 +2557,39 @@ pub fn auth_open_login_window(app: AppHandle) -> Value {
     }
 }
 
-/// Extracts login cookies from the login window. This MUST stay an `async`
-/// command: `cookies_for_url` waits for a WebView2 cookie-manager callback
-/// that runs on the main thread, so calling it from a synchronous command
-/// deadlocks on Windows.
+/// Extracts login cookies from the login window. Threading requirements
+/// differ per webview backend, so the command stays `async` and dispatches
+/// per platform:
+/// - Linux (WebKitGTK): wry pumps `gtk::main_iteration()` from the calling
+///   thread, so the read must run on the MAIN thread.
+/// - Windows (WebView2) / macOS: the read waits for an async cookie-manager
+///   callback that needs the message loop, so it must NOT block the main
+///   thread (running it there deadlocks). The async worker is correct.
 #[tauri::command(async)]
 pub fn auth_sync_login_window(app: AppHandle, state: State<'_, Arc<TauriAppState>>) -> Value {
+    #[cfg(target_os = "linux")]
+    {
+        let app2 = app.clone();
+        let state2 = Arc::clone(state.inner());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dispatched = app.run_on_main_thread(move || {
+            let _ = tx.send(sync_login_window_cookies(app2, state2));
+        });
+        match dispatched {
+            Ok(()) => match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+                Ok(v) => v,
+                Err(e) => json!({ "ok": false, "error": format!("同期のタイムアウト: {}", e) }),
+            },
+            Err(e) => json!({ "ok": false, "error": format!("メインスレッドへのディスパッチ失敗: {}", e) }),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        sync_login_window_cookies(app, Arc::clone(state.inner()))
+    }
+}
+
+fn sync_login_window_cookies(app: AppHandle, state: Arc<TauriAppState>) -> Value {
     let Some(win) = app.get_webview_window("ytm-login") else {
         return json!({ "ok": false, "error": "ログインウィンドウが開いていません" });
     };
