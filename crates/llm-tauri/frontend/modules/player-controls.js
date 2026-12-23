@@ -27,13 +27,15 @@ export function createPlayerControls(deps) {
     cycleRepeatOptimistic,
     showToast,
     getPanelType,
-    getQueuePanel
+    getQueuePanel,
+    isPlaying
   } = deps;
 
   let abLoop = null;
   let seeking = false;
-  let barSeeking = false;
-  let barSeekLast = 0;
+  let seekWasPlaying = false;
+  let seekResumeTimer = 0;
+  let seekVideoId = '';
   let pitchSemitones = 0;
   let currentPlaybackRate = 1;
   let pendingPlaybackRate = null;
@@ -511,69 +513,71 @@ export function createPlayerControls(deps) {
     bindVolumeWheel(els.volume);
     bindVolumeWheel(els.barVolume);
 
-    els.barSeek.addEventListener('pointerdown', (e) => {
-      if (!getDuration()) return;
-      barSeeking = true;
-      try { els.barSeek.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-      barSeekToClientX(e.clientX);
-      barSeekLast = Date.now();
-    });
-    els.barSeek.addEventListener('pointermove', (e) => {
-      if (!barSeeking) return;
-      const now = Date.now();
-      if (now - barSeekLast < 120) return;
-      barSeekLast = now;
-      barSeekToClientX(e.clientX);
-    });
-    const endBarSeek = (e) => {
-      if (!barSeeking) return;
-      barSeeking = false;
-      barSeekToClientX(e.clientX, true);
-    };
-    els.barSeek.addEventListener('pointerup', endBarSeek);
-    els.barSeek.addEventListener('pointercancel', endBarSeek);
-
-    let seekWasPlaying = false;
     let seekStartVal = null;
-    const endSeekDrag = () => {
-      if (seeking && seekWasPlaying) window.lunar.setPaused(false);
+    const endSeekDrag = (commit = true) => {
+      if (seekResumeTimer) {
+        clearTimeout(seekResumeTimer);
+        seekResumeTimer = 0;
+      }
+      const sameTrack = !seekVideoId || seekVideoId === getCurrentVideoId();
+      if (commit && seeking && seekWasPlaying && sameTrack) {
+        window.lunar.setPaused(false);
+      }
       seekWasPlaying = false;
+      seekVideoId = '';
       seeking = false;
     };
-    els.seek.addEventListener('pointerdown', () => {
+    els.seek.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      if (seekResumeTimer) {
+        clearTimeout(seekResumeTimer);
+        seekResumeTimer = 0;
+      }
       seeking = true;
       seekStartVal = els.seek.value;
+      seekVideoId = getCurrentVideoId() || '';
       // Scrubbing with audio still running sounds wrong: pause while the
       // drag is in progress and resume on release (only if it was playing).
-      seekWasPlaying = document.body.classList.contains('playing');
+      seekWasPlaying = typeof isPlaying === 'function'
+        ? !!isPlaying()
+        : document.body.classList.contains('playing');
       if (seekWasPlaying) window.lunar.setPaused(true);
     });
     els.seek.addEventListener('pointerup', () => {
       if (els.seek.value === seekStartVal) {
         // No value change committed: 'change' will not fire, resume now.
-        endSeekDrag();
+        endSeekDrag(true);
       } else {
         // 'change' (which seeks) fires right after; resume there. Fallback
         // in case it never arrives — endSeekDrag is idempotent.
-        setTimeout(endSeekDrag, 200);
+        if (seekResumeTimer) clearTimeout(seekResumeTimer);
+        seekResumeTimer = setTimeout(() => endSeekDrag(true), 200);
       }
     });
-    els.seek.addEventListener('pointercancel', endSeekDrag);
-    window.addEventListener('pointerup', () => { if (seeking) seeking = false; });
+    els.seek.addEventListener('pointercancel', () => endSeekDrag(true));
+    window.addEventListener('pointerup', () => { if (seeking) endSeekDrag(true); });
+    window.addEventListener('pointercancel', () => { if (seeking) endSeekDrag(true); });
     els.seek.addEventListener('input', () => {
       const pct = els.seek.value / 10;
       els.curTime.textContent = fmt((pct / 100) * getDuration());
       updateSeekFill(pct);
     });
     els.seek.addEventListener('change', () => {
+      if (seekResumeTimer) {
+        clearTimeout(seekResumeTimer);
+        seekResumeTimer = 0;
+      }
       const target = (els.seek.value / 1000) * getDuration();
       checkABLoopOnSeek(target);
       setCurrentTimeSec(target);
       setLastStateAt(Date.now());
-      window.lunar.seek(target);
-      if (seekWasPlaying) window.lunar.setPaused(false);
+      const shouldResume = seekWasPlaying && (!seekVideoId || seekVideoId === getCurrentVideoId());
       seekWasPlaying = false;
+      seekVideoId = '';
       seeking = false;
+      Promise.resolve(window.lunar.seek(target))
+        .catch(() => {})
+        .finally(() => { if (shouldResume) window.lunar.setPaused(false); });
     });
 
     els.shareBtn.addEventListener('click', () => {
@@ -615,9 +619,20 @@ export function createPlayerControls(deps) {
     }
   }
 
+  function resetSeekDrag() {
+    if (seekResumeTimer) {
+      clearTimeout(seekResumeTimer);
+      seekResumeTimer = 0;
+    }
+    seekWasPlaying = false;
+    seekVideoId = '';
+    seeking = false;
+  }
+
   return {
     bindEvents,
     isSeeking,
+    resetSeekDrag,
     getABLoop,
     updateSeekFill,
     clearABLoop,

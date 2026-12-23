@@ -93,7 +93,7 @@ export function createQueuePanel(deps) {
     if (e.button !== undefined && e.button !== 0) return;
     const row = e.target.closest ? e.target.closest('.search-row') : null;
     if (!row || !els.sidePanelBody.contains(row)) return;
-    if (e.target.closest && e.target.closest('button')) return;
+    if (e.target.closest && e.target.closest('button, .sub-link')) return;
     const cidx = Number(row.dataset.cidx);
     if (Number.isNaN(cidx)) return;
     // Recover from any stale drag state (lost pointerup, etc.).
@@ -111,23 +111,10 @@ export function createQueuePanel(deps) {
       suppressClick: (ev) => { ev.preventDefault(); ev.stopPropagation(); }
     };
     queueDragState = st;
-    // NOTE: no setPointerCapture here. Capturing on pointerdown retargets
-    // the synthesized click to the row, so clicks on the artist/album
-    // sub-links inside the row played the track instead of navigating.
-    // Capture starts only when the row actually starts moving (below).
-    // In guest (official) queue mode there is no custom queue yet:
-    // seed one from the displayed rows so dragging works there too.
-    if (!lastQueueCustomActive && lastQueueRows.length) {
-      st.seedPromise = (async () => {
-        try {
-          panelQueue = await window.lunar.setCustomQueue({ items: lastQueueRows.slice(), index: panelCurrentIndex });
-          lastQueueCustomActive = true;
-        } catch { /* keep dragging against panelQueue as-is */ }
-        st.currentId = panelQueue.items[panelQueue.index] && panelQueue.items[panelQueue.index].id;
-        st.fromIndex = Number(row.dataset.cidx);
-      })();
-      await st.seedPromise;
-    }
+    // NOTE: no setPointerCapture or setCustomQueue here. Capturing on
+    // pointerdown retargets clicks on artist/album sub-links to the row,
+    // and seeding a custom queue before a drag starts mutates official
+    // queue mode on ordinary clicks. Both happen once movement >= 6px.
   }
 
   function queueDragMove(e) {
@@ -144,7 +131,19 @@ export function createQueuePanel(deps) {
       st.dragging = true;
       // Now that a real drag has started, capture the pointer so moves
       // outside the row keep driving the drag.
-      try { row.setPointerCapture(e.pointerId); } catch { /* not critical */ }
+      try { st.row.setPointerCapture(e.pointerId); } catch { /* not critical */ }
+      // In guest (official) queue mode there is no custom queue yet:
+      // seed one from the displayed rows once a real drag begins.
+      if (!lastQueueCustomActive && lastQueueRows.length && !st.seedPromise) {
+        st.seedPromise = (async () => {
+          try {
+            panelQueue = await window.lunar.setCustomQueue({ items: lastQueueRows.slice(), index: panelCurrentIndex });
+            lastQueueCustomActive = true;
+          } catch { /* keep dragging against panelQueue as-is */ }
+          st.currentId = panelQueue.items[panelQueue.index] && panelQueue.items[panelQueue.index].id;
+          st.fromIndex = Number(st.row.dataset.cidx);
+        })();
+      }
       // Capture row centers in the ORIGINAL layout: insertion follows
       // the standard center-crossing rule against these fixed points
       // (live rects shift mid-drag and made small drags unreliable).

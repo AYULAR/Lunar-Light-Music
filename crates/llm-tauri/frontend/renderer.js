@@ -81,6 +81,7 @@ const els = {
 let duration = 0;
 let miniSeeking = false; // bottom-bar seek drag in progress
 let miniSeekWasPlaying = false;
+let miniSeekVideoId = '';
 let currentArtwork = '';
 let currentVideoId = '';
 let currentArtistId = '';
@@ -840,6 +841,9 @@ function optimisticPlay(item) {
   duration = itemDur;
   lastStateAt = Date.now();
   isPlayingState = false;
+  miniSeekWasPlaying = false;
+  miniSeekVideoId = '';
+  playerControls.resetSeekDrag();
   els.durTime.textContent = fmt(itemDur);
   optimisticThumbForId = item.id;
   els.artStage.style.removeProperty('--art-aspect');
@@ -1723,7 +1727,8 @@ const playerControls = createPlayerControls({
   cycleRepeatOptimistic,
   showToast,
   getPanelType: () => panelType,
-  getQueuePanel: () => queuePanel
+  getQueuePanel: () => queuePanel,
+  isPlaying: () => isPlayingState
 });
 playerControls.bindEvents();
 
@@ -1758,7 +1763,14 @@ window.lunar.onState((s) => {
   }
   const prevVideoIdForState = currentVideoId;
   const staleForPending = !!pendingOptimisticId && s.videoId !== pendingOptimisticId;
-  if (s.videoId && !staleForPending) currentVideoId = s.videoId;
+  if (s.videoId && !staleForPending) {
+    currentVideoId = s.videoId;
+    if (s.videoId !== prevVideoIdForState) {
+      miniSeekWasPlaying = false;
+      miniSeekVideoId = '';
+      playerControls.resetSeekDrag();
+    }
+  }
   if (s.videoId && !staleForPending && s.videoId !== lastToastId) {
     const firstToast = !lastToastId;
     lastToastId = s.videoId;
@@ -2154,31 +2166,59 @@ if (els.barSeek) {
     if (e.button !== undefined && e.button !== 0) return;
     if (!(duration > 0)) return;
     miniSeeking = true;
+    miniSeekVideoId = currentVideoId || '';
     // Pause while scrubbing; resume on release if it was playing.
     miniSeekWasPlaying = isPlayingState;
     if (miniSeekWasPlaying) window.lunar.setPaused(true);
     try { els.barSeek.setPointerCapture(e.pointerId); } catch { /* not critical */ }
     const pct = miniSeekPctFromEvent(e);
-    els.miniSeekFill.style.transform = `translateX(${(pct * 100 - 100).toFixed(1)}%)`;
+    lastMiniSeekPct = Math.round(pct * 1000) / 10;
+    els.miniSeekFill.style.transform = `translateX(${(lastMiniSeekPct - 100).toFixed(1)}%)`;
   });
   els.barSeek.addEventListener('pointermove', (e) => {
     if (!miniSeeking) return;
     e.stopPropagation();
     const pct = miniSeekPctFromEvent(e);
-    els.miniSeekFill.style.transform = `translateX(${(pct * 100 - 100).toFixed(1)}%)`;
+    lastMiniSeekPct = Math.round(pct * 1000) / 10;
+    els.miniSeekFill.style.transform = `translateX(${(lastMiniSeekPct - 100).toFixed(1)}%)`;
   });
   const endMiniSeek = (e) => {
     if (!miniSeeking) return;
     e.stopPropagation();
+    const shouldResume = miniSeekWasPlaying && (!miniSeekVideoId || miniSeekVideoId === currentVideoId);
     miniSeeking = false;
-    if (miniSeekWasPlaying) window.lunar.setPaused(false);
     miniSeekWasPlaying = false;
-    if (!(duration > 0)) return;
-    const target = miniSeekPctFromEvent(e) * duration;
-    window.lunar.seek(target).catch(() => {});
+    miniSeekVideoId = '';
+    if (!(duration > 0)) {
+      if (shouldResume) window.lunar.setPaused(false);
+      return;
+    }
+    const frac = miniSeekPctFromEvent(e);
+    const pct = Math.round(frac * 1000) / 10;
+    const target = frac * duration;
+    lastMiniSeekPct = pct;
+    els.miniSeekFill.style.transform = `translateX(${(pct - 100).toFixed(1)}%)`;
+    playerControls.checkABLoopOnSeek(target);
+    currentTimeSec = target;
+    lastStateAt = Date.now();
+    Promise.resolve(window.lunar.seek(target))
+      .catch(() => {})
+      .finally(() => { if (shouldResume) window.lunar.setPaused(false); });
+  };
+  const abortMiniSeek = (e) => {
+    if (!miniSeeking) return;
+    if (e && e.stopPropagation) e.stopPropagation();
+    const shouldResume = miniSeekWasPlaying && (!miniSeekVideoId || miniSeekVideoId === currentVideoId);
+    miniSeeking = false;
+    miniSeekWasPlaying = false;
+    miniSeekVideoId = '';
+    const pct = duration > 0 ? Math.min(100, (currentTimeSec / duration) * 100) : 0;
+    setMiniSeekPct(pct);
+    if (shouldResume) window.lunar.setPaused(false);
   };
   els.barSeek.addEventListener('pointerup', endMiniSeek);
-  els.barSeek.addEventListener('pointercancel', endMiniSeek);
+  els.barSeek.addEventListener('pointercancel', abortMiniSeek);
+  els.barSeek.addEventListener('lostpointercapture', abortMiniSeek);
   els.barSeek.addEventListener('click', (e) => e.stopPropagation());
 }
 els.playerClose.addEventListener('click', () => closeExpanded());
