@@ -18,7 +18,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
-html { background: transparent; }
+html { background: #0d0c13; }
 body {
   margin: 0;
   font-family: var(--font-sans);

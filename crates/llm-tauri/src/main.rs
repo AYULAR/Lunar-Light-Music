@@ -143,6 +143,7 @@ fn main() {
         home_cache_store,
         restore_pending: AtomicBool::new(has_saved_playback),
         allow_exit: AtomicBool::new(false),
+        main_window_transparent: AtomicBool::new(false),
         login_watcher_gen: std::sync::atomic::AtomicU64::new(0),
         login_apply_lock: Mutex::new(()),
         last_updater_sig: Mutex::new(None),
@@ -361,12 +362,39 @@ fn main() {
             let handle = app.handle().clone();
             startup_trace("setup begin (webview created)");
 
-            // Match native WebView background to saved theme/opacity before showing.
+            // Match native WebView background to saved theme/opacity from frame 0.
+            // Only enable native window transparency when saved opacity < 1.0,
+            // because GTK3/WebKitGTK skips opaque background painting when transparent.
             let (init_theme, init_opacity) = {
                 let g = bg_state.inner.lock().unwrap();
                 (g.settings.theme, g.settings.window_opacity)
             };
-            commands::apply_window_background(&handle, init_theme, init_opacity);
+            let want_transparent = init_opacity < 0.995;
+            bg_state
+                .main_window_transparent
+                .store(want_transparent, Ordering::Release);
+            let init_bg = if want_transparent {
+                tauri::window::Color(0, 0, 0, 0)
+            } else {
+                match init_theme {
+                    llm_core::ThemeMode::Light => tauri::window::Color(239, 237, 246, 255),
+                    _ => tauri::window::Color(13, 12, 19, 255),
+                }
+            };
+            let mut win_builder =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title("Lunar Light Music")
+                    .inner_size(1180.0, 760.0)
+                    .min_inner_size(820.0, 560.0)
+                    .decorations(false)
+                    .resizable(true)
+                    .visible(true)
+                    .background_color(init_bg);
+            if want_transparent {
+                win_builder = win_builder.transparent(true);
+            }
+            win_builder.build()?;
+
             // Register OS media keys if the user enabled them.
             if bg_state.inner.lock().unwrap().settings.media_keys {
                 commands::sync_media_key_registration(&handle, true);
@@ -376,17 +404,6 @@ fn main() {
                     eprintln!("[llm] System tray setup failed: {}", e);
                 }
             }
-
-            // Safety net: ensure main window becomes visible even if frontend script fails early.
-            let show_handle = handle.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(1000));
-                if let Some(win) = show_handle.get_webview_window("main") {
-                    if !win.is_visible().unwrap_or(true) {
-                        let _ = win.show();
-                    }
-                }
-            });
 
             // Delay update check so it never competes with first paint / splash animation.
             if should_check_updates {

@@ -233,10 +233,19 @@ function applyAccentFromArtwork(url, expectedVideoId, onFail) {
 }
 const themeMedia = window.matchMedia('(prefers-color-scheme: light)');
 let themeMode = 'dark';
+function syncRootBackground() {
+  if (document.body.classList.contains('win-transparent')) {
+    document.documentElement.style.backgroundColor = 'transparent';
+  } else {
+    const isLight = document.body.classList.contains('light');
+    document.documentElement.style.backgroundColor = isLight ? '#efedf6' : '#0d0c13';
+  }
+}
 function applyTheme(mode) {
   themeMode = mode || 'dark';
   const effective = themeMode === 'light' || (themeMode === 'system' && themeMedia.matches) ? 'light' : 'dark';
   document.body.classList.toggle('light', effective === 'light');
+  syncRootBackground();
   try { localStorage.setItem('lunar-theme', effective); } catch {}
 }
 window.applyTheme = applyTheme;
@@ -356,8 +365,8 @@ function applyWindowOpacity(val) {
   const num = Number(val);
   const clamped = Number.isFinite(num) ? Math.max(0.25, Math.min(1, num)) : 1;
   document.documentElement.style.setProperty('--win-opacity', String(clamped));
-  document.documentElement.style.backgroundColor = clamped < 0.995 ? 'transparent' : '';
   document.body.classList.toggle('win-transparent', clamped < 0.995);
+  syncRootBackground();
   try { localStorage.setItem('lunar-win-opacity', String(clamped)); } catch {}
 }
 const refreshAmbientClock = startAmbientClock(
@@ -2536,14 +2545,10 @@ function tryRevealWindow() {
   if (__windowShownOnce || !__settingsReady || !__loadReady) return;
   __windowShownOnce = true;
   requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      setTimeout(() => {
-        traceMark('first paint gate +' + bootMs() + 'ms');
-        if (window.lunar && typeof window.lunar.showWindow === 'function') {
-          window.lunar.showWindow().catch(() => {});
-        }
-      }, 50);
-    });
+    traceMark('first paint gate +' + bootMs() + 'ms');
+    if (window.lunar && typeof window.lunar.showWindow === 'function') {
+      window.lunar.showWindow().catch(() => {});
+    }
   });
 }
 if (!__loadReady) {

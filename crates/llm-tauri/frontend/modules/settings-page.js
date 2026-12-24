@@ -382,12 +382,18 @@ export function renderSettingsPage(deps) {
     });
     themeRow.appendChild(b);
   }
+  const opacityNote = document.createElement('p');
+  opacityNote.className = 'modal-status';
+  opacityNote.textContent = '透過を有効にするにはアプリを再起動してください。';
+  opacityNote.hidden = !((st.windowOpacity ?? 1) < 0.995 && st.windowTransparent === false);
   slider(general, 'ウィンドウの不透明度（透過）', 25, 100, 5, Math.round((st.windowOpacity ?? 1) * 100), (v) => v >= 100 ? '100%（不透明）' : `${v}%`, (v) => {
     const op = Math.max(0.25, Math.min(1, v / 100));
     st.windowOpacity = op;
+    opacityNote.hidden = !(op < 0.995 && st.windowTransparent === false);
     applyWindowOpacity(op);
     saveSettingsPatch({ windowOpacity: op });
   });
+  general.appendChild(opacityNote);
   toggle(general, '視差を減らす', st.reduceMotion === true, (v) => { st.reduceMotion = v; try { localStorage.setItem('lunar-reduce-motion', v ? '1' : '0'); } catch {} saveSettingsPatch({ reduceMotion: v }); applyReduceMotion(v); });
   toggle(general, '軽量モード（ゲーム・省電力向け）', st.lowPowerMode === true, (v) => { st.lowPowerMode = v; saveSettingsPatch({ lowPowerMode: v }); applyLowPowerMode(v); });
   const lowPowerNote = document.createElement('p');
