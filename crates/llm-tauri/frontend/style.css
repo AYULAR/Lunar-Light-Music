@@ -38,18 +38,8 @@ body::before {
     radial-gradient(60% 45% at 78% 8%, rgba(var(--accent-rgb), .20), transparent 65%),
     radial-gradient(55% 60% at 12% 88%, rgba(var(--accent-rgb), .12), transparent 70%),
     linear-gradient(160deg, #17141f 0%, #0d0c13 55%, #090910 100%);
-  opacity: var(--win-opacity, 1);
 }
-body.win-transparent #jacketBlur { opacity: calc(.85 * var(--win-opacity, 1)); }
-body.win-transparent.light.has-art #jacketBlur { opacity: calc(.5 * var(--win-opacity, 1)); }
-body.win-transparent #sidebar { background: rgba(10, 9, 16, calc(.64 * var(--win-opacity, 1))); }
-body.win-transparent #toolbar { background: rgba(13, 12, 20, calc(.54 * var(--win-opacity, 1))); }
-body.win-transparent #miniPlayer { background: rgba(10, 9, 16, calc(.68 * var(--win-opacity, 1))); }
-body.win-transparent #sidePanel { background: rgba(14, 12, 22, calc(.88 * var(--win-opacity, 1))); }
-body.win-transparent.light #sidebar { background: rgba(255, 255, 255, calc(.52 * var(--win-opacity, 1))); }
-body.win-transparent.light #toolbar { background: rgba(255, 255, 255, calc(.5 * var(--win-opacity, 1))); }
-body.win-transparent.light #miniPlayer { background: rgba(255, 255, 255, calc(.62 * var(--win-opacity, 1))); }
-body.win-transparent.light #sidePanel { background: rgba(250, 249, 253, calc(.92 * var(--win-opacity, 1))); }
+body.win-transparent { opacity: var(--win-opacity, 1); }
 
 /* ---------- app shell: sidebar + main column ---------- */
 #appShell { position: relative; z-index: 2; display: flex; height: 100vh; }

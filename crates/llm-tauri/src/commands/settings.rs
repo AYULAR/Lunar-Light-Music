@@ -23,21 +23,10 @@ use crate::state::{
 
 use super::*;
 
-fn settings_to_js_with_runtime(s: &llm_core::AppSettings, window_transparent: bool) -> Value {
-    let mut out = settings_to_js(s);
-    if let Some(map) = out.as_object_mut() {
-        map.insert("windowTransparent".into(), json!(window_transparent));
-    }
-    out
-}
-
 #[tauri::command(async)]
 pub fn get_settings(state: State<'_, Arc<TauriAppState>>) -> Value {
     let g = state.inner.lock().unwrap();
-    let window_transparent = state
-        .main_window_transparent
-        .load(std::sync::atomic::Ordering::Acquire);
-    settings_to_js_with_runtime(&g.settings, window_transparent)
+    settings_to_js(&g.settings)
 }
 
 /// OS media keys handled when the `mediaKeys` setting is enabled
@@ -102,16 +91,11 @@ fn sync_mpris_registration(app: &AppHandle, enabled: bool) {
     }
 }
 
-pub fn apply_window_background(
-    app: &AppHandle,
-    theme: ThemeMode,
-    window_opacity: f32,
-    window_transparent: bool,
-) {
+pub fn apply_window_background(app: &AppHandle, theme: ThemeMode, window_opacity: f32) {
     use tauri::Manager;
 
     if let Some(win) = app.get_webview_window("main") {
-        let bg = if window_transparent && window_opacity < 0.995 {
+        let bg = if window_opacity < 0.995 {
             tauri::window::Color(0, 0, 0, 0)
         } else {
             match theme {
@@ -441,10 +425,7 @@ pub fn set_settings(app: AppHandle, state: State<'_, Arc<TauriAppState>>, patch:
         )
     };
     if bg_changed {
-        let window_transparent = state
-            .main_window_transparent
-            .load(std::sync::atomic::Ordering::Acquire);
-        apply_window_background(&app, theme, window_opacity, window_transparent);
+        apply_window_background(&app, theme, window_opacity);
     }
     if let Some(vis) = tray_visibility_changed {
         if let Err(e) = crate::tray::set_tray_visible(&app, Arc::clone(state.inner()), vis) {
@@ -795,18 +776,10 @@ pub async fn settings_import(
         Some(merged.audio_output_device.clone())
     };
     let _ = state.engine.set_output_device(dev_arg);
-    let window_transparent = state
-        .main_window_transparent
-        .load(std::sync::atomic::Ordering::Acquire);
-    apply_window_background(
-        &app,
-        merged.theme,
-        merged.window_opacity,
-        window_transparent,
-    );
+    apply_window_background(&app, merged.theme, merged.window_opacity);
     let _ = crate::tray::set_tray_visible(&app, Arc::clone(state.inner()), merged.show_tray_icon);
     sync_media_key_registration(&app, merged.media_keys);
-    let out = settings_to_js_with_runtime(&merged, window_transparent);
+    let out = settings_to_js(&merged);
     Ok(json!({ "ok": true, "settings": out, "path": path.to_string_lossy().to_string() }))
 }
 

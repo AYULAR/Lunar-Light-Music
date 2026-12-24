@@ -143,7 +143,6 @@ fn main() {
         home_cache_store,
         restore_pending: AtomicBool::new(has_saved_playback),
         allow_exit: AtomicBool::new(false),
-        main_window_transparent: AtomicBool::new(false),
         login_watcher_gen: std::sync::atomic::AtomicU64::new(0),
         login_apply_lock: Mutex::new(()),
         last_updater_sig: Mutex::new(None),
@@ -363,17 +362,12 @@ fn main() {
             startup_trace("setup begin (webview created)");
 
             // Match native WebView background to saved theme/opacity from frame 0.
-            // Only enable native window transparency when saved opacity < 1.0,
-            // because GTK3/WebKitGTK skips opaque background painting when transparent.
+            // Keep native transparency enabled so opacity changes apply live without restart.
             let (init_theme, init_opacity) = {
                 let g = bg_state.inner.lock().unwrap();
                 (g.settings.theme, g.settings.window_opacity)
             };
-            let want_transparent = init_opacity < 0.995;
-            bg_state
-                .main_window_transparent
-                .store(want_transparent, Ordering::Release);
-            let init_bg = if want_transparent {
+            let init_bg = if init_opacity < 0.995 {
                 tauri::window::Color(0, 0, 0, 0)
             } else {
                 match init_theme {
@@ -381,19 +375,16 @@ fn main() {
                     _ => tauri::window::Color(13, 12, 19, 255),
                 }
             };
-            let mut win_builder =
-                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .title("Lunar Light Music")
-                    .inner_size(1180.0, 760.0)
-                    .min_inner_size(820.0, 560.0)
-                    .decorations(false)
-                    .resizable(true)
-                    .visible(true)
-                    .background_color(init_bg);
-            if want_transparent {
-                win_builder = win_builder.transparent(true);
-            }
-            win_builder.build()?;
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("Lunar Light Music")
+                .inner_size(1180.0, 760.0)
+                .min_inner_size(820.0, 560.0)
+                .decorations(false)
+                .resizable(true)
+                .visible(true)
+                .transparent(true)
+                .background_color(init_bg)
+                .build()?;
 
             // Register OS media keys if the user enabled them.
             if bg_state.inner.lock().unwrap().settings.media_keys {

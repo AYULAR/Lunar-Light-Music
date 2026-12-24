@@ -32,6 +32,8 @@
       const isTransparent = Number.isFinite(savedOpacity) && savedOpacity > 0 && savedOpacity < 0.995;
       if (isTransparent) {
         document.documentElement.style.backgroundColor = 'transparent';
+        document.documentElement.style.setProperty('--win-opacity', String(Math.max(0.25, Math.min(1, savedOpacity))));
+        document.body.classList.add('win-transparent');
       } else {
         document.documentElement.style.backgroundColor = isLight ? '#efedf6' : '#0d0c13';
       }

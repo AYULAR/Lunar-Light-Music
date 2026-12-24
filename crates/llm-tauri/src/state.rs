@@ -66,7 +66,6 @@ pub struct TauriAppState {
     pub home_cache_store: Option<HomeCacheStore>,
     pub restore_pending: AtomicBool,
     pub allow_exit: AtomicBool,
-    pub main_window_transparent: AtomicBool,
     /// Generation counter for the login-window auto-sync watcher, so closing
     /// and reopening quickly never skips spawning a watcher for the new window.
     pub login_watcher_gen: std::sync::atomic::AtomicU64,
