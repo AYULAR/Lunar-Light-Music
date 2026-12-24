@@ -6,7 +6,7 @@ export function createContextMenuController(deps) {
     menuEl,
     optimisticPlay,
     serializeQueueItem,
-    queuePanel,
+    getQueuePanel,
     showToast,
     getPanelType,
     openPlaylistPicker,
@@ -15,9 +15,9 @@ export function createContextMenuController(deps) {
     invalidatePageCache,
     barePlId,
     refreshCurrentPlaylistPage,
-    playerControls,
+    getPlayerControls,
     openItem,
-    myPlaylistIds,
+    getMyPlaylistIds,
     togglePlaylistLibrary,
   } = deps;
 
@@ -33,6 +33,9 @@ export function createContextMenuController(deps) {
     const playable = item.kind === 'song' || item.kind === 'video';
     const panelType = getPanelType();
     const currentNav = getCurrentNav();
+    const queuePanel = getQueuePanel();
+    const playerControls = getPlayerControls();
+    const myPlaylistIds = getMyPlaylistIds();
 
     const add = (label, fn) => {
       const b = document.createElement('button');
