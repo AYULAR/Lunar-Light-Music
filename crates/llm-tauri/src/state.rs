@@ -65,6 +65,7 @@ pub struct TauriAppState {
     pub playback_state_store: Option<PlaybackStateStore>,
     pub home_cache_store: Option<HomeCacheStore>,
     pub restore_pending: AtomicBool,
+    pub allow_exit: AtomicBool,
     /// Generation counter for the login-window auto-sync watcher, so closing
     /// and reopening quickly never skips spawning a watcher for the new window.
     pub login_watcher_gen: std::sync::atomic::AtomicU64,
@@ -73,7 +74,7 @@ pub struct TauriAppState {
     /// Last updater-state signature emitted to the frontend (deduplicates emits).
     pub last_updater_sig: Mutex<Option<(String, String, u8, String)>>,
     pub sqlite_store: Option<Arc<SqliteStore>>,
-    pub _audio_cache: Option<Arc<DiskLruCache>>,
+    pub audio_cache: Option<Arc<DiskLruCache>>,
     pub updater: UpdateController,
     pub download_mgr: DownloadManager,
     pub sponsorblock: Mutex<SponsorBlockClient>,

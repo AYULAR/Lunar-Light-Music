@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -159,19 +159,46 @@ struct EngineState {
     outgoing_session: Option<ActiveSession>,
 }
 
+enum MixerOwnerControl {
+    SwitchDevice {
+        name: Option<String>,
+        reply: mpsc::Sender<Result<(u32, usize), String>>,
+    },
+    RecoverStream,
+    Shutdown,
+}
+
+/// Enumerates deduplicated, sorted audio output device names from the default host.
+pub fn list_output_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let Ok(devices) = host.output_devices() else {
+        return Vec::new();
+    };
+    let mut names = std::collections::BTreeSet::new();
+    for dev in devices {
+        if let Ok(name) = dev.name() {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                names.insert(trimmed.to_string());
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
 /// Pure-Rust streaming audio engine (`symphonia` + `opus` + `cpal` + `ringbuf` + `rubato` + DSP).
 pub struct AudioEngine {
     rt: Handle,
     resolver: Arc<dyn AudioSourceResolver>,
     state: Arc<Mutex<EngineState>>,
     shared: Arc<SharedControl>,
-    out_rate: u32,
-    out_channels: usize,
+    out_rate: AtomicU32,
+    out_channels: AtomicUsize,
     cmd_prod: Arc<Mutex<HeapProd<MixerCommand>>>,
     recycle_cons: Arc<Mutex<HeapCons<HeapCons<f32>>>>,
     viz_cons: Arc<Mutex<HeapCons<f32>>>,
     viz_analyzer: Mutex<VizAnalyzer>,
-    mixer_stop_tx: Option<mpsc::Sender<()>>,
+    mixer_ctrl_tx: Option<mpsc::Sender<MixerOwnerControl>>,
     mixer_thread: Option<JoinHandle<()>>,
     disk_cache: Option<Arc<DiskLruCache>>,
     prefetch_cache: Arc<Mutex<HashMap<String, PrefetchedStream>>>,
@@ -208,7 +235,8 @@ impl AudioEngine {
         let (viz_prod, viz_cons) = viz_rb.split();
 
         let (init_tx, init_rx) = mpsc::channel::<MixerInit>();
-        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let (ctrl_tx, ctrl_rx) = mpsc::channel::<MixerOwnerControl>();
+        let ctrl_tx_err = ctrl_tx.clone();
         let shared_for_mixer = Arc::clone(&shared);
 
         let mixer_thread = std::thread::Builder::new()
@@ -220,7 +248,8 @@ impl AudioEngine {
                     recycle_prod,
                     viz_prod,
                     init_tx,
-                    stop_rx,
+                    ctrl_rx,
+                    ctrl_tx_err,
                 );
             })
             .expect("Failed to spawn mixer thread");
@@ -251,18 +280,63 @@ impl AudioEngine {
                 outgoing_session: None,
             })),
             shared,
-            out_rate,
-            out_channels,
+            out_rate: AtomicU32::new(out_rate),
+            out_channels: AtomicUsize::new(out_channels),
             cmd_prod: Arc::new(Mutex::new(cmd_prod)),
             recycle_cons: Arc::new(Mutex::new(recycle_cons)),
             viz_cons: Arc::new(Mutex::new(viz_cons)),
             viz_analyzer: Mutex::new(VizAnalyzer::new()),
-            mixer_stop_tx: Some(stop_tx),
+            mixer_ctrl_tx: Some(ctrl_tx),
             mixer_thread: Some(mixer_thread),
             disk_cache,
             prefetch_cache: Arc::new(Mutex::new(HashMap::new())),
             prefetch_in_flight: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    pub fn set_output_device(&self, name: Option<String>) -> Result<(), String> {
+        let Some(ref tx) = self.mixer_ctrl_tx else {
+            return Err("Audio mixer thread is not running".to_string());
+        };
+        let normalized = name.and_then(|s| {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        });
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(MixerOwnerControl::SwitchDevice {
+            name: normalized,
+            reply: reply_tx,
+        })
+        .map_err(|_| "Audio mixer thread stopped".to_string())?;
+        let (new_rate, new_ch) = reply_rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "Timed out switching audio output device".to_string())??;
+        let old_rate = self.out_rate.swap(new_rate, Ordering::Relaxed);
+        let old_ch = self.out_channels.swap(new_ch, Ordering::Relaxed);
+        if old_rate != new_rate || old_ch != new_ch {
+            let snap = self.snapshot();
+            if let Some(track) = snap.current_track {
+                if matches!(
+                    snap.status,
+                    PlaybackStatus::Playing | PlaybackStatus::Paused
+                ) {
+                    let was_paused = snap.status == PlaybackStatus::Paused;
+                    let pos = snap.position_secs;
+                    self.start_track_internal(track, 0);
+                    if was_paused {
+                        self.set_paused(true);
+                    }
+                    if pos > 0.5 {
+                        self.seek(pos);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn drain_recycled(&self) {
@@ -507,7 +581,9 @@ impl AudioEngine {
             return;
         }
         self.drain_recycled();
-        let crossfade_frames = fade_secs as u64 * self.out_rate as u64;
+        let out_rate = self.out_rate.load(Ordering::Relaxed);
+        let out_channels = self.out_channels.load(Ordering::Relaxed);
+        let crossfade_frames = fade_secs as u64 * out_rate as u64;
         let session_id = self.begin_loading_session(track.clone(), crossfade_frames);
 
         // 1. Check disk LRU cache first for instant playback (< 0.2s)
@@ -517,8 +593,8 @@ impl AudioEngine {
                     &self.state,
                     &self.shared,
                     &self.cmd_prod,
-                    self.out_rate,
-                    self.out_channels,
+                    out_rate,
+                    out_channels,
                     session_id,
                     track,
                     entry,
@@ -539,8 +615,8 @@ impl AudioEngine {
                 &self.shared,
                 &self.cmd_prod,
                 &self.rt,
-                self.out_rate,
-                self.out_channels,
+                out_rate,
+                out_channels,
                 session_id,
                 track,
                 resolved,
@@ -557,8 +633,8 @@ impl AudioEngine {
         let cmd_prod = Arc::clone(&self.cmd_prod);
         let rt = self.rt.clone();
         let disk_cache = self.disk_cache.clone();
-        let out_rate = self.out_rate;
-        let out_channels = self.out_channels;
+        let out_rate = self.out_rate.load(Ordering::Relaxed);
+        let out_channels = self.out_channels.load(Ordering::Relaxed);
 
         let pref = self.current_preferred_codec();
         let task = self.rt.spawn(async move {
@@ -1006,7 +1082,8 @@ impl AudioEngine {
             let clamped = target_secs.max(0.0);
             let ms = (clamped * 1000.0).round() as u64;
             sess.metrics.pending_seek_ms.store(ms, Ordering::Release);
-            let new_milli = (clamped * self.out_rate as f64 * 1000.0).round() as u64;
+            let out_rate = self.out_rate.load(Ordering::Relaxed);
+            let new_milli = (clamped * out_rate as f64 * 1000.0).round() as u64;
             sess.metrics
                 .played_milli_frames
                 .store(new_milli, Ordering::Relaxed);
@@ -1057,8 +1134,8 @@ impl AudioEngine {
             .map(|ms| ms as f64 / 1000.0);
         let duration_secs = track_dur.or(detected_dur).unwrap_or(0.0);
 
-        let out_rate = self.out_rate.max(1) as f64;
-        let out_ch = self.out_channels.max(1) as f64;
+        let out_rate = self.out_rate.load(Ordering::Relaxed).max(1) as f64;
+        let out_ch = self.out_channels.load(Ordering::Relaxed).max(1) as f64;
 
         let (position_secs, buffered_secs, underrun_count, downloaded_bytes, total_bytes) =
             if let Some(ref sess) = st.session {
@@ -1100,8 +1177,8 @@ impl Drop for AudioEngine {
             Self::stop_all_locked(&mut st);
         }
         self.send_mixer_cmd(MixerCommand::StopAll);
-        if let Some(tx) = self.mixer_stop_tx.take() {
-            let _ = tx.send(());
+        if let Some(tx) = self.mixer_ctrl_tx.take() {
+            let _ = tx.send(MixerOwnerControl::Shutdown);
         }
         if let Some(th) = self.mixer_thread.take() {
             let _ = th.join();
@@ -1410,16 +1487,39 @@ fn pop_deck_frame(slot_opt: Option<&mut MixerDeckSlot>, channels: usize) -> (f32
     }
 }
 
+fn find_output_device(host: &cpal::Host, desired: Option<&str>) -> Option<cpal::Device> {
+    if let Some(target) = desired.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(devices) = host.output_devices() {
+            for dev in devices {
+                if let Ok(name) = dev.name() {
+                    if name.trim() == target {
+                        return Some(dev);
+                    }
+                }
+            }
+        }
+    }
+    host.default_output_device()
+}
+
 fn build_mixer_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
     device: &cpal::Device,
     config: &StreamConfig,
-    mut mixer: MixerCallbackState,
+    mixer_arc: Arc<Mutex<MixerCallbackState>>,
+    channels: usize,
+    recover_pending: Arc<AtomicBool>,
+    ctrl_tx: mpsc::Sender<MixerOwnerControl>,
 ) -> Result<cpal::Stream, String> {
-    let channels = mixer.channels;
     let stream = device
         .build_output_stream(
             config,
             move |data: &mut [T], _| {
+                let Ok(mut mixer) = mixer_arc.try_lock() else {
+                    for sample in data.iter_mut() {
+                        *sample = T::from_sample(0.0);
+                    }
+                    return;
+                };
                 mixer.process_commands();
                 mixer.sync_dsp_if_needed();
                 for chunk in data.chunks_mut(channels) {
@@ -1437,6 +1537,9 @@ fn build_mixer_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
             },
             move |err| {
                 eprintln!("cpal mixer error: {}", err);
+                if !recover_pending.swap(true, Ordering::AcqRel) {
+                    let _ = ctrl_tx.send(MixerOwnerControl::RecoverStream);
+                }
             },
             None,
         )
@@ -1447,90 +1550,184 @@ fn build_mixer_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
     Ok(stream)
 }
 
+fn open_stream_on_device(
+    host: &cpal::Host,
+    desired_name: Option<&str>,
+    mixer_arc: &Arc<Mutex<MixerCallbackState>>,
+    recover_pending: &Arc<AtomicBool>,
+    ctrl_tx: &mpsc::Sender<MixerOwnerControl>,
+) -> Result<(cpal::Stream, u32, usize), String> {
+    let Some(device) = find_output_device(host, desired_name) else {
+        return Err("No default audio output device found".to_string());
+    };
+    let (cfg, sample_format) = pick_mixer_cpal_config(&device)
+        .map_err(|e| format!("Audio output config failed: {}", e))?;
+    let out_rate = cfg.sample_rate.0.max(8000);
+    let out_channels = (cfg.channels as usize).max(1);
+    {
+        let mut mixer = mixer_arc.lock().unwrap();
+        mixer.channels = out_channels;
+        mixer.dsp = MasterDspChain::new(out_rate);
+        mixer.last_dsp_gen = 0;
+        mixer.pause_fade_step = 1.0 / (out_rate as f32 * 0.010).max(64.0);
+        mixer.vol_smooth_alpha = 1.0 - (-1.0 / (0.005 * out_rate as f32)).exp();
+    }
+    let stream = match sample_format {
+        SampleFormat::F32 => build_mixer_stream::<f32>(
+            &device,
+            &cfg,
+            Arc::clone(mixer_arc),
+            out_channels,
+            Arc::clone(recover_pending),
+            ctrl_tx.clone(),
+        )?,
+        SampleFormat::I16 => build_mixer_stream::<i16>(
+            &device,
+            &cfg,
+            Arc::clone(mixer_arc),
+            out_channels,
+            Arc::clone(recover_pending),
+            ctrl_tx.clone(),
+        )?,
+        SampleFormat::U16 => build_mixer_stream::<u16>(
+            &device,
+            &cfg,
+            Arc::clone(mixer_arc),
+            out_channels,
+            Arc::clone(recover_pending),
+            ctrl_tx.clone(),
+        )?,
+        other => return Err(format!("Unsupported cpal sample format: {:?}", other)),
+    };
+    Ok((stream, out_rate, out_channels))
+}
+
 fn run_mixer_owner(
     shared: Arc<SharedControl>,
     cmd_cons: HeapCons<MixerCommand>,
     recycle_prod: HeapProd<HeapCons<f32>>,
     viz_prod: HeapProd<f32>,
     init_tx: mpsc::Sender<MixerInit>,
-    stop_rx: mpsc::Receiver<()>,
+    ctrl_rx: mpsc::Receiver<MixerOwnerControl>,
+    ctrl_tx: mpsc::Sender<MixerOwnerControl>,
 ) {
     let host = cpal::default_host();
-    let Some(device) = host.default_output_device() else {
-        eprintln!("No default audio output device found");
-        let _ = init_tx.send(MixerInit {
-            sample_rate: 48000,
-            channels: 2,
-            error: Some("No default audio output device found".to_string()),
-        });
-        let _ = stop_rx.recv();
-        return;
-    };
-
-    let (cfg, sample_format) = match pick_mixer_cpal_config(&device) {
-        Ok(res) => res,
-        Err(e) => {
-            eprintln!("Audio output config failed: {}", e);
-            let _ = init_tx.send(MixerInit {
-                sample_rate: 48000,
-                channels: 2,
-                error: Some(format!("Audio output config failed: {}", e)),
-            });
-            let _ = stop_rx.recv();
-            return;
-        }
-    };
-
-    let out_rate = cfg.sample_rate.0.max(8000);
-    let out_channels = (cfg.channels as usize).max(1);
-
     let init_vol = if shared.muted.load(Ordering::Relaxed) {
         0.0
     } else {
         f32::from_bits(shared.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
     };
-    let mixer = MixerCallbackState {
-        shared,
+    let mixer_arc = Arc::new(Mutex::new(MixerCallbackState {
+        shared: Arc::clone(&shared),
         cmd_cons,
         recycle_prod,
         viz_prod,
         active: None,
         outgoing: None,
         xfade: None,
-        dsp: MasterDspChain::new(out_rate),
+        dsp: MasterDspChain::new(48000),
         last_dsp_gen: 0,
-        channels: out_channels,
+        channels: 2,
         pause_gain: 0.0,
-        pause_fade_step: 1.0 / (out_rate as f32 * 0.010).max(64.0),
+        pause_fade_step: 1.0 / (48000.0 * 0.010),
         was_fully_paused: true,
         smoothed_vol: init_vol,
-        vol_smooth_alpha: 1.0 - (-1.0 / (0.005 * out_rate as f32)).exp(),
-    };
+        vol_smooth_alpha: 1.0 - (-1.0 / (0.005 * 48000.0_f32)).exp(),
+    }));
+    let recover_pending = Arc::new(AtomicBool::new(false));
+    let mut desired_device: Option<String> = None;
 
-    let stream_res = match sample_format {
-        SampleFormat::F32 => build_mixer_stream::<f32>(&device, &cfg, mixer),
-        SampleFormat::I16 => build_mixer_stream::<i16>(&device, &cfg, mixer),
-        SampleFormat::U16 => build_mixer_stream::<u16>(&device, &cfg, mixer),
-        other => Err(format!("Unsupported cpal sample format: {:?}", other)),
-    };
-
-    match stream_res {
-        Ok(_stream) => {
+    let mut active_stream = match open_stream_on_device(
+        &host,
+        desired_device.as_deref(),
+        &mixer_arc,
+        &recover_pending,
+        &ctrl_tx,
+    ) {
+        Ok((stream, out_rate, out_channels)) => {
+            shared.mixer_available.store(true, Ordering::Relaxed);
             let _ = init_tx.send(MixerInit {
                 sample_rate: out_rate,
                 channels: out_channels,
                 error: None,
             });
-            let _ = stop_rx.recv();
+            Some(stream)
         }
         Err(e) => {
             eprintln!("Audio stream start failed: {}", e);
+            shared.mixer_available.store(false, Ordering::Relaxed);
             let _ = init_tx.send(MixerInit {
-                sample_rate: out_rate,
-                channels: out_channels,
+                sample_rate: 48000,
+                channels: 2,
                 error: Some(e),
             });
-            let _ = stop_rx.recv();
+            None
+        }
+    };
+
+    while let Ok(msg) = ctrl_rx.recv() {
+        match msg {
+            MixerOwnerControl::SwitchDevice { name, reply } => {
+                desired_device = name;
+                drop(active_stream.take());
+                recover_pending.store(false, Ordering::Release);
+                match open_stream_on_device(
+                    &host,
+                    desired_device.as_deref(),
+                    &mixer_arc,
+                    &recover_pending,
+                    &ctrl_tx,
+                ) {
+                    Ok((stream, rate, ch)) => {
+                        active_stream = Some(stream);
+                        shared.mixer_available.store(true, Ordering::Relaxed);
+                        let _ = reply.send(Ok((rate, ch)));
+                    }
+                    Err(e) => {
+                        shared.mixer_available.store(false, Ordering::Relaxed);
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+            MixerOwnerControl::RecoverStream => {
+                drop(active_stream.take());
+                let mut recovered = false;
+                for attempt in 0..5 {
+                    if attempt > 0 {
+                        std::thread::sleep(Duration::from_millis(350));
+                    }
+                    match open_stream_on_device(
+                        &host,
+                        desired_device.as_deref(),
+                        &mixer_arc,
+                        &recover_pending,
+                        &ctrl_tx,
+                    ) {
+                        Ok((stream, _rate, _ch)) => {
+                            active_stream = Some(stream);
+                            shared.mixer_available.store(true, Ordering::Relaxed);
+                            recovered = true;
+                            eprintln!("[llm] Audio output stream recovered");
+                            break;
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "[llm] Audio stream recovery attempt {} failed: {}",
+                                attempt + 1,
+                                e
+                            );
+                        }
+                    }
+                }
+                if !recovered {
+                    shared.mixer_available.store(false, Ordering::Relaxed);
+                }
+                recover_pending.store(false, Ordering::Release);
+            }
+            MixerOwnerControl::Shutdown => {
+                drop(active_stream.take());
+                break;
+            }
         }
     }
 }
@@ -1870,10 +2067,8 @@ fn decode_deck<M: MediaSource + 'static>(
                                 interleaved_out.push(ch_buf[f]);
                             }
                             if n_ch < out_channels {
-                                interleaved_out.resize(
-                                    interleaved_out.len() + (out_channels - n_ch),
-                                    0.0,
-                                );
+                                interleaved_out
+                                    .resize(interleaved_out.len() + (out_channels - n_ch), 0.0);
                             }
                         }
                         emit_processed_chunk(

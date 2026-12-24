@@ -94,17 +94,16 @@ impl CookieJar {
             if trimmed.is_empty() {
                 continue;
             }
-            let (http_only, line) =
-                if trimmed
-                    .get(..10)
-                    .is_some_and(|p| p.eq_ignore_ascii_case("#HttpOnly_"))
-                {
-                    (true, &trimmed[10..])
-                } else if trimmed.starts_with('#') {
-                    continue;
-                } else {
-                    (false, trimmed)
-                };
+            let (http_only, line) = if trimmed
+                .get(..10)
+                .is_some_and(|p| p.eq_ignore_ascii_case("#HttpOnly_"))
+            {
+                (true, &trimmed[10..])
+            } else if trimmed.starts_with('#') {
+                continue;
+            } else {
+                (false, trimmed)
+            };
 
             let cols: Vec<&str> = line.split('\t').collect();
             if cols.len() < 7 {
@@ -2052,11 +2051,7 @@ fn extract_artist_and_album_from_runs(val: Option<&Value>) -> (String, String, S
             }
         }
     }
-    let artist_name = artist_parts
-        .join(" ")
-        .replace(" ,", ",")
-        .trim()
-        .to_string();
+    let artist_name = artist_parts.join(" ").replace(" ,", ",").trim().to_string();
     (artist_name, artist_id, album_name, album_id)
 }
 

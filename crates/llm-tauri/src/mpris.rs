@@ -228,11 +228,20 @@ impl MprisPlayer {
     }
 }
 
-pub struct MprisRoot;
+pub struct MprisRoot {
+    app: tauri::AppHandle,
+}
 
 #[zbus::interface(name = "org.mpris.MediaPlayer2")]
 impl MprisRoot {
-    fn raise(&self) {}
+    fn raise(&self) {
+        use tauri::Manager;
+        if let Some(w) = self.app.get_webview_window("main") {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
 
     fn quit(&self) {
         // Deliberately a no-op: accidental media-key quits lose playback.
@@ -265,8 +274,9 @@ impl MprisRoot {
 }
 
 /// Serves the MPRIS interfaces on the session bus until the task is aborted.
-pub async fn serve(state: Arc<TauriAppState>) {
+pub async fn serve(app: tauri::AppHandle, state: Arc<TauriAppState>) {
     let player = MprisPlayer { state };
+    let root = MprisRoot { app };
     let builder = match zbus::connection::Builder::session() {
         Ok(b) => b,
         Err(e) => {
@@ -288,7 +298,7 @@ pub async fn serve(state: Arc<TauriAppState>) {
             return;
         }
     };
-    let builder = match builder.serve_at("/org/mpris/MediaPlayer2", MprisRoot) {
+    let builder = match builder.serve_at("/org/mpris/MediaPlayer2", root) {
         Ok(b) => b,
         Err(e) => {
             eprintln!("[llm] MPRIS registration failed: {}", e);

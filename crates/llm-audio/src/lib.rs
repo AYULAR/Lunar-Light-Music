@@ -9,5 +9,5 @@ pub use crossfade::{
     clamp_crossfade_sec, compute_effective_crossfade_sec, equal_power_gains,
     should_trigger_crossfade,
 };
-pub use engine::AudioEngine;
+pub use engine::{list_output_devices, AudioEngine};
 pub use visualizer::{VizAnalyzer, VIZ_BANDS};

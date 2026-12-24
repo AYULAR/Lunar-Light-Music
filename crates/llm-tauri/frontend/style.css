@@ -1129,6 +1129,8 @@ body.light .auth-diag-chip {
 .thumb-wrap.video .thumb-play { border-radius: 8px; }
 
 /* ---------- mini mode ---------- */
+.mini-pin-btn { display: none; }
+body.mini-mode .mini-pin-btn { display: inline-flex; }
 body.mini-mode #sidebar, body.mini-mode #toolbar, body.mini-mode #playerView, body.mini-mode #sidePanel { display: none !important; }
 body.mini-mode #appShell { height: 100vh; }
 body.mini-mode #mainCol { height: 100vh; }

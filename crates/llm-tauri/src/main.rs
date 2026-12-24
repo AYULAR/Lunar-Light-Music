@@ -3,8 +3,11 @@
 mod commands;
 #[cfg(target_os = "linux")]
 mod mpris;
+#[cfg(target_os = "windows")]
+mod smtc;
 mod state;
 mod stats_session;
+mod tray;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -111,6 +114,12 @@ fn main() {
     engine.set_volume(initial_settings.volume);
     engine.apply_dsp_settings(initial_settings.dsp_settings());
     engine.set_preferred_codec(initial_settings.preferred_codec);
+    if !initial_settings.audio_output_device.trim().is_empty() {
+        if let Err(e) = engine.set_output_device(Some(initial_settings.audio_output_device.clone()))
+        {
+            eprintln!("[llm] Failed to open saved audio output device: {}", e);
+        }
+    }
     startup_trace("AudioEngine built (output device opened)");
 
     let updater = UpdateController::new(env!("CARGO_PKG_VERSION").to_string());
@@ -133,11 +142,12 @@ fn main() {
         playback_state_store,
         home_cache_store,
         restore_pending: AtomicBool::new(has_saved_playback),
+        allow_exit: AtomicBool::new(false),
         login_watcher_gen: std::sync::atomic::AtomicU64::new(0),
         login_apply_lock: Mutex::new(()),
         last_updater_sig: Mutex::new(None),
         sqlite_store,
-        _audio_cache: audio_cache,
+        audio_cache,
         updater,
         download_mgr: DownloadManager::new(),
         sponsorblock: Mutex::new(SponsorBlockClient::new()),
@@ -245,6 +255,19 @@ fn main() {
                 .build(),
         )
         .manage(Arc::clone(&app_state))
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let state = window.state::<Arc<TauriAppState>>();
+                    let close_to_tray = state.inner.lock().unwrap().settings.close_to_tray;
+                    if !state.allow_exit.load(Ordering::Acquire) && close_to_tray {
+                        api.prevent_close();
+                        state.save_playback_state_now();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::player_toggle,
             commands::player_set_paused,
@@ -294,6 +317,12 @@ fn main() {
             commands::queue_clear,
             commands::get_settings,
             commands::set_settings,
+            commands::audio_list_devices,
+            commands::audio_set_device,
+            commands::cache_get_stats,
+            commands::cache_clear,
+            commands::settings_export,
+            commands::settings_import,
             commands::pick_download_dir,
             commands::download_current,
             commands::download_track,
@@ -302,6 +331,7 @@ fn main() {
             commands::window_show,
             commands::startup_mark,
             commands::window_mini_mode,
+            commands::window_set_always_on_top,
             commands::sleep_timer_set_minutes,
             commands::sleep_timer_set_track_end,
             commands::sleep_timer_clear,
@@ -336,6 +366,9 @@ fn main() {
             // Register OS media keys if the user enabled them.
             if bg_state.inner.lock().unwrap().settings.media_keys {
                 commands::sync_media_key_registration(&handle, true);
+            }
+            if let Err(e) = tray::setup_tray(&handle, Arc::clone(&bg_state)) {
+                eprintln!("[llm] System tray setup failed: {}", e);
             }
 
             // Safety net: ensure main window becomes visible even if frontend script fails early.
@@ -473,6 +506,8 @@ fn main() {
                 let mut last_tick = Instant::now();
                 let mut stats_tracker = stats_session::ListenSessionTracker::new();
                 let mut ytm_history = llm_ytm::cookies::YtmHistorySyncer::new();
+                #[cfg(target_os = "windows")]
+                let mut smtc_ctrl = smtc::SmtcController::init(&app_handle, Arc::clone(&state_arc));
 
                 loop {
                     let now = Instant::now();
@@ -488,6 +523,10 @@ fn main() {
                     }
 
                     let snap = state_arc.engine.snapshot();
+                    #[cfg(target_os = "windows")]
+                    if let Some(ref mut ctrl) = smtc_ctrl {
+                        ctrl.sync(&snap);
+                    }
                     let is_playing = snap.status == PlaybackStatus::Playing;
 
                     // Local SQLite listening stats (one row per session, >=10s threshold)

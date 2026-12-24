@@ -64,7 +64,7 @@ pub struct CacheStats {
 /// Capacity-bounded disk LRU cache for decoded/streamed audio files.
 pub struct DiskLruCache {
     dir: PathBuf,
-    max_bytes: u64,
+    max_bytes: AtomicU64,
     lock: Mutex<()>,
 }
 
@@ -82,9 +82,21 @@ impl DiskLruCache {
             .map_err(|e| format!("Failed to create audio cache dir {:?}: {}", dir, e))?;
         Ok(Self {
             dir,
-            max_bytes,
+            max_bytes: AtomicU64::new(max_bytes),
             lock: Mutex::new(()),
         })
+    }
+
+    /// Returns the current capacity limit in bytes (`0` means unbounded).
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Updates the capacity limit in bytes and immediately evicts oldest entries if over budget.
+    pub fn set_max_bytes(&self, max_bytes: u64) {
+        self.max_bytes.store(max_bytes, Ordering::Relaxed);
+        let _guard = self.lock.lock().unwrap();
+        self.evict_if_needed_locked();
     }
 
     fn meta_path(&self, safe_id: &str) -> PathBuf {
@@ -235,17 +247,18 @@ impl DiskLruCache {
     }
 
     fn evict_if_needed_locked(&self) {
-        if self.max_bytes == 0 {
+        let max_bytes = self.max_bytes.load(Ordering::Relaxed);
+        if max_bytes == 0 {
             return;
         }
         let mut entries = self.collect_entries_locked();
         let mut total: u64 = entries.iter().map(|(_, _, sz)| *sz).sum();
-        if total <= self.max_bytes {
+        if total <= max_bytes {
             return;
         }
         entries.sort_by_key(|(_, ts, _)| *ts);
         for (meta_path, _, sz) in entries {
-            if total <= self.max_bytes {
+            if total <= max_bytes {
                 break;
             }
             if let Some(name) = meta_path.file_name().and_then(|n| n.to_str()) {
@@ -459,6 +472,35 @@ mod tests {
         assert!(cache.contains("vid3"));
         assert_eq!(cache.stats().total_bytes, 20);
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn set_max_bytes_evicts_immediately() {
+        let dir = temp_test_dir("live_limit");
+        let cache = DiskLruCache::with_dir(dir.clone(), 100).unwrap();
+        for (id, ts) in [("a", 10u64), ("b", 20u64), ("c", 30u64)] {
+            cache
+                .put(
+                    id,
+                    &[1u8; 20],
+                    CachedAudioMeta {
+                        codec_label: "opus".into(),
+                        is_opus: true,
+                        ext_hint: "webm".into(),
+                        size: 20,
+                        last_accessed_ms: ts,
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(cache.stats().total_bytes, 60);
+        cache.set_max_bytes(35);
+        assert_eq!(cache.max_bytes(), 35);
+        let st = cache.stats();
+        assert_eq!(st.entries, 1);
+        assert_eq!(st.total_bytes, 20);
+        assert!(cache.contains("c"));
         let _ = fs::remove_dir_all(dir);
     }
 }

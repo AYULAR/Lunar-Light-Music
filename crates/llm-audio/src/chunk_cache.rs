@@ -161,12 +161,7 @@ pub struct RefreshedStream {
 
 pub type StreamRefreshFn = Arc<dyn Fn() -> Result<RefreshedStream, String> + Send + Sync>;
 
-fn insert_chunk_locked(
-    state: &mut CacheState,
-    chunk_idx: u64,
-    chunk_vec: Vec<u8>,
-    cvar: &Condvar,
-) {
+fn insert_chunk_locked(state: &mut CacheState, chunk_idx: u64, chunk_vec: Vec<u8>, cvar: &Condvar) {
     let chunk_len = chunk_vec.len() as u64;
     if !state.chunks.contains_key(&chunk_idx) {
         state.downloaded_bytes += chunk_len;
@@ -347,7 +342,8 @@ pub async fn download_chunks_task(
                         _ => {
                             let (lock, cvar) = &*shared;
                             let mut state = lock.lock().unwrap();
-                            state.error = Some(format!("HTTP error {} at offset {}", status, start));
+                            state.error =
+                                Some(format!("HTTP error {} at offset {}", status, start));
                             cvar.notify_all();
                             break;
                         }
@@ -483,7 +479,8 @@ pub async fn download_chunks_task(
                     if !pending.is_empty() {
                         insert_chunk_locked(&mut state, cur_chunk_idx, pending, cvar);
                     }
-                    let reached_end = (status.as_u16() == 200 && (start == 0 || cur_chunk_idx == 0))
+                    let reached_end = (status.as_u16() == 200
+                        && (start == 0 || cur_chunk_idx == 0))
                         || match state.total_len {
                             Some(t) => {
                                 cur_chunk_idx * CHUNK_SIZE + tail_len >= t

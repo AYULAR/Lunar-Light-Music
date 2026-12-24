@@ -426,11 +426,7 @@ mod tests {
             updated_at_epoch: 12345,
             backend: AuthStorageBackend::Keyring,
         };
-        fs::write(
-            store.meta_path(),
-            serde_json::to_vec_pretty(&meta).unwrap(),
-        )
-        .unwrap();
+        fs::write(store.meta_path(), serde_json::to_vec_pretty(&meta).unwrap()).unwrap();
 
         assert!(!store.private_cookie_path().exists());
         let loaded = store.load_netscape_cookies();
@@ -440,7 +436,10 @@ mod tests {
         let migrated_meta = store.load_meta().unwrap();
         assert_eq!(migrated_meta.provider, AuthProvider::WebViewLogin);
         assert_eq!(migrated_meta.browser.as_deref(), Some("WebViewLogin"));
-        assert_eq!(migrated_meta.account_name.as_deref(), Some("Recovered User"));
+        assert_eq!(
+            migrated_meta.account_name.as_deref(),
+            Some("Recovered User")
+        );
         assert_eq!(migrated_meta.backend, AuthStorageBackend::PrivateFile);
 
         let _ = fs::remove_dir_all(&dir);

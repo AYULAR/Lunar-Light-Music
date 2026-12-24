@@ -70,6 +70,8 @@ export function renderSettingsPage(deps) {
     getCurrentSettings,
     getCurrentArtwork,
     saveSettingsPatch,
+    applyAllSettings,
+    showToast,
     applyTheme,
     applyReduceMotion,
     applyLowPowerMode,
@@ -425,6 +427,163 @@ export function renderSettingsPage(deps) {
   codecRow.appendChild(codecSelect.el);
   toggle(general, '曲切り替え時にOS通知', !!st.notifyOnTrackChange, (v) => { st.notifyOnTrackChange = v; saveSettingsPatch({ notifyOnTrackChange: v }); });
   toggle(general, 'メディアキー（アプリ外でも有効）', !!st.mediaKeys, (v) => { st.mediaKeys = v; saveSettingsPatch({ mediaKeys: v }); });
+  toggle(general, 'ウィンドウを閉じたときにトレイに格納', !!st.closeToTray, (v) => { st.closeToTray = v; saveSettingsPatch({ closeToTray: v }); });
+  const outDevRow = row(general, '出力デバイス');
+  const outDevWrap = document.createElement('div');
+  outDevWrap.style.display = 'flex';
+  outDevWrap.style.alignItems = 'center';
+  outDevWrap.style.gap = '8px';
+  const outDevNote = attachInlineFeedback(outDevRow);
+  const buildOutDevSelect = (devices, selected) => {
+    const opts = [{ value: '', label: 'システム既定' }];
+    for (const d of devices) opts.push({ value: d, label: d });
+    if (selected && !devices.includes(selected)) {
+      opts.push({ value: selected, label: `${selected}（未接続）` });
+    }
+    const sel = createGlassSelect({
+      options: opts,
+      value: selected || '',
+      ariaLabel: '出力デバイス',
+      onChange: (val) => {
+        if (!window.lunar || typeof window.lunar.audioSetDevice !== 'function') return;
+        window.lunar.audioSetDevice(val).then((res) => {
+          if (res && res.ok) {
+            st.audioOutputDevice = val;
+            outDevNote('変更しました');
+          } else {
+            outDevNote((res && res.error) || '切替失敗', true);
+          }
+        }).catch(() => outDevNote('切替失敗', true));
+      }
+    });
+    return sel.el;
+  };
+  let outDevSelectEl = buildOutDevSelect([], st.audioOutputDevice || '');
+  const outDevRefreshBtn = document.createElement('button');
+  outDevRefreshBtn.type = 'button';
+  outDevRefreshBtn.className = 'glass-btn';
+  outDevRefreshBtn.textContent = '更新';
+  const refreshOutputDevices = () => {
+    if (!window.lunar || typeof window.lunar.audioListDevices !== 'function') return;
+    window.lunar.audioListDevices().then((res) => {
+      const devices = (res && Array.isArray(res.devices)) ? res.devices : [];
+      const selected = (res && typeof res.selected === 'string') ? res.selected : (st.audioOutputDevice || '');
+      const nextEl = buildOutDevSelect(devices, selected);
+      outDevWrap.replaceChild(nextEl, outDevSelectEl);
+      outDevSelectEl = nextEl;
+    }).catch(() => {});
+  };
+  outDevRefreshBtn.addEventListener('click', refreshOutputDevices);
+  outDevWrap.appendChild(outDevSelectEl);
+  outDevWrap.appendChild(outDevRefreshBtn);
+  outDevRow.appendChild(outDevWrap);
+  refreshOutputDevices();
+
+  const cacheGroup = group('音声キャッシュ・設定バックアップ');
+  const cacheStatsRow = row(cacheGroup, 'キャッシュ使用量');
+  const cacheStatsLabel = document.createElement('span');
+  cacheStatsLabel.className = 's-block-val';
+  cacheStatsLabel.textContent = '確認中…';
+  cacheStatsRow.appendChild(cacheStatsLabel);
+  const refreshCacheStats = () => {
+    if (!window.lunar || typeof window.lunar.cacheGetStats !== 'function') {
+      cacheStatsLabel.textContent = '未対応';
+      return;
+    }
+    window.lunar.cacheGetStats().then((res) => {
+      if (!res || !res.ok) { cacheStatsLabel.textContent = '取得エラー'; return; }
+      const usedMb = (Number(res.totalBytes || 0) / (1024 * 1024)).toFixed(1);
+      const maxMb = res.maxMb || st.audioCacheMaxMb || 512;
+      const count = res.entries || 0;
+      cacheStatsLabel.textContent = `${usedMb} MB / ${maxMb} MB（${count} 曲）`;
+    }).catch(() => { cacheStatsLabel.textContent = '取得エラー'; });
+  };
+  const cacheLimitRow = row(cacheGroup, 'キャッシュ上限');
+  const cachePresetMbs = [64, 128, 256, 512, 1024, 2048, 4096];
+  const curCacheMb = Number(st.audioCacheMaxMb || 512);
+  const cacheOpts = cachePresetMbs.map((mb) => ({
+    value: String(mb),
+    label: mb >= 1024 ? `${(mb / 1024).toFixed(mb % 1024 === 0 ? 0 : 1)} GB` : `${mb} MB`,
+  }));
+  if (!cachePresetMbs.includes(curCacheMb)) {
+    cacheOpts.push({ value: String(curCacheMb), label: `${curCacheMb} MB` });
+  }
+  const cacheLimitSelect = createGlassSelect({
+    options: cacheOpts,
+    value: String(curCacheMb),
+    ariaLabel: 'キャッシュ上限',
+    onChange: (val) => {
+      const mb = Number(val);
+      st.audioCacheMaxMb = mb;
+      saveSettingsPatch({ audioCacheMaxMb: mb });
+      setTimeout(refreshCacheStats, 200);
+    },
+  });
+  cacheLimitRow.appendChild(cacheLimitSelect.el);
+  const cacheClearRow = row(cacheGroup, '音声キャッシュ');
+  const cacheClearBtn = document.createElement('button');
+  cacheClearBtn.type = 'button';
+  cacheClearBtn.className = 'glass-btn';
+  cacheClearBtn.textContent = 'キャッシュをクリア';
+  cacheClearBtn.addEventListener('click', () => {
+    if (!window.lunar || typeof window.lunar.cacheClear !== 'function') return;
+    window.lunar.cacheClear().then((res) => {
+      refreshCacheStats();
+      if (showToast) {
+        showToast({
+          title: res && res.ok ? '音声キャッシュをクリアしました' : 'キャッシュのクリアに失敗しました',
+          artist: (res && !res.ok && res.error) || '',
+        });
+      }
+    }).catch(() => {});
+  });
+  cacheClearRow.appendChild(cacheClearBtn);
+  refreshCacheStats();
+
+  const backupRow = row(cacheGroup, '設定のバックアップ（JSON）');
+  const backupWrap = document.createElement('div');
+  backupWrap.style.display = 'flex';
+  backupWrap.style.gap = '8px';
+  const exportBtn = document.createElement('button');
+  exportBtn.type = 'button';
+  exportBtn.className = 'glass-btn';
+  exportBtn.textContent = '設定をエクスポート';
+  exportBtn.addEventListener('click', () => {
+    if (!window.lunar || typeof window.lunar.settingsExport !== 'function') return;
+    window.lunar.settingsExport().then((res) => {
+      if (!res || res.cancelled) return;
+      if (showToast) {
+        showToast({
+          title: res.ok ? '設定をエクスポートしました' : 'エクスポートに失敗しました',
+          artist: res.ok ? (res.path || '') : (res.error || ''),
+        });
+      }
+    }).catch((err) => {
+      if (showToast) showToast({ title: 'エクスポートに失敗しました', artist: err?.message || '' });
+    });
+  });
+  const importBtn = document.createElement('button');
+  importBtn.type = 'button';
+  importBtn.className = 'glass-btn';
+  importBtn.textContent = '設定をインポート';
+  importBtn.addEventListener('click', () => {
+    if (!window.lunar || typeof window.lunar.settingsImport !== 'function') return;
+    window.lunar.settingsImport().then((res) => {
+      if (!res || res.cancelled) return;
+      if (res.ok && res.settings) {
+        if (applyAllSettings) applyAllSettings(res.settings);
+        rerender();
+        if (showToast) showToast({ title: '設定をインポートしました', artist: res.path || '' });
+      } else if (showToast) {
+        showToast({ title: 'インポートに失敗しました', artist: res.error || '' });
+      }
+    }).catch((err) => {
+      if (showToast) showToast({ title: 'インポートに失敗しました', artist: err?.message || '' });
+    });
+  });
+  backupWrap.appendChild(exportBtn);
+  backupWrap.appendChild(importBtn);
+  backupRow.appendChild(backupWrap);
   toggle(general, '「Unofficial client」表記', st.showUnofficialNote !== false, (v) => { st.showUnofficialNote = v; saveSettingsPatch({ showUnofficialNote: v }); applyUnofficialNote(v); });
   toggle(general, '時計表示（拡大プレイヤー／シアター）', st.showAmbientClock !== false, (v) => { st.showAmbientClock = v; saveSettingsPatch({ showAmbientClock: v }); applyAmbientClock(v); });
   toggle(general, '拡大プレイヤーの操作を三点メニューに畳まない', st.expandPlayerActions === true, (v) => { st.expandPlayerActions = v; saveSettingsPatch({ expandPlayerActions: v }); applyExpandPlayerActions(v); });

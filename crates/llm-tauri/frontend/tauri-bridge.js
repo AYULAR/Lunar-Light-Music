@@ -81,6 +81,12 @@
     pickDownloadDir: () => invoke('pick_download_dir'),
     getSettings: () => invoke('get_settings'),
     setSettings: (patch) => invoke('set_settings', { patch }),
+    audioListDevices: () => invoke('audio_list_devices'),
+    audioSetDevice: (device) => invoke('audio_set_device', { device }),
+    cacheGetStats: () => invoke('cache_get_stats'),
+    cacheClear: () => invoke('cache_clear'),
+    settingsExport: () => invoke('settings_export'),
+    settingsImport: () => invoke('settings_import'),
 
     downloadCurrent: () => invoke('download_current'),
     downloadTrack: (id) => invoke('download_track', { id }),
@@ -95,6 +101,8 @@
 
     miniMode: () => invoke('window_mini_mode'),
     onMiniMode: (cb) => listenEvent('mini-mode-changed', cb),
+    setAlwaysOnTop: (on) => invoke('window_set_always_on_top', { on: !!on }),
+    onMiniAlwaysOnTop: (cb) => listenEvent('mini-always-on-top-changed', cb),
     minimize: () => tauri.window.getCurrentWindow().minimize(),
     toggleMaximize: () => tauri.window.getCurrentWindow().toggleMaximize(),
     close: () => tauri.window.getCurrentWindow().close(),

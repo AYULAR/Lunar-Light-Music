@@ -24,15 +24,23 @@ function bridgeListens() {
 
 function rustEmits() {
   const names = new Set();
-  const dir = new URL('crates/llm-tauri/src/', ROOT);
-  for (const file of readdirSync(dir).filter((f) => f.endsWith('.rs'))) {
-    const src = readFileSync(new URL(file, dir), 'utf8');
-    for (const m of src.matchAll(/emit_to\(\s*"main"\s*,\s*"([a-z-]+)"/g)) names.add(m[1]);
-    for (const m of src.matchAll(/\.emit\(\s*"([a-z-]+)"/g)) names.add(m[1]);
-    for (const m of src.matchAll(/emit_to\(\s*"([a-z-]+)"/g)) {
-      if (m[1] !== 'main') names.add(m[1]);
+  const rootDir = new URL('crates/llm-tauri/src/', ROOT);
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const next = new URL(entry.name + (entry.isDirectory() ? '/' : ''), dir);
+      if (entry.isDirectory()) {
+        walk(next);
+      } else if (entry.name.endsWith('.rs')) {
+        const src = readFileSync(next, 'utf8');
+        for (const m of src.matchAll(/emit_to\(\s*"main"\s*,\s*"([a-z-]+)"/g)) names.add(m[1]);
+        for (const m of src.matchAll(/\.emit\(\s*"([a-z-]+)"/g)) names.add(m[1]);
+        for (const m of src.matchAll(/emit_to\(\s*"([a-z-]+)"/g)) {
+          if (m[1] !== 'main') names.add(m[1]);
+        }
+      }
     }
-  }
+  };
+  walk(rootDir);
   return [...names].sort();
 }
 
