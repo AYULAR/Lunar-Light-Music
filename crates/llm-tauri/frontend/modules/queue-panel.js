@@ -271,8 +271,25 @@ export function createQueuePanel(deps) {
     head.className = 'section-head';
     const h = document.createElement('h3');
     h.className = 'section-title';
-    h.textContent = 'キュー';
+    h.textContent = rows.length ? `キュー (${rows.length}曲)` : 'キュー';
     head.appendChild(h);
+    const headActions = document.createElement('div');
+    headActions.className = 'queue-head-actions';
+    if (currentIndex >= 0) {
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'suggest-clear';
+      jumpBtn.textContent = '現在位置へ';
+      jumpBtn.addEventListener('click', () => {
+        const curRow = wrap.children[currentIndex];
+        if (!curRow) return;
+        const body = els.sidePanelBody;
+        const target = body.scrollTop + curRow.getBoundingClientRect().top - body.getBoundingClientRect().top - 90;
+        if (typeof body.scrollTo === 'function') body.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+        else body.scrollTop = Math.max(0, target);
+      });
+      headActions.appendChild(jumpBtn);
+    }
     if (customActive) {
       const clearBtn = document.createElement('button');
       clearBtn.type = 'button';
@@ -282,8 +299,9 @@ export function createQueuePanel(deps) {
         panelQueue = await window.lunar.clearCustomQueue();
         renderContent();
       });
-      head.appendChild(clearBtn);
+      headActions.appendChild(clearBtn);
     }
+    if (headActions.children.length) head.appendChild(headActions);
     container.appendChild(head);
     const wrap = document.createElement('div');
     wrap.className = 'section-items';
@@ -305,8 +323,41 @@ export function createQueuePanel(deps) {
       }
       row.prepend(lead);
       row.dataset.cidx = String(i);
-      row.classList.add('queue-draggable');
-      if (customActive) row.title = 'ドラッグで並べ替え';
+      if (i !== currentIndex) {
+        row.classList.add('queue-draggable');
+        if (customActive) row.title = 'ドラッグで並べ替え';
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'q-remove-btn';
+        rmBtn.textContent = '×';
+        rmBtn.title = 'キューから削除';
+        rmBtn.setAttribute('aria-label', 'キューから削除');
+        rmBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        rmBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          let baseItems = lastQueueCustomActive ? panelQueue.items.slice() : lastQueueRows.slice();
+          let baseIdx = lastQueueCustomActive ? panelQueue.index : currentIndex;
+          if (!lastQueueCustomActive) {
+            try {
+              const seeded = await window.lunar.setCustomQueue({ items: baseItems, index: baseIdx });
+              if (seeded && Array.isArray(seeded.items)) {
+                panelQueue = seeded;
+                baseItems = seeded.items.slice();
+                baseIdx = seeded.index;
+              }
+            } catch { /* fallback to local baseItems */ }
+          }
+          if (i < 0 || i >= baseItems.length) return;
+          baseItems.splice(i, 1);
+          const nextIdx = i < baseIdx ? baseIdx - 1 : baseIdx;
+          try {
+            panelQueue = await window.lunar.setCustomQueue({ items: baseItems, index: nextIdx });
+          } catch { /* keep state */ }
+          lastQueueSig = '';
+          renderContent();
+        });
+        row.appendChild(rmBtn);
+      }
       wrap.appendChild(row);
     });
     if (queueFlashId) queueFlashId = '';
@@ -387,6 +438,7 @@ export function createQueuePanel(deps) {
     openSidePanelShell('queue', 'Up next');
     const currentVideoId = getCurrentVideoId();
     if (!currentVideoId) {
+      els.sidePanelBody.textContent = '';
       els.sidePanelStatus.textContent = '曲を再生してください';
       const qs = await window.lunar.getCustomQueue().catch(() => null);
       if (qs && Array.isArray(qs.items)) panelQueue = qs;

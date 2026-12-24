@@ -1678,9 +1678,18 @@ const lyricsPanel = createLyricsPanel({
   onSeekFromLyrics: (target) => {
     currentTimeSec = target;
     lastStateAt = Date.now();
+    els.curTime.textContent = fmt(target);
+    if (duration > 0) {
+      const pct = Math.min(100, Math.max(0, (target / duration) * 100));
+      els.seek.value = String(Math.round(pct * 10));
+      playerControls.updateSeekFill(pct);
+      setMiniSeekPct(pct);
+    }
     playerControls.checkABLoopOnSeek(target);
     window.lunar.seek(target);
-  }
+  },
+  copyTextToClipboard: (text) => playerControls.copyTextToClipboard(text),
+  showToast
 });
 let sidebarPlaylistsCollapsed = false;
 function applySidebarCollapse() {

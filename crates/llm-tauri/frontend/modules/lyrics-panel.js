@@ -16,7 +16,9 @@ export function createLyricsPanel(deps) {
     mergeSettings,
     saveSettingsPatch,
     getPlaybackInfo,
-    onSeekFromLyrics
+    onSeekFromLyrics,
+    copyTextToClipboard,
+    showToast
   } = deps;
 
   let panelLyricsLines = [];
@@ -100,7 +102,9 @@ export function createLyricsPanel(deps) {
   function renderLines(lines, syncedEntries = null) {
     const info = getPlaybackInfo();
     els.sidePanelBody.textContent = '';
-    const hasAny = (syncedEntries && syncedEntries.length) || lines.length;
+    const isSynced = !!(syncedEntries && syncedEntries.length);
+    els.sidePanelBody.classList.toggle('plain-lyrics', !isSynced);
+    const hasAny = isSynced || lines.length;
     if (!hasAny) {
       els.sidePanelStatus.textContent = '歌詞が見つかりませんでした';
       return;
@@ -109,7 +113,27 @@ export function createLyricsPanel(deps) {
     bar.className = 'lyrics-toolbar';
     const badge = document.createElement('span');
     badge.className = 'lyrics-badge';
-    if (syncedEntries && syncedEntries.length) {
+    const makeCopyBtn = () => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'lyrics-btn';
+      btn.textContent = 'コピー';
+      btn.title = '歌詞をクリップボードにコピー';
+      btn.addEventListener('click', async () => {
+        const text = isSynced
+          ? syncedEntries.map((e) => e.text).join('\n')
+          : lines.join('\n');
+        const ok = copyTextToClipboard ? await copyTextToClipboard(text) : false;
+        if (showToast) {
+          showToast({
+            title: ok ? '歌詞をコピーしました' : 'コピーできませんでした',
+            artist: getPlaybackInfo().title || ''
+          });
+        }
+      });
+      return btn;
+    };
+    if (isSynced) {
       badge.textContent = '同期歌詞';
       const offsetControls = document.createElement('div');
       offsetControls.className = 'lyrics-offset-controls';
@@ -154,7 +178,7 @@ export function createLyricsPanel(deps) {
           updateActive(true);
         }
       });
-      bar.append(badge, offsetControls, syncBtn);
+      bar.append(badge, offsetControls, syncBtn, makeCopyBtn());
       els.sidePanelBody.appendChild(bar);
 
       for (const entry of syncedEntries) {
@@ -174,7 +198,7 @@ export function createLyricsPanel(deps) {
       }
     } else {
       badge.textContent = 'テキスト歌詞';
-      bar.appendChild(badge);
+      bar.append(badge, makeCopyBtn());
       els.sidePanelBody.appendChild(bar);
       for (const line of lines) {
         const p = document.createElement('div');
@@ -192,6 +216,7 @@ export function createLyricsPanel(deps) {
     const info = getPlaybackInfo();
     if (!info.videoId) {
       els.sidePanelStatus.textContent = '曲を再生してください';
+      els.sidePanelBody.classList.remove('plain-lyrics');
       els.sidePanelBody.textContent = '';
       panelLyricsLines = [];
       panelLyricsSynced = null;
@@ -208,7 +233,17 @@ export function createLyricsPanel(deps) {
     if (seq !== getPanelSeq() || getPanelType() !== 'lyrics') return;
     if (!res || !res.ok) {
       els.sidePanelStatus.textContent = `歌詞の取得に失敗しました: ${(res && res.error) || '不明なエラー'}`;
+      els.sidePanelBody.classList.remove('plain-lyrics');
       els.sidePanelBody.textContent = '';
+      const retryWrap = document.createElement('div');
+      retryWrap.className = 'lyrics-retry-wrap';
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'lyrics-btn';
+      retryBtn.textContent = '再試行';
+      retryBtn.addEventListener('click', () => open(true));
+      retryWrap.appendChild(retryBtn);
+      els.sidePanelBody.appendChild(retryWrap);
       return;
     }
     panelLyricsLines = res.lines || [];

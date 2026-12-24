@@ -619,10 +619,26 @@ body:not(.has-art) #miniArt { visibility: hidden; }
 #sidePanelBody .search-row { user-select: none; -webkit-user-select: none; }
 .queue-draggable img, #sidePanelBody .search-row img { -webkit-user-drag: none; user-drag: none; }
 .queue-row-dragging {
-  opacity: .92; border-radius: 12px; z-index: 30;
-  background: rgba(var(--accent-rgb), .14);
+  opacity: .96; border-radius: 12px; z-index: 30;
+  background: #1d1b2c;
+  border: 1px solid rgba(var(--accent-rgb), .35);
   box-shadow: 0 14px 34px rgba(0, 0, 0, .45);
 }
+body.light .queue-row-dragging {
+  background: #ffffff;
+  border-color: rgba(var(--accent-rgb), .4);
+  box-shadow: 0 14px 34px rgba(34, 30, 46, .2);
+}
+.queue-head-actions { display: flex; align-items: center; gap: 6px; }
+.q-remove-btn {
+  flex: none; border: 0; background: transparent; color: var(--sub);
+  width: 24px; height: 24px; border-radius: 8px; cursor: pointer;
+  font-size: 16px; line-height: 1; opacity: 0;
+  transition: opacity .14s ease, background .14s ease, color .14s ease;
+}
+#sidePanelBody .search-row:hover .q-remove-btn,
+#sidePanelBody .search-row:focus-within .q-remove-btn { opacity: .85; }
+.q-remove-btn:hover { background: rgba(248, 113, 113, .16); color: #f87171; opacity: 1 !important; }
 .queue-drop-placeholder {
   border: 1.5px dashed rgba(var(--accent-rgb), .8); border-radius: 12px;
   background: rgba(var(--accent-rgb), .10);
@@ -853,6 +869,10 @@ body.light .side-panel-body::-webkit-scrollbar-thumb:hover { background: rgba(34
 .lyrics-btn:hover { background: rgba(var(--accent-rgb), .24); }
 .lyrics-offset-val { font-variant-numeric: tabular-nums; min-width: 52px; text-align: center; }
 #sidePanel.lyrics-mode .side-panel-body { padding: 10px 18px 34vh; scroll-padding-top: 38vh; scroll-padding-bottom: 38vh; }
+#sidePanel.lyrics-mode .side-panel-body.plain-lyrics { padding-bottom: 32px; }
+#sidePanelBody.plain-lyrics .lyrics-toolbar { margin-bottom: 14px; }
+#sidePanelBody.plain-lyrics .lyric-line { color: var(--text); opacity: .92; }
+.lyrics-retry-wrap { display: flex; justify-content: center; padding: 18px 0; }
 .q-index {
   width: 24px; flex: none; text-align: right; font-size: 11px;
   font-variant-numeric: tabular-nums; color: var(--sub); opacity: .7;
