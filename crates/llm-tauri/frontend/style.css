@@ -521,6 +521,23 @@ body:not(.has-art) #miniArt { visibility: hidden; }
 .bar-volume input { width: 92px; }
 #barSeek { cursor: pointer; }
 #barSeek:hover { height: 5px; }
+.bar-seek-tip {
+  position: absolute; bottom: calc(100% + 8px); transform: translateX(-50%);
+  padding: 2px 7px; border-radius: 6px; font-size: 11px; font-variant-numeric: tabular-nums;
+  background: rgba(18, 16, 28, .92); color: var(--text); border: 1px solid var(--line);
+  pointer-events: none; white-space: nowrap; box-shadow: 0 4px 12px rgba(0,0,0,.35);
+}
+body.light .bar-seek-tip {
+  background: rgba(255, 255, 255, .96); color: var(--text); border-color: rgba(34,30,46,.14);
+  box-shadow: 0 4px 12px rgba(34,30,46,.16);
+}
+#playerMoreBtn { position: relative; }
+#playerMoreBtn.has-active::after {
+  content: ""; position: absolute; top: 6px; right: 6px;
+  width: 6px; height: 6px; border-radius: 50%;
+  background: rgb(var(--accent-rgb));
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), .7);
+}
 .mini-play { width: 46px; height: 46px; }
 .mini-play svg { width: 21px; height: 21px; }
 .search-row.current { background: rgba(var(--accent-rgb), .16); border-color: rgba(var(--accent-rgb), .45); }
@@ -566,7 +583,7 @@ body:not(.has-art) #miniArt { visibility: hidden; }
   .controls .volume input { width: 64px; }
 }
 @media (max-width: 980px) {
-  .controls .volume { display: none; }
+  .controls .volume input[type="range"] { display: none; }
   .controls button.play-btn { width: 52px; height: 52px; }
 }
 

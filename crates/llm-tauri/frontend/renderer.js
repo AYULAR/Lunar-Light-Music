@@ -70,7 +70,7 @@ const els = {
   miniSeekFill: $('miniSeekFill'), miniMain: $('miniMain'),
   miniPlay: $('miniPlay'), miniPrev: $('miniPrev'), miniNext: $('miniNext'),
   barShuffle: $('barShuffle'), barRepeat: $('barRepeat'), barVolume: $('barVolume'),
-  barQueue: $('barQueue'), barLyrics: $('barLyrics'), barSeek: $('barSeek'), miniModeBtn: $('miniModeBtn'),
+  barQueue: $('barQueue'), barLyrics: $('barLyrics'), barSeek: $('barSeek'), barSeekTip: $('barSeekTip'), miniModeBtn: $('miniModeBtn'),
   navBack: $('navBack'), navForward: $('navForward'),
   sidebarPlaylists: $('sidebarPlaylists'), sidebarPlaylistItems: $('sidebarPlaylistItems'),
   modalOverlay: $('modalOverlay'), modalTitle: $('modalTitle'), modalBody: $('modalBody'), modalClose: $('modalClose'),
@@ -1013,6 +1013,11 @@ function openContextMenu(item, anchor, pos) {
         : `https://music.youtube.com/channel/${item.id}`;
     const copied = await playerControls.copyTextToClipboard(url);
     playerControls.setDownloadStatus(copied ? 'リンクをコピーしました' : 'コピーできませんでした', { autoClear: copied });
+    showToast({
+      title: copied ? 'リンクをコピーしました' : 'コピーできませんでした',
+      artist: item.title || '',
+      artwork: item.thumbnail || ''
+    });
   });
   const mh = menu.offsetHeight || 240;
   if (pos) {
@@ -1787,8 +1792,9 @@ let lastToastId = '';
 let pendingToast = null;
 let toastTimer = null;
 let toastClickAction = null;
+let toastIsTrackChange = false;
 function showToast(s) {
-  if (!s.important && currentSettings && currentSettings.toastEnabled === false) return;
+  if (s.isTrackChange && currentSettings && currentSettings.toastEnabled === false) return;
   els.toastTitle.textContent = s.title || '';
   els.toastArtist.textContent = s.artist || '';
   if (s.artwork) {
@@ -1799,11 +1805,13 @@ function showToast(s) {
     els.toastArt.hidden = true;
   }
   toastClickAction = typeof s.onClick === 'function' ? s.onClick : null;
+  toastIsTrackChange = !!s.isTrackChange;
   els.trackToast.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     els.trackToast.hidden = true;
     toastClickAction = null;
+    toastIsTrackChange = false;
   }, s.important ? 10000 : 4500);
 }
 
@@ -1836,7 +1844,7 @@ window.lunar.onState((s) => {
     // On auto-advance the first packet for the new track can still carry
     // the previous track's MediaSession title; toasting that shows the
     // wrong song for 4.5s. Defer until the title actually changes.
-    if (!firstToast && s.title && s.title !== currentTitleText) showToast(s);
+    if (!firstToast && s.title && s.title !== currentTitleText) showToast({ ...s, isTrackChange: true });
     else if (!firstToast) pendingToast = { id: s.videoId, title: s.title || '', at: Date.now() };
     const wantRate = currentSettings && currentSettings.playbackRate;
     if (wantRate && Math.abs((s.playbackRate || 1) - wantRate) > 0.01 && !s.isAd) {
@@ -1845,10 +1853,10 @@ window.lunar.onState((s) => {
   } else if (pendingToast && s.videoId === pendingToast.id) {
     if (s.title && s.title !== pendingToast.title) {
       pendingToast = null;
-      showToast(s);
+      showToast({ ...s, isTrackChange: true });
     } else if (Date.now() - pendingToast.at > 3000) {
       pendingToast = null;
-      if (s.title) showToast(s);
+      if (s.title) showToast({ ...s, isTrackChange: true });
     }
   }
   // While the guest is away from the watch page (e.g. library-save
@@ -2226,16 +2234,32 @@ if (els.barSeek) {
     lastMiniSeekPct = Math.round(pct * 1000) / 10;
     els.miniSeekFill.style.transform = `translateX(${(lastMiniSeekPct - 100).toFixed(1)}%)`;
   });
+  const updateBarSeekTip = (e) => {
+    if (!els.barSeekTip || !(duration > 0)) {
+      if (els.barSeekTip) els.barSeekTip.hidden = true;
+      return;
+    }
+    const frac = miniSeekPctFromEvent(e);
+    els.barSeekTip.textContent = fmt(frac * duration);
+    const pct = Math.min(97, Math.max(3, frac * 100));
+    els.barSeekTip.style.left = `${pct.toFixed(1)}%`;
+    els.barSeekTip.hidden = false;
+  };
   els.barSeek.addEventListener('pointermove', (e) => {
+    updateBarSeekTip(e);
     if (!miniSeeking) return;
     e.stopPropagation();
     const pct = miniSeekPctFromEvent(e);
     lastMiniSeekPct = Math.round(pct * 1000) / 10;
     els.miniSeekFill.style.transform = `translateX(${(lastMiniSeekPct - 100).toFixed(1)}%)`;
   });
+  els.barSeek.addEventListener('pointerleave', () => {
+    if (!miniSeeking && els.barSeekTip) els.barSeekTip.hidden = true;
+  });
   const endMiniSeek = (e) => {
     if (!miniSeeking) return;
     e.stopPropagation();
+    if (els.barSeekTip) els.barSeekTip.hidden = true;
     const shouldResume = miniSeekWasPlaying && (!miniSeekVideoId || miniSeekVideoId === currentVideoId);
     miniSeeking = false;
     miniSeekWasPlaying = false;
@@ -2258,6 +2282,7 @@ if (els.barSeek) {
   };
   const abortMiniSeek = (e) => {
     if (!miniSeeking) return;
+    if (els.barSeekTip) els.barSeekTip.hidden = true;
     if (e && e.stopPropagation) e.stopPropagation();
     const shouldResume = miniSeekWasPlaying && (!miniSeekVideoId || miniSeekVideoId === currentVideoId);
     miniSeeking = false;
@@ -2279,13 +2304,15 @@ els.trackToast.addEventListener('click', () => {
     toastTimer = 0;
   }
   els.trackToast.hidden = true;
+  const openTrack = toastIsTrackChange;
+  toastIsTrackChange = false;
   if (toastClickAction) {
     const action = toastClickAction;
     toastClickAction = null;
     action();
     return;
   }
-  if (!document.body.classList.contains('expanded')) openExpanded();
+  if (openTrack && !document.body.classList.contains('expanded')) openExpanded();
 });
 els.winMin.addEventListener('click', () => window.lunar.minimize());
 els.winMax.addEventListener('click', () => window.lunar.toggleMaximize());
