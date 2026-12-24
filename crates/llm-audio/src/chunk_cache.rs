@@ -281,6 +281,7 @@ pub async fn download_chunks_task(
 
         let status = resp.status();
         if status.as_u16() == 403 {
+            const MAX_403_REFRESHES: u32 = 4;
             if same_url_403_retries == 0 {
                 same_url_403_retries += 1;
                 tokio::select! {
@@ -290,7 +291,7 @@ pub async fn download_chunks_task(
                 continue;
             }
             if let Some(ref refresh_fn) = refresher {
-                if refresh_count < 3 {
+                if refresh_count < MAX_403_REFRESHES {
                     refresh_count += 1;
                     same_url_403_retries = 0;
                     let delay_ms = 200u64 * u64::from(refresh_count);
@@ -322,7 +323,7 @@ pub async fn download_chunks_task(
                                 }
                                 continue;
                             }
-                            if refresh_count < 3 {
+                            if refresh_count < MAX_403_REFRESHES {
                                 continue;
                             }
                             let (lock, cvar) = &*shared;
@@ -334,7 +335,7 @@ pub async fn download_chunks_task(
                             cvar.notify_all();
                             break;
                         }
-                        _ if refresh_count < 3 => {
+                        _ if refresh_count < MAX_403_REFRESHES => {
                             continue;
                         }
                         _ => {

@@ -102,6 +102,8 @@ impl DownloadManager {
         let url = format!("https://music.youtube.com/watch?v={}", video_id);
         let mut cmd = Command::new(crate::resolve_bundled_tool("yt-dlp"));
         cmd.args([
+            "--extractor-args",
+            "youtube:player_client=visionos,default",
             "-x",
             "--audio-format",
             "mp3",

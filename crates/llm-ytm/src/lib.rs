@@ -191,22 +191,29 @@ impl YtDlpResolver {
         let cookie_path = self.current_cookie_path();
         let has_cookies = cookie_path.as_ref().is_some_and(|p| p.exists());
 
-        let run_ytdlp = |with_cookies: bool| {
+        let run_ytdlp = |with_cookies: bool, prefer_visionos: bool| {
             let mut cmd = Command::new(resolve_bundled_tool("yt-dlp"));
-            cmd.args([
-                "--js-runtimes",
-                "deno",
-                "--js-runtimes",
-                "node",
-                "--js-runtimes",
-                "bun",
-                "--js-runtimes",
-                "quickjs",
-                "-f",
-                format_sel,
-                "--no-playlist",
-                "-j",
-            ]);
+            if prefer_visionos {
+                cmd.args([
+                    "--no-js-runtimes",
+                    "--extractor-args",
+                    "youtube:player_client=visionos",
+                ]);
+            } else {
+                cmd.args([
+                    "--js-runtimes",
+                    "deno",
+                    "--js-runtimes",
+                    "node",
+                    "--js-runtimes",
+                    "bun",
+                    "--js-runtimes",
+                    "quickjs",
+                    "--extractor-args",
+                    "youtube:player_client=visionos,default",
+                ]);
+            }
+            cmd.args(["-f", format_sel, "--no-playlist", "-j"]);
             if with_cookies {
                 if let Some(ref cp) = cookie_path {
                     if cp.exists() {
@@ -218,24 +225,22 @@ impl YtDlpResolver {
             output_with_timeout(&mut cmd, RESOLVE_TIMEOUT)
         };
 
-        let first_with_cookies = has_cookies && !prefer_unauthenticated;
-        let second_with_cookies = has_cookies && prefer_unauthenticated;
+        let (first_with_cookies, first_visionos, second_with_cookies, second_visionos) =
+            if prefer_unauthenticated {
+                (false, true, has_cookies, false)
+            } else {
+                (has_cookies, false, false, true)
+            };
 
-        let mut output = match run_ytdlp(first_with_cookies) {
+        let mut output = match run_ytdlp(first_with_cookies, first_visionos) {
             Ok(o) => o,
-            Err(e) => {
-                if has_cookies {
-                    match run_ytdlp(second_with_cookies) {
-                        Ok(o) => o,
-                        Err(_) => return Err(format!("Failed to execute yt-dlp: {}", e)),
-                    }
-                } else {
-                    return Err(format!("Failed to execute yt-dlp: {}", e));
-                }
-            }
+            Err(e) => match run_ytdlp(second_with_cookies, second_visionos) {
+                Ok(o) => o,
+                Err(_) => return Err(format!("Failed to execute yt-dlp: {}", e)),
+            },
         };
-        if !output.status.success() && has_cookies {
-            if let Ok(fallback) = run_ytdlp(second_with_cookies) {
+        if !output.status.success() {
+            if let Ok(fallback) = run_ytdlp(second_with_cookies, second_visionos) {
                 output = fallback;
             }
         }

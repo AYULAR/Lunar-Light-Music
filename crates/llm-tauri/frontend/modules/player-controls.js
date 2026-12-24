@@ -48,21 +48,11 @@ export function createPlayerControls(deps) {
     return (pendingPlaybackRate && pendingPlaybackRate.value) || currentPlaybackRate || 1;
   }
 
-  function refreshMoreBtnIndicator() {
-    if (!els.playerMoreBtn) return;
-    const hasActive = pitchSemitones !== 0
-      || abLoop != null
-      || sleepTimerState != null
-      || Math.abs(getCurrentPlaybackRate() - 1) > 0.005;
-    els.playerMoreBtn.classList.toggle('has-active', hasActive);
-  }
-
   function setSpeedBtnText(text) {
     if (!els.speedBtn) return;
     const label = els.speedBtn.querySelector('#speedBtnLabel');
     if (label) label.textContent = text;
     else els.speedBtn.textContent = text;
-    refreshMoreBtnIndicator();
   }
 
   function applySpeedSetting(rate) {
@@ -202,7 +192,6 @@ export function createPlayerControls(deps) {
       if (label) { label.textContent = ''; label.hidden = true; }
       b.classList.remove('on');
       b.title = 'A-Bリピート';
-      refreshMoreBtnIndicator();
       return;
     }
     b.classList.add('on');
@@ -213,7 +202,6 @@ export function createPlayerControls(deps) {
       if (label) { label.textContent = `${fmt(abLoop.a)}–${fmt(abLoop.b)}`; label.hidden = false; }
       b.title = `A-Bリピート: ${fmt(abLoop.a)}–${fmt(abLoop.b)}（クリックで解除）`;
     }
-    refreshMoreBtnIndicator();
   }
 
   function clearABLoop(reason) {
@@ -273,7 +261,6 @@ export function createPlayerControls(deps) {
       label.hidden = pitchSemitones === 0;
     }
     b.title = pitchSemitones !== 0 ? `音程（キー変更）: ${fmtSemis(pitchSemitones)}半音` : '音程（キー変更）';
-    refreshMoreBtnIndicator();
   }
 
   function applyPitchSettings(st) {
@@ -373,7 +360,6 @@ export function createPlayerControls(deps) {
       if (label) { label.textContent = ''; label.hidden = true; }
       b.classList.remove('on');
       b.title = 'スリープタイマー';
-      refreshMoreBtnIndicator();
       return;
     }
     b.classList.add('on');
@@ -386,7 +372,6 @@ export function createPlayerControls(deps) {
       if (label) { label.textContent = text; label.hidden = false; }
       b.title = `スリープタイマー（あと ${text}）`;
     }
-    refreshMoreBtnIndicator();
   }
 
   function openSleepModal() {
