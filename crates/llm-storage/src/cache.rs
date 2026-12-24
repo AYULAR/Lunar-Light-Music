@@ -370,10 +370,27 @@ pub(crate) fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), Stri
         return Err(format!("Failed to write {:?}: {}", tmp, e));
     }
     drop(file);
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Failed to rename {:?} -> {:?}: {}", tmp, path, e)
-    })
+    let mut last_err = None;
+    for attempt in 0..4 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 3 => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            Err(e) => {
+                last_err = Some(e);
+                break;
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    Err(format!(
+        "Failed to rename {:?} -> {:?}: {}",
+        tmp,
+        path,
+        last_err.unwrap()
+    ))
 }
 
 #[cfg(test)]

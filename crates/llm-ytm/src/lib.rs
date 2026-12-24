@@ -29,7 +29,6 @@ struct YtDlpFormat {
     abr: Option<f64>,
     tbr: Option<f64>,
     filesize: Option<u64>,
-    filesize_approx: Option<u64>,
     protocol: Option<String>,
     http_headers: Option<HashMap<String, String>>,
 }
@@ -43,7 +42,6 @@ struct YtDlpOutput {
     tbr: Option<f64>,
     duration: Option<f64>,
     filesize: Option<u64>,
-    filesize_approx: Option<u64>,
     protocol: Option<String>,
     http_headers: Option<HashMap<String, String>>,
     requested_formats: Option<Vec<YtDlpFormat>>,
@@ -185,9 +183,9 @@ impl YtDlpResolver {
         prefer_unauthenticated: bool,
     ) -> Result<ResolvedAudioStream, String> {
         let format_sel = if prefer_aac {
-            "bestaudio[acodec^=mp4a][protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]/bestaudio"
+            "bestaudio[acodec^=mp4a][protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]/bestaudio[protocol!*=m3u8]"
         } else {
-            "bestaudio[acodec=opus][protocol=https]/bestaudio[acodec=opus]/bestaudio[protocol=https]/bestaudio"
+            "bestaudio[acodec=opus][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/bestaudio[protocol!*=m3u8]"
         };
         let watch_url = format!("https://music.youtube.com/watch?v={}", video_id);
         let cookie_path = self.current_cookie_path();
@@ -195,7 +193,20 @@ impl YtDlpResolver {
 
         let run_ytdlp = |with_cookies: bool| {
             let mut cmd = Command::new(resolve_bundled_tool("yt-dlp"));
-            cmd.args(["-f", format_sel, "--no-playlist", "-j"]);
+            cmd.args([
+                "--js-runtimes",
+                "deno",
+                "--js-runtimes",
+                "node",
+                "--js-runtimes",
+                "bun",
+                "--js-runtimes",
+                "quickjs",
+                "-f",
+                format_sel,
+                "--no-playlist",
+                "-j",
+            ]);
             if with_cookies {
                 if let Some(ref cp) = cookie_path {
                     if cp.exists() {
@@ -254,11 +265,13 @@ impl YtDlpResolver {
             .or_else(|| fallback_fmt.and_then(|f| f.protocol.clone()))
             .unwrap_or_default();
 
-        if protocol.to_ascii_lowercase().contains("m3u8")
+        let protocol_lower = protocol.to_ascii_lowercase();
+        if protocol_lower.contains("m3u8")
+            || protocol_lower.contains("dash")
             || url.split('?').next().unwrap_or("").ends_with(".m3u8")
         {
             return Err(format!(
-                "yt-dlp returned HLS manifest (protocol={}): {}",
+                "yt-dlp returned non-direct manifest (protocol={}): {}",
                 protocol, url
             ));
         }
@@ -278,8 +291,7 @@ impl YtDlpResolver {
             .unwrap_or(0.0);
         let size = parsed
             .filesize
-            .or(parsed.filesize_approx)
-            .or_else(|| fallback_fmt.and_then(|f| f.filesize.or(f.filesize_approx)));
+            .or_else(|| fallback_fmt.and_then(|f| f.filesize));
         let raw_headers = parsed
             .http_headers
             .or_else(|| fallback_fmt.and_then(|f| f.http_headers.clone()))
@@ -294,10 +306,11 @@ impl YtDlpResolver {
             .collect();
 
         let is_opus = acodec.to_ascii_lowercase().contains("opus");
-        let ext_hint = if is_opus {
-            "webm".to_string()
-        } else {
-            "mp4".to_string()
+        let ext_hint = match ext.to_ascii_lowercase().as_str() {
+            "webm" => "webm".to_string(),
+            "m4a" | "mp4" => "mp4".to_string(),
+            _ if is_opus => "webm".to_string(),
+            _ => "mp4".to_string(),
         };
         let codec_label = format!("{} ({}, {:.0} kbps)", acodec, ext, bitrate_kbps);
 
@@ -321,7 +334,7 @@ impl YtDlpResolver {
 
 impl AudioSourceResolver for YtDlpResolver {
     fn resolve(&self, video_id: &str, prefer_aac: bool) -> Result<ResolvedAudioStream, String> {
-        self.resolve_inner(video_id, prefer_aac, false)
+        self.resolve_inner(video_id, prefer_aac, true)
     }
 
     fn resolve_for_retry(

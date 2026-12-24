@@ -160,6 +160,50 @@ pub struct RefreshedStream {
 
 pub type StreamRefreshFn = Arc<dyn Fn() -> Result<RefreshedStream, String> + Send + Sync>;
 
+fn insert_chunk_locked(
+    state: &mut CacheState,
+    chunk_idx: u64,
+    chunk_vec: Vec<u8>,
+    cvar: &Condvar,
+) {
+    let chunk_len = chunk_vec.len() as u64;
+    if !state.chunks.contains_key(&chunk_idx) {
+        state.downloaded_bytes += chunk_len;
+        state.chunks.insert(chunk_idx, chunk_vec);
+    }
+    if chunk_idx >= state.next_seq_chunk {
+        state.next_seq_chunk = chunk_idx + 1;
+    }
+    // Keep in-memory buffers bounded for very long tracks/videos.
+    while state.downloaded_bytes > MAX_IN_MEMORY_BYTES && state.chunks.len() > 2 {
+        let prio = state.priority_chunk;
+        let victim = state
+            .chunks
+            .keys()
+            .copied()
+            .filter(|&k| k != chunk_idx && Some(k) != prio)
+            .max_by_key(|&k| k.abs_diff(chunk_idx));
+        if let Some(v) = victim {
+            if let Some(removed) = state.chunks.remove(&v) {
+                state.downloaded_bytes =
+                    state.downloaded_bytes.saturating_sub(removed.len() as u64);
+            }
+        } else {
+            break;
+        }
+    }
+    if state.priority_chunk == Some(chunk_idx) {
+        state.priority_chunk = None;
+    }
+    if let Some(total) = state.total_len {
+        let total_chunks = total.div_ceil(CHUNK_SIZE);
+        if state.chunks.len() as u64 >= total_chunks {
+            state.finished_all = true;
+        }
+    }
+    cvar.notify_all();
+}
+
 pub async fn download_chunks_task(
     mut http: reqwest::Client,
     mut url: String,
@@ -171,7 +215,7 @@ pub async fn download_chunks_task(
     let mut refresh_count: u32 = 0;
     let mut transient_retries: u32 = 0;
 
-    loop {
+    'outer: loop {
         let (chunk_idx, total_len, cancelled) = {
             let (lock, _) = &*shared;
             let mut state = lock.lock().unwrap();
@@ -207,13 +251,15 @@ pub async fn download_chunks_task(
             }
         }
 
-        let end = match total_len {
-            Some(total) => (start + CHUNK_SIZE - 1).min(total - 1),
-            None => start + CHUNK_SIZE - 1,
+        // Issue a single open-ended streaming request instead of per-512KiB
+        // Range requests, which frequently trigger HTTP 403s on googlevideo.com.
+        let req = if start == 0 {
+            http.get(&url)
+        } else {
+            http.get(&url).header(RANGE, format!("bytes={}-", start))
         };
-        let range_hdr = format!("bytes={}-{}", start, end);
 
-        let resp = match http.get(&url).header(RANGE, &range_hdr).send().await {
+        let mut resp = match req.send().await {
             Ok(r) => r,
             Err(e) => {
                 if transient_retries < 3 {
@@ -235,7 +281,7 @@ pub async fn download_chunks_task(
 
         let status = resp.status();
         if status.as_u16() == 403 {
-            if chunk_idx == 0 && same_url_403_retries == 0 {
+            if same_url_403_retries == 0 {
                 same_url_403_retries += 1;
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_millis(250)) => {}
@@ -276,6 +322,9 @@ pub async fn download_chunks_task(
                                 }
                                 continue;
                             }
+                            if refresh_count < 3 {
+                                continue;
+                            }
                             let (lock, cvar) = &*shared;
                             let mut state = lock.lock().unwrap();
                             state.error = Some(format!(
@@ -297,7 +346,7 @@ pub async fn download_chunks_task(
                         }
                     }
                 }
-            } else if chunk_idx == 0 && same_url_403_retries < 4 {
+            } else if same_url_403_retries < 4 {
                 same_url_403_retries += 1;
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_millis(300)) => {}
@@ -351,104 +400,116 @@ pub async fn download_chunks_task(
                     .and_then(|s| s.parse::<u64>().ok());
             }
         }
-
-        let bytes = match resp.bytes().await {
-            Ok(b) => b,
-            Err(e) => {
-                if transient_retries < 3 {
-                    let delay_ms = 300u64 * (1u64 << transient_retries);
-                    transient_retries += 1;
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
-                        _ = notify.notified() => {}
-                    }
-                    continue;
-                }
-                let (lock, cvar) = &*shared;
-                let mut state = lock.lock().unwrap();
-                state.error = Some(format!("HTTP body read error: {}", e));
-                cvar.notify_all();
+        if let Some(t) = parsed_total {
+            let (lock, _) = &*shared;
+            let mut state = lock.lock().unwrap();
+            if state.cancelled {
                 break;
             }
-        };
-
-        same_url_403_retries = 0;
-        transient_retries = 0;
-
-        let (lock, cvar) = &*shared;
-        let mut state = lock.lock().unwrap();
-        if state.cancelled {
-            break;
-        }
-        if let Some(t) = parsed_total {
             state.total_len = Some(t);
         }
 
-        if status.as_u16() == 200 {
-            // Server ignored Range and returned the full body. Split into CHUNK_SIZE chunks.
-            let slice = bytes.as_ref();
-            let mut offset = 0usize;
-            let mut idx = 0u64;
-            while offset < slice.len() {
-                let take = (slice.len() - offset).min(CHUNK_SIZE as usize);
-                if !state.chunks.contains_key(&idx) {
-                    state.downloaded_bytes += take as u64;
-                    state
-                        .chunks
-                        .insert(idx, slice[offset..offset + take].to_vec());
-                }
-                offset += take;
-                idx += 1;
-            }
-            if state.total_len.is_none() {
-                state.total_len = Some(slice.len() as u64);
-            }
-            state.finished_all = true;
-            state.priority_chunk = None;
-            cvar.notify_all();
-            break;
+        same_url_403_retries = 0;
+
+        // If server ignored Range on a non-zero start and returned 200 OK,
+        // stream from byte 0 (chunk 0) instead of overwriting chunk_idx.
+        let mut cur_chunk_idx = if status.as_u16() == 200 && start > 0 {
+            0
         } else {
-            let chunk_vec = bytes.to_vec();
-            let chunk_len = chunk_vec.len() as u64;
-            if !state.chunks.contains_key(&chunk_idx) {
-                state.downloaded_bytes += chunk_len;
-                state.chunks.insert(chunk_idx, chunk_vec);
-            }
-            if chunk_idx >= state.next_seq_chunk {
-                state.next_seq_chunk = chunk_idx + 1;
-            }
-            if state.total_len.is_none() && chunk_len < CHUNK_SIZE {
-                state.total_len = Some(chunk_idx * CHUNK_SIZE + chunk_len);
-                state.finished_all = true;
-            }
-            // Keep in-memory buffers bounded for very long tracks/videos.
-            while state.downloaded_bytes > MAX_IN_MEMORY_BYTES && state.chunks.len() > 2 {
-                let prio = state.priority_chunk;
-                let victim = state
-                    .chunks
-                    .keys()
-                    .copied()
-                    .filter(|&k| k != chunk_idx && Some(k) != prio)
-                    .max_by_key(|&k| k.abs_diff(chunk_idx));
-                if let Some(v) = victim {
-                    if let Some(removed) = state.chunks.remove(&v) {
-                        state.downloaded_bytes =
-                            state.downloaded_bytes.saturating_sub(removed.len() as u64);
+            chunk_idx
+        };
+        let mut pending: Vec<u8> = Vec::with_capacity(CHUNK_SIZE as usize);
+        let chunk_sz = CHUNK_SIZE as usize;
+
+        loop {
+            let next_piece = tokio::select! {
+                res = resp.chunk() => res,
+                _ = notify.notified() => {
+                    let (lock, _) = &*shared;
+                    let state = lock.lock().unwrap();
+                    if state.cancelled {
+                        break 'outer;
                     }
-                } else {
-                    break;
+                    if let Some(prio) = state.priority_chunk {
+                        if !state.chunks.contains_key(&prio)
+                            && (prio < cur_chunk_idx || prio > cur_chunk_idx + 2)
+                        {
+                            continue 'outer;
+                        }
+                    }
+                    continue;
+                }
+            };
+
+            match next_piece {
+                Ok(Some(bytes)) => {
+                    pending.extend_from_slice(&bytes);
+                    while pending.len() >= chunk_sz {
+                        let tail = pending.split_off(chunk_sz);
+                        let full_chunk = std::mem::replace(&mut pending, tail);
+                        let (lock, cvar) = &*shared;
+                        let mut state = lock.lock().unwrap();
+                        if state.cancelled {
+                            break 'outer;
+                        }
+                        insert_chunk_locked(&mut state, cur_chunk_idx, full_chunk, cvar);
+                        transient_retries = 0;
+                        cur_chunk_idx += 1;
+                        if let Some(prio) = state.priority_chunk {
+                            if !state.chunks.contains_key(&prio)
+                                && (prio < cur_chunk_idx || prio > cur_chunk_idx + 2)
+                            {
+                                continue 'outer;
+                            }
+                        }
+                    }
+                }
+                Ok(None) => {
+                    let tail_len = pending.len() as u64;
+                    let (lock, cvar) = &*shared;
+                    let mut state = lock.lock().unwrap();
+                    if state.cancelled {
+                        break 'outer;
+                    }
+                    if !pending.is_empty() {
+                        insert_chunk_locked(&mut state, cur_chunk_idx, pending, cvar);
+                    }
+                    let reached_end = (status.as_u16() == 200 && (start == 0 || cur_chunk_idx == 0))
+                        || match state.total_len {
+                            Some(t) => {
+                                cur_chunk_idx * CHUNK_SIZE + tail_len >= t
+                                    || state.chunks.len() as u64 >= t.div_ceil(CHUNK_SIZE)
+                            }
+                            None => {
+                                state.total_len = Some(cur_chunk_idx * CHUNK_SIZE + tail_len);
+                                true
+                            }
+                        };
+                    if reached_end {
+                        state.finished_all = true;
+                        cvar.notify_all();
+                        break 'outer;
+                    }
+                    // Server ended 206 early before total_len: resume from next missing chunk.
+                    continue 'outer;
+                }
+                Err(e) => {
+                    if transient_retries < 3 {
+                        let delay_ms = 300u64 * (1u64 << transient_retries);
+                        transient_retries += 1;
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                            _ = notify.notified() => {}
+                        }
+                        continue 'outer;
+                    }
+                    let (lock, cvar) = &*shared;
+                    let mut state = lock.lock().unwrap();
+                    state.error = Some(format!("HTTP body read error: {}", e));
+                    cvar.notify_all();
+                    break 'outer;
                 }
             }
-            if state.priority_chunk == Some(chunk_idx) {
-                state.priority_chunk = None;
-            }
-            if let Some(total) = state.total_len {
-                let total_chunks = total.div_ceil(CHUNK_SIZE);
-                if state.chunks.len() as u64 >= total_chunks {
-                    state.finished_all = true;
-                }
-            }
-            cvar.notify_all();
         }
     }
 }
@@ -660,27 +721,38 @@ mod tests {
     async fn spawn_range_test_server(
         body: Vec<u8>,
         fail_first_offset: Option<u64>,
-    ) -> (String, String, tokio::task::JoinHandle<()>) {
+        max_response_bytes: Option<usize>,
+    ) -> (
+        String,
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let bad_url = format!("http://{}/bad", addr);
         let good_url = format!("http://{}/good", addr);
+        let req_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let req_count_srv = Arc::clone(&req_count);
         let handle = tokio::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else {
                     break;
                 };
                 let body = body.clone();
+                let req_count_conn = Arc::clone(&req_count_srv);
                 tokio::spawn(async move {
                     let mut buf = [0u8; 2048];
                     let n = sock.read(&mut buf).await.unwrap_or(0);
                     if n == 0 {
                         return;
                     }
+                    req_count_conn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let req = String::from_utf8_lossy(&buf[..n]);
                     let first_line = req.lines().next().unwrap_or("");
                     let is_bad = first_line.contains("/bad");
+                    let mut has_range = false;
                     let mut range_start: u64 = 0;
                     let mut range_end: u64 = body.len().saturating_sub(1) as u64;
                     for line in req.lines() {
@@ -688,6 +760,7 @@ mod tests {
                             .strip_prefix("range: bytes=")
                             .or_else(|| line.strip_prefix("Range: bytes="))
                         {
+                            has_range = true;
                             let mut parts = val.trim().split('-');
                             if let Some(s) = parts.next().and_then(|p| p.parse::<u64>().ok()) {
                                 range_start = s;
@@ -703,28 +776,40 @@ mod tests {
                         let _ = sock.write_all(resp.as_bytes()).await;
                         return;
                     }
+                    if let Some(cap) = max_response_bytes {
+                        let capped_end = range_start.saturating_add(cap as u64).saturating_sub(1);
+                        range_end = range_end.min(capped_end);
+                    }
                     let slice = &body[range_start as usize..=range_end as usize];
-                    let hdr = format!(
-                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        range_start,
-                        range_end,
-                        body.len(),
-                        slice.len()
-                    );
+                    let hdr = if has_range || max_response_bytes.is_some() {
+                        format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            range_start,
+                            range_end,
+                            body.len(),
+                            slice.len()
+                        )
+                    } else {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            slice.len()
+                        )
+                    };
                     let _ = sock.write_all(hdr.as_bytes()).await;
                     let _ = sock.write_all(slice).await;
                 });
             }
         });
-        (bad_url, good_url, handle)
+        (bad_url, good_url, req_count, handle)
     }
 
     #[tokio::test]
     async fn download_refreshes_stream_on_403_at_nonzero_offset() {
         let total = (CHUNK_SIZE as usize) + 1024;
         let data: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
-        let (bad_url, good_url, server) =
-            spawn_range_test_server(data.clone(), Some(CHUNK_SIZE)).await;
+        let (bad_url, good_url, _reqs, server) =
+            spawn_range_test_server(data.clone(), Some(CHUNK_SIZE), Some(CHUNK_SIZE as usize))
+                .await;
         let cache = Arc::new(ChunkedRangeCache::new(Some(total as u64)));
         let refreshed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let refreshed_cb = Arc::clone(&refreshed);
@@ -757,7 +842,8 @@ mod tests {
     async fn download_refreshes_stream_on_403_at_offset_zero() {
         let total = 2048usize;
         let data: Vec<u8> = (0..total).map(|i| (i % 199) as u8).collect();
-        let (bad_url, good_url, server) = spawn_range_test_server(data.clone(), Some(0)).await;
+        let (bad_url, good_url, _reqs, server) =
+            spawn_range_test_server(data.clone(), Some(0), None).await;
         let cache = Arc::new(ChunkedRangeCache::new(Some(total as u64)));
         let refreshed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let refreshed_cb = Arc::clone(&refreshed);
@@ -783,6 +869,29 @@ mod tests {
 
         assert_eq!(refreshed.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(cache.stats().2.is_none(), "expected no error after refresh");
+        assert_eq!(cache.assemble_complete_bytes(), Some(data));
+    }
+
+    #[tokio::test]
+    async fn download_streams_entire_body_in_single_request() {
+        let total = (CHUNK_SIZE as usize) * 2 + 123;
+        let data: Vec<u8> = (0..total).map(|i| (i % 241) as u8).collect();
+        let (_bad_url, good_url, reqs, server) =
+            spawn_range_test_server(data.clone(), None, None).await;
+        let cache = Arc::new(ChunkedRangeCache::new(Some(total as u64)));
+
+        download_chunks_task(
+            reqwest::Client::new(),
+            good_url,
+            Arc::clone(&cache.shared),
+            Arc::clone(&cache.notify),
+            None,
+        )
+        .await;
+        server.abort();
+
+        assert_eq!(reqs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(cache.stats().2.is_none(), "expected no error");
         assert_eq!(cache.assemble_complete_bytes(), Some(data));
     }
 }

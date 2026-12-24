@@ -267,6 +267,22 @@ impl AuthStore {
             }
         }
 
+        // Recover from `.ytdlp-cookies.txt` (on Windows <= v0.1.16, missing
+        // `windows-native` keyring caused `auth-cookies.txt` to be deleted
+        // while the runtime cookie file stayed on disk).
+        let runtime_path = self.ytdlp_runtime_cookie_path();
+        if let Ok(runtime) = fs::read_to_string(&runtime_path) {
+            if !runtime.trim().is_empty() {
+                let meta = self.load_meta();
+                let (provider, browser, account_name) = match meta {
+                    Some(m) => (m.provider, m.browser, m.account_name),
+                    None => (AuthProvider::CookiesFile, None, None),
+                };
+                let _ = self.save_netscape_cookies(&runtime, provider, browser, account_name);
+                return Some(runtime);
+            }
+        }
+
         None
     }
 
@@ -389,6 +405,44 @@ mod tests {
 
         let _ = fs::remove_file(store.secrets_path());
         assert!(!store.load_secrets().has_any());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auth_store_recovers_from_runtime_cookie_file() {
+        let dir =
+            std::env::temp_dir().join(format!("llm-auth-recover-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let store = AuthStore::with_dir_file_only(dir.clone());
+
+        let sample = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tdummy\n";
+        fs::write(store.ytdlp_runtime_cookie_path(), sample).unwrap();
+
+        let meta = AuthMeta {
+            provider: AuthProvider::WebViewLogin,
+            browser: Some("WebViewLogin".to_string()),
+            account_name: Some("Recovered User".to_string()),
+            updated_at_epoch: 12345,
+            backend: AuthStorageBackend::Keyring,
+        };
+        fs::write(
+            store.meta_path(),
+            serde_json::to_vec_pretty(&meta).unwrap(),
+        )
+        .unwrap();
+
+        assert!(!store.private_cookie_path().exists());
+        let loaded = store.load_netscape_cookies();
+        assert_eq!(loaded.as_deref(), Some(sample));
+        assert!(store.private_cookie_path().exists());
+
+        let migrated_meta = store.load_meta().unwrap();
+        assert_eq!(migrated_meta.provider, AuthProvider::WebViewLogin);
+        assert_eq!(migrated_meta.browser.as_deref(), Some("WebViewLogin"));
+        assert_eq!(migrated_meta.account_name.as_deref(), Some("Recovered User"));
+        assert_eq!(migrated_meta.backend, AuthStorageBackend::PrivateFile);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

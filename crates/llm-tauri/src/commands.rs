@@ -2567,9 +2567,12 @@ pub fn discord_status(state: State<'_, Arc<TauriAppState>>) -> Value {
     json!({ "status": status })
 }
 
-#[tauri::command(async)]
-pub fn auth_get_status(state: State<'_, Arc<TauriAppState>>) -> AuthStatusResponse {
-    state.auth_status()
+#[tauri::command]
+pub async fn auth_get_status(
+    state: State<'_, Arc<TauriAppState>>,
+) -> Result<AuthStatusResponse, String> {
+    state.wait_for_auth_ready().await;
+    Ok(state.auth_status())
 }
 
 #[tauri::command(async)]
