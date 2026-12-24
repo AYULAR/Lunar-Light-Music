@@ -990,6 +990,13 @@ impl AudioEngine {
         }
     }
 
+    pub fn is_paused_intent(&self) -> bool {
+        let st = self.state.lock().unwrap();
+        st.session
+            .as_ref()
+            .is_some_and(|s| s.metrics.paused.load(Ordering::Relaxed))
+    }
+
     pub fn seek(&self, target_secs: f64) {
         if !target_secs.is_finite() {
             return;

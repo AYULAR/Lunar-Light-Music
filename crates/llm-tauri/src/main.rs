@@ -773,6 +773,7 @@ fn main() {
                     // Emit player-state immediately on state change, otherwise low-frequency sync.
                     let status_code = match snap.status {
                         PlaybackStatus::Idle => 0,
+                        PlaybackStatus::Loading if state_arc.engine.is_paused_intent() => 6,
                         PlaybackStatus::Loading => 1,
                         PlaybackStatus::Playing => 2,
                         PlaybackStatus::Paused => 3,

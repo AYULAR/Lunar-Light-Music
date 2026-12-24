@@ -292,7 +292,8 @@ impl TauriAppState {
             RepeatMode::One => "Repeat one",
         };
         let liked = !video_id.is_empty() && g.liked_ids.contains(video_id);
-        let loading = matches!(snap.status, PlaybackStatus::Loading);
+        let paused_intent = self.engine.is_paused_intent();
+        let loading = matches!(snap.status, PlaybackStatus::Loading) && !paused_intent;
         let paused = snap.status != PlaybackStatus::Playing;
         let error_msg = match &snap.status {
             PlaybackStatus::Error(e) => Some(e.clone()),

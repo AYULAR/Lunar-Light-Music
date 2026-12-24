@@ -7,7 +7,8 @@ use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use symphonia::core::io::MediaSource;
 use tokio::sync::Notify;
 
-pub const CHUNK_SIZE: u64 = 512 * 1024; // 512 KiB per Range request
+pub const CHUNK_SIZE: u64 = 512 * 1024; // 512 KiB per cache block
+pub const STREAM_WINDOW_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB bounded Range request (bypasses googlevideo open-GET throttling)
 pub const MAX_IN_MEMORY_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB cap for in-memory chunk buffers
 
 pub struct CacheState {
@@ -251,13 +252,16 @@ pub async fn download_chunks_task(
             }
         }
 
-        // Issue a single open-ended streaming request instead of per-512KiB
-        // Range requests, which frequently trigger HTTP 403s on googlevideo.com.
-        let req = if start == 0 {
-            http.get(&url)
-        } else {
-            http.get(&url).header(RANGE, format!("bytes={}-", start))
+        // Issue a bounded 2 MiB Range request to bypass YouTube googlevideo's
+        // open-ended GET throttling (~32 KiB/s) while keeping request count low.
+        let end = match total_len {
+            Some(total) if total > 0 => (start + STREAM_WINDOW_BYTES - 1).min(total - 1),
+            _ => start + STREAM_WINDOW_BYTES - 1,
         };
+        let window_len = end - start + 1;
+        let req = http
+            .get(&url)
+            .header(RANGE, format!("bytes={}-{}", start, end));
 
         let mut resp = match req.send().await {
             Ok(r) => r,
@@ -282,7 +286,7 @@ pub async fn download_chunks_task(
         let status = resp.status();
         if status.as_u16() == 403 {
             const MAX_403_REFRESHES: u32 = 4;
-            if same_url_403_retries == 0 {
+            if same_url_403_retries == 0 && (refresher.is_none() || start > 0) {
                 same_url_403_retries += 1;
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_millis(250)) => {}
@@ -294,10 +298,12 @@ pub async fn download_chunks_task(
                 if refresh_count < MAX_403_REFRESHES {
                     refresh_count += 1;
                     same_url_403_retries = 0;
-                    let delay_ms = 200u64 * u64::from(refresh_count);
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
-                        _ = notify.notified() => {}
+                    if refresh_count > 1 {
+                        let delay_ms = 200u64 * u64::from(refresh_count - 1);
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                            _ = notify.notified() => {}
+                        }
                     }
                     if shared.0.lock().unwrap().cancelled {
                         break;
@@ -421,6 +427,7 @@ pub async fn download_chunks_task(
         };
         let mut pending: Vec<u8> = Vec::with_capacity(CHUNK_SIZE as usize);
         let chunk_sz = CHUNK_SIZE as usize;
+        let mut window_bytes_read: u64 = 0;
 
         loop {
             let next_piece = tokio::select! {
@@ -444,6 +451,7 @@ pub async fn download_chunks_task(
 
             match next_piece {
                 Ok(Some(bytes)) => {
+                    window_bytes_read += bytes.len() as u64;
                     pending.extend_from_slice(&bytes);
                     while pending.len() >= chunk_sz {
                         let tail = pending.split_off(chunk_sz);
@@ -481,10 +489,11 @@ pub async fn download_chunks_task(
                                 cur_chunk_idx * CHUNK_SIZE + tail_len >= t
                                     || state.chunks.len() as u64 >= t.div_ceil(CHUNK_SIZE)
                             }
-                            None => {
+                            None if status.as_u16() == 200 || window_bytes_read < window_len => {
                                 state.total_len = Some(cur_chunk_idx * CHUNK_SIZE + tail_len);
                                 true
                             }
+                            None => false,
                         };
                     if reached_end {
                         state.finished_all = true;
@@ -892,6 +901,29 @@ mod tests {
         server.abort();
 
         assert_eq!(reqs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(cache.stats().2.is_none(), "expected no error");
+        assert_eq!(cache.assemble_complete_bytes(), Some(data));
+    }
+
+    #[tokio::test]
+    async fn download_streams_across_multiple_bounded_windows() {
+        let total = (STREAM_WINDOW_BYTES as usize) + 12345;
+        let data: Vec<u8> = (0..total).map(|i| (i % 239) as u8).collect();
+        let (_bad_url, good_url, reqs, server) =
+            spawn_range_test_server(data.clone(), None, None).await;
+        let cache = Arc::new(ChunkedRangeCache::new(Some(total as u64)));
+
+        download_chunks_task(
+            reqwest::Client::new(),
+            good_url,
+            Arc::clone(&cache.shared),
+            Arc::clone(&cache.notify),
+            None,
+        )
+        .await;
+        server.abort();
+
+        assert_eq!(reqs.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert!(cache.stats().2.is_none(), "expected no error");
         assert_eq!(cache.assemble_complete_bytes(), Some(data));
     }

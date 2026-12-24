@@ -246,6 +246,16 @@ fn apply_auth_jar(
 
 #[tauri::command(async)]
 pub fn player_toggle(state: State<'_, Arc<TauriAppState>>) {
+    let snap = state.engine.snapshot();
+    if matches!(
+        snap.status,
+        llm_core::PlaybackStatus::Error(_) | llm_core::PlaybackStatus::Ended
+    ) {
+        if let Some(track) = snap.current_track {
+            state.play_track(track);
+            return;
+        }
+    }
     state.engine.play_or_pause();
 }
 

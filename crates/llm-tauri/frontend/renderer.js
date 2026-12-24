@@ -1892,7 +1892,11 @@ function showToast(s) {
 
 window.lunar.onState((s) => {
   if (!s) return;
-  if (pendingOptimisticId && Date.now() - pendingOptimisticAt > 8000) {
+  if (
+    pendingOptimisticId &&
+    !(s.videoId === pendingOptimisticId && s.loading) &&
+    Date.now() - pendingOptimisticAt > 8000
+  ) {
     pendingOptimisticId = '';
   }
   const prevVideoIdForState = currentVideoId;
@@ -2022,17 +2026,19 @@ window.lunar.onState((s) => {
   }
 
   const playing = !s.paused && !s.isAd;
-  if (pendingOptimisticId && s.videoId === pendingOptimisticId && !s.paused) {
-    currentTrackKind = pendingOptimisticKind || currentTrackKind;
+  const backendLoading = !!s.loading && !s.error;
+  if (pendingOptimisticId && s.videoId === pendingOptimisticId && !backendLoading) {
+    if (!s.error) currentTrackKind = pendingOptimisticKind || currentTrackKind;
     pendingOptimisticId = '';
   }
-  const playingForUi = playing || !!(pendingOptimisticId && s.videoId === pendingOptimisticId);
+  const isLoading = !playing && !s.error && (backendLoading || staleForPending);
+  const playingForUi = playing || isLoading;
   document.body.classList.toggle('playing', playingForUi);
   viz.setPlaying(isPlayingState);
   currentPlaybackHasError = !!s.error;
   els.status.textContent = s.error
     ? `エラー: ${s.error}`
-    : (s.isAd ? '広告を再生中' : (playing ? '再生中' : (pendingOptimisticId && s.videoId === pendingOptimisticId ? '読み込み中' : '一時停止中')));
+    : (s.isAd ? '広告を再生中' : (playing ? '再生中' : (isLoading ? '読み込み中' : '一時停止中')));
   els.shuffleBtn.classList.toggle('active', !!s.shuffleActive);
   setRepeatMode(els.repeatBtn, s.repeatLabel);
   els.barShuffle.classList.toggle('active', !!s.shuffleActive);
