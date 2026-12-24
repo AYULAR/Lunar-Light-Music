@@ -39,7 +39,7 @@ const $ = (id) => document.getElementById(id);
 const els = {
   title: $('trackTitle'), titleInner: $('trackTitleInner'), artist: $('trackArtist'), album: $('trackAlbum'),
   art: $('art'), artFrame: $('artFrame'), artStage: $('artStage'),
-  playBtn: $('playBtn'),
+  playBtn: $('playBtn'), prevBtn: $('prevBtn'), nextBtn: $('nextBtn'),
   seek: $('seek'), curTime: $('curTime'), durTime: $('durTime'),
   volume: $('volume'), status: $('statusText'),
   shuffleBtn: $('shuffleBtn'), repeatBtn: $('repeatBtn'),
@@ -354,7 +354,9 @@ function applyWindowOpacity(val) {
   const num = Number(val);
   const clamped = Number.isFinite(num) ? Math.max(0.25, Math.min(1, num)) : 1;
   document.documentElement.style.setProperty('--win-opacity', String(clamped));
+  document.documentElement.style.backgroundColor = clamped < 0.995 ? 'transparent' : '';
   document.body.classList.toggle('win-transparent', clamped < 0.995);
+  try { localStorage.setItem('lunar-win-opacity', String(clamped)); } catch {}
 }
 const refreshAmbientClock = startAmbientClock(
   document.getElementById('ambientTime'),
@@ -1497,9 +1499,9 @@ function refreshShortcutTooltips() {
   };
   setTip(els.playBtn, '再生 / 一時停止', 'toggle');
   setTip(els.miniPlay, '再生 / 一時停止', 'toggle');
-  setTip(prevBtnEl, '前へ', 'prev');
+  setTip(els.prevBtn, '前へ', 'prev');
   setTip(els.miniPrev, '前へ', 'prev');
-  setTip(nextBtnEl, '次へ', 'next');
+  setTip(els.nextBtn, '次へ', 'next');
   setTip(els.miniNext, '次へ', 'next');
   setTip(els.queueBtn, 'キュー', 'queue');
   setTip(els.barQueue, 'キュー', 'queue');
@@ -1834,8 +1836,8 @@ queuePanel.bindEvents();
 
 const playerControls = createPlayerControls({
   els,
-  prevBtnEl: $('prevBtn'),
-  nextBtnEl: $('nextBtn'),
+  prevBtnEl: els.prevBtn,
+  nextBtnEl: els.nextBtn,
   openModal,
   closeModal,
   modalStatus,

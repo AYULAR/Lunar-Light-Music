@@ -170,11 +170,16 @@ impl AuthStore {
             .map_err(|e| format!("Failed to create config dir {:?}: {}", self.config_dir, e))?;
         if self.use_keyring {
             if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, user) {
-                if entry.set_password(content).is_ok() {
-                    // Remove plain fallback file when securely stored in keyring
+                if entry.set_password(content).is_ok()
+                    && entry.get_password().ok().as_deref() == Some(content)
+                {
+                    // Remove plain fallback file only after verifying keyring read-back
                     let _ = fs::remove_file(path);
                     return Ok(AuthStorageBackend::Keyring);
                 }
+                // Falling back to PrivateFile (e.g. blob exceeds OS keyring size limit):
+                // clear any stale keyring entry so it cannot shadow the newer file on load.
+                let _ = entry.delete_credential();
             }
         }
         self.write_private_file(path, content)?;

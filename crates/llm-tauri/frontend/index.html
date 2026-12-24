@@ -26,7 +26,11 @@
   <script>
     try {
       const isLight = localStorage.getItem('lunar-theme') === 'light';
-      document.documentElement.style.backgroundColor = isLight ? '#efedf6' : '#0d0c13';
+      const savedOpacity = Number(localStorage.getItem('lunar-win-opacity'));
+      const isTransparent = Number.isFinite(savedOpacity) && savedOpacity > 0 && savedOpacity < 0.995;
+      if (!isTransparent) {
+        document.documentElement.style.backgroundColor = isLight ? '#efedf6' : '#0d0c13';
+      }
       if (isLight) document.body.classList.add('light');
     } catch {}
     window.__BOOT_T0 = performance.now();
