@@ -1375,6 +1375,20 @@ body.light .modal-field input[type="text"],
 body.light .modal-field textarea,
 body.light .modal-field select,
 body.light .settings-color { background: rgba(34,30,46,.05); color: var(--text); }
+body.light .stats-card,
+body.light .stats-empty {
+  background: rgba(255,255,255,.82);
+  border-color: rgba(34,30,46,.10);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.85), 0 8px 24px rgba(34,30,46,.06);
+}
+body.light #seek::-webkit-slider-thumb {
+  box-shadow: 0 1px 4px rgba(34,30,46,.28), 0 0 0 1px rgba(34,30,46,.12);
+}
+body.light .card-carousel::-webkit-scrollbar-thumb {
+  background: rgba(34,30,46,.22);
+}
+.s-save-note { font-size: 11px; color: var(--accent); margin-left: 6px; white-space: nowrap; }
+.s-save-note.is-error { color: #f87171; }
 body.light .glass-select-trigger:hover { background: rgba(34,30,46,.09); }
 body.light .glass-select-menu {
   background: rgba(255,255,255,.94);

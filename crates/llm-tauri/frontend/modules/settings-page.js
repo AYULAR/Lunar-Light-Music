@@ -150,12 +150,46 @@ export function renderSettingsPage(deps) {
     v.textContent = fmtFn(Number(val));
     inp.addEventListener('input', () => { v.textContent = fmtFn(Number(inp.value)); onInput(Number(inp.value)); });
     r.append(inp, v);
+    return { inp, valEl: v, fmtFn };
+  };
+
+  const attachInlineFeedback = (rowEl) => {
+    const note = document.createElement('span');
+    note.className = 's-val s-save-note';
+    note.hidden = true;
+    rowEl.appendChild(note);
+    let timer = null;
+    return (text, isError = false) => {
+      if (timer) clearTimeout(timer);
+      note.textContent = text;
+      note.classList.toggle('is-error', isError);
+      note.hidden = !text;
+      if (text && !isError) {
+        timer = setTimeout(() => { note.hidden = true; timer = null; }, 2200);
+      }
+    };
   };
 
   const audio = group('オーディオ');
-  toggle(audio, 'イコライザー', st.eqEnabled, (v) => { st.eqEnabled = v; saveSettingsPatch({ eqEnabled: v }); });
-  const presetRow = row(audio, 'プリセット');
-  for (const [label, gains] of [['フラット', [0, 0, 0, 0, 0]], ['低音ブースト', [6, 4, 1, -1, -2]], ['ボーカル', [-2, 1, 4, 3, 1]], ['高音ブースト', [-2, -1, 1, 4, 6]]]) {
+  const eqToggleInp = audio.appendChild(document.createDocumentFragment());
+  void eqToggleInp;
+  toggle(audio, 'イコライザー', st.eqEnabled, (v) => {
+    st.eqEnabled = v;
+    saveSettingsPatch({ eqEnabled: v });
+    syncEqPresetChips();
+  });
+  const eqPresetRow = row(audio, 'プリセット');
+  const EQ_PRESETS = [['フラット', [0, 0, 0, 0, 0]], ['低音ブースト', [6, 4, 1, -1, -2]], ['ボーカル', [-2, 1, 4, 3, 1]], ['高音ブースト', [-2, -1, 1, 4, 6]]];
+  const eqPresetChips = [];
+  const eqSliderRefs = [];
+  const syncEqPresetChips = () => {
+    const gains = Array.isArray(st.eqGains) ? st.eqGains : [0, 0, 0, 0, 0];
+    for (const { btn, presetGains } of eqPresetChips) {
+      const match = !!st.eqEnabled && presetGains.every((g, i) => Number(gains[i] || 0) === g);
+      btn.classList.toggle('active', match);
+    }
+  };
+  for (const [label, gains] of EQ_PRESETS) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'chip';
@@ -164,14 +198,29 @@ export function renderSettingsPage(deps) {
       const tgt = getCurrentSettings() || st;
       tgt.eqGains = [...gains];
       tgt.eqEnabled = true;
+      st.eqGains = [...gains];
+      st.eqEnabled = true;
       saveSettingsPatch({ eqGains: [...gains], eqEnabled: true });
-      rerender();
+      eqSliderRefs.forEach((ref, i) => {
+        ref.inp.value = String(gains[i]);
+        ref.valEl.textContent = ref.fmtFn(gains[i]);
+      });
+      const eqSwitch = eqPresetRow.previousElementSibling && eqPresetRow.previousElementSibling.querySelector('input[type="checkbox"]');
+      if (eqSwitch) eqSwitch.checked = true;
+      syncEqPresetChips();
     });
-    presetRow.appendChild(b);
+    eqPresetChips.push({ btn: b, presetGains: gains });
+    eqPresetRow.appendChild(b);
   }
   ['60 Hz', '230 Hz', '910 Hz', '3.4 kHz', '10 kHz'].forEach((f, i) => {
-    slider(audio, f, -12, 12, 1, st.eqGains[i] || 0, (v) => `${v} dB`, (v) => { st.eqGains[i] = v; saveSettingsPatch({ eqGains: [...st.eqGains] }); });
+    const ref = slider(audio, f, -12, 12, 1, st.eqGains[i] || 0, (v) => `${v} dB`, (v) => {
+      st.eqGains[i] = v;
+      saveSettingsPatch({ eqGains: [...st.eqGains] });
+      syncEqPresetChips();
+    });
+    eqSliderRefs.push(ref);
   });
+  syncEqPresetChips();
   slider(audio, 'プリエンプ', -12, 12, 1, st.preampDb || 0, (v) => `${v} dB`, (v) => { st.preampDb = v; saveSettingsPatch({ preampDb: v }); });
   toggle(audio, 'リミッター', st.limiter, (v) => { st.limiter = v; saveSettingsPatch({ limiter: v }); });
   toggle(audio, '音量を均一化（ラウドネス正規化）', !!st.loudnessNormalize, (v) => { st.loudnessNormalize = v; saveSettingsPatch({ loudnessNormalize: v }); });
@@ -179,6 +228,33 @@ export function renderSettingsPage(deps) {
   const viz = group('ビジュアライザー');
   toggle(viz, 'ビジュアライザー', st.visualizer !== false, (v) => { st.visualizer = v; saveSettingsPatch({ visualizer: v }); applyVisualizer(v); });
   const vizPresetRow = row(viz, 'プリセット');
+  const vizPresetBtns = new Map();
+  const vizColorBtns = new Map();
+  const vizStyleBtns = new Map();
+  const vizCountBtns = new Map();
+  let vizSliderRefs = {};
+  const syncVizControls = () => {
+    const presetKey = st.vizPreset || 'standard';
+    for (const [k, btn] of vizPresetBtns) btn.classList.toggle('active', k === presetKey);
+    const colorMode = st.vizColorMode || 'accent';
+    for (const [m, btn] of vizColorBtns) btn.classList.toggle('active', m === colorMode);
+    const styleMode = st.vizStyle || 'bars';
+    for (const [m, btn] of vizStyleBtns) btn.classList.toggle('active', m === styleMode);
+    const bandCount = st.vizBarCount || 64;
+    for (const [n, btn] of vizCountBtns) btn.classList.toggle('active', n === bandCount);
+    const updateRef = (ref, v) => {
+      if (!ref || v == null) return;
+      ref.inp.value = String(v);
+      ref.valEl.textContent = ref.fmtFn(Number(v));
+    };
+    updateRef(vizSliderRefs.intensity, st.vizIntensity != null ? st.vizIntensity : 0.8);
+    updateRef(vizSliderRefs.sensitivity, st.vizSensitivity != null ? st.vizSensitivity : 1.15);
+    updateRef(vizSliderRefs.response, st.vizResponse != null ? st.vizResponse : 65);
+    updateRef(vizSliderRefs.contrast, st.vizContrast != null ? st.vizContrast : 1.15);
+    updateRef(vizSliderRefs.ceiling, st.vizCeiling != null ? st.vizCeiling : 1.0);
+    updateRef(vizSliderRefs.barHeight, st.vizBarHeight != null ? st.vizBarHeight : 0.26);
+    updateRef(vizSliderRefs.barWidth, st.vizBarWidth != null ? st.vizBarWidth : 0.66);
+  };
   for (const [key, preset] of Object.entries(VIZ_PRESETS)) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -191,8 +267,9 @@ export function renderSettingsPage(deps) {
       saveSettingsPatch({ ...patch, vizPreset: key });
       applyVizParams(st);
       resetVizAutosens();
-      rerender();
+      syncVizControls();
     });
+    vizPresetBtns.set(key, b);
     vizPresetRow.appendChild(b);
   }
   const colorRow = row(viz, 'カラー');
@@ -202,7 +279,13 @@ export function renderSettingsPage(deps) {
     b.dataset.mode = mode;
     b.className = 'chip' + ((st.vizColorMode || 'accent') === mode ? ' active' : '');
     b.textContent = label;
-    b.addEventListener('click', () => { st.vizColorMode = mode; saveSettingsPatch({ vizColorMode: mode }); applyVizParams(st); rerender(); });
+    b.addEventListener('click', () => {
+      st.vizColorMode = mode;
+      saveSettingsPatch({ vizColorMode: mode });
+      applyVizParams(st);
+      syncVizControls();
+    });
+    vizColorBtns.set(mode, b);
     colorRow.appendChild(b);
   }
   const customColorInp = document.createElement('input');
@@ -224,27 +307,40 @@ export function renderSettingsPage(deps) {
     b.type = 'button';
     b.className = 'chip' + ((st.vizStyle || 'bars') === mode ? ' active' : '');
     b.textContent = label;
-    b.addEventListener('click', () => { st.vizStyle = mode; saveSettingsPatch({ vizStyle: mode }); applyVizParams(st); rerender(); });
+    b.addEventListener('click', () => {
+      st.vizStyle = mode;
+      saveSettingsPatch({ vizStyle: mode });
+      applyVizParams(st);
+      syncVizControls();
+    });
+    vizStyleBtns.set(mode, b);
     styleRow.appendChild(b);
   }
   const vizManual = () => {
     st.vizPreset = 'custom';
     vizPresetRow.querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
   };
-  slider(viz, '強さ', 0.2, 1.4, 0.05, st.vizIntensity != null ? st.vizIntensity : 0.8, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizIntensity = v; vizManual(); saveSettingsPatch({ vizIntensity: v, vizPreset: 'custom' }); applyVizIntensity(v); });
-  slider(viz, '感度', 0.5, 2.5, 0.05, st.vizSensitivity != null ? st.vizSensitivity : 1.15, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizSensitivity = v; vizManual(); saveSettingsPatch({ vizSensitivity: v, vizPreset: 'custom' }); applyVizParams(st); });
-  slider(viz, '応答スピード', 0, 100, 1, st.vizResponse != null ? st.vizResponse : 65, (v) => `${Math.round(v)}%`, (v) => { st.vizResponse = v; vizManual(); saveSettingsPatch({ vizResponse: v, vizPreset: 'custom' }); applyVizParams(st); });
-  slider(viz, 'コントラスト', 0.8, 1.8, 0.05, st.vizContrast != null ? st.vizContrast : 1.15, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizContrast = v; vizManual(); saveSettingsPatch({ vizContrast: v, vizPreset: 'custom' }); applyVizParams(st); });
-  slider(viz, '上限', 0.5, 3.0, 0.05, st.vizCeiling != null ? st.vizCeiling : 1.0, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizCeiling = v; vizManual(); saveSettingsPatch({ vizCeiling: v, vizPreset: 'custom' }); applyVizParams(st); });
-  slider(viz, 'バーの高さ', 0.1, 0.45, 0.01, st.vizBarHeight != null ? st.vizBarHeight : 0.26, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizBarHeight = v; vizManual(); saveSettingsPatch({ vizBarHeight: v, vizPreset: 'custom' }); applyVizBars(st.vizBarWidth, v); });
-  slider(viz, 'バーの太さ', 0.3, 1.0, 0.02, st.vizBarWidth != null ? st.vizBarWidth : 0.66, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizBarWidth = v; vizManual(); saveSettingsPatch({ vizBarWidth: v, vizPreset: 'custom' }); applyVizBars(v, st.vizBarHeight); });
+  vizSliderRefs.intensity = slider(viz, '強さ', 0.2, 1.4, 0.05, st.vizIntensity != null ? st.vizIntensity : 0.8, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizIntensity = v; vizManual(); saveSettingsPatch({ vizIntensity: v, vizPreset: 'custom' }); applyVizIntensity(v); });
+  vizSliderRefs.sensitivity = slider(viz, '感度', 0.5, 2.5, 0.05, st.vizSensitivity != null ? st.vizSensitivity : 1.15, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizSensitivity = v; vizManual(); saveSettingsPatch({ vizSensitivity: v, vizPreset: 'custom' }); applyVizParams(st); });
+  vizSliderRefs.response = slider(viz, '応答スピード', 0, 100, 1, st.vizResponse != null ? st.vizResponse : 65, (v) => `${Math.round(v)}%`, (v) => { st.vizResponse = v; vizManual(); saveSettingsPatch({ vizResponse: v, vizPreset: 'custom' }); applyVizParams(st); });
+  vizSliderRefs.contrast = slider(viz, 'コントラスト', 0.8, 1.8, 0.05, st.vizContrast != null ? st.vizContrast : 1.15, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizContrast = v; vizManual(); saveSettingsPatch({ vizContrast: v, vizPreset: 'custom' }); applyVizParams(st); });
+  vizSliderRefs.ceiling = slider(viz, '上限', 0.5, 3.0, 0.05, st.vizCeiling != null ? st.vizCeiling : 1.0, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizCeiling = v; vizManual(); saveSettingsPatch({ vizCeiling: v, vizPreset: 'custom' }); applyVizParams(st); });
+  vizSliderRefs.barHeight = slider(viz, 'バーの高さ', 0.1, 0.45, 0.01, st.vizBarHeight != null ? st.vizBarHeight : 0.26, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizBarHeight = v; vizManual(); saveSettingsPatch({ vizBarHeight: v, vizPreset: 'custom' }); applyVizBars(st.vizBarWidth, v); });
+  vizSliderRefs.barWidth = slider(viz, 'バーの太さ', 0.3, 1.0, 0.02, st.vizBarWidth != null ? st.vizBarWidth : 0.66, (v) => `${Math.round(v * 100)}%`, (v) => { st.vizBarWidth = v; vizManual(); saveSettingsPatch({ vizBarWidth: v, vizPreset: 'custom' }); applyVizBars(v, st.vizBarHeight); });
   const countRow = row(viz, 'バンド数');
   for (const n of [64, 32, 16]) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'chip' + ((st.vizBarCount || 64) === n ? ' active' : '');
     b.textContent = `${n}本`;
-    b.addEventListener('click', () => { st.vizBarCount = n; vizManual(); saveSettingsPatch({ vizBarCount: n, vizPreset: 'custom' }); applyVizBars(st.vizBarWidth, st.vizBarHeight, n); rerender(); });
+    b.addEventListener('click', () => {
+      st.vizBarCount = n;
+      vizManual();
+      saveSettingsPatch({ vizBarCount: n, vizPreset: 'custom' });
+      applyVizBars(st.vizBarWidth, st.vizBarHeight, n);
+      syncVizControls();
+    });
+    vizCountBtns.set(n, b);
     countRow.appendChild(b);
   }
   toggle(audio, '無音をスキップ', !!st.skipSilence, (v) => { st.skipSilence = v; saveSettingsPatch({ skipSilence: v }); });
@@ -347,9 +443,11 @@ export function renderSettingsPage(deps) {
   apiTokenInp.className = 'settings-select';
   apiTokenInp.placeholder = '空欄で認証なし（Pear互換）';
   apiTokenInp.value = st.apiToken || '';
+  const apiTokenNote = attachInlineFeedback(apiTokenRow);
   apiTokenInp.addEventListener('change', () => {
     st.apiToken = apiTokenInp.value.trim();
     saveSettingsPatch({ apiToken: st.apiToken });
+    apiTokenNote('保存しました');
   });
   apiTokenRow.appendChild(apiTokenInp);
   const shortcutsRow = row(general, 'キーボードショートカット');
@@ -420,9 +518,16 @@ export function renderSettingsPage(deps) {
   discordInp.className = 'settings-select';
   discordInp.placeholder = 'DiscordアプリのClient ID（数字）';
   discordInp.value = st.discordClientId || '';
+  const discordNote = attachInlineFeedback(discordRow);
   discordInp.addEventListener('change', () => {
-    st.discordClientId = discordInp.value.trim();
+    const val = discordInp.value.trim();
+    if (val && !/^\d+$/.test(val)) {
+      discordNote('数字のみ入力してください', true);
+      return;
+    }
+    st.discordClientId = val;
     saveSettingsPatch({ discordClientId: st.discordClientId });
+    discordNote('保存しました');
     setTimeout(refreshDiscordStatus, 650);
   });
   discordRow.appendChild(discordInp);
@@ -526,9 +631,11 @@ export function renderSettingsPage(deps) {
   lfmKeyInp.className = 'settings-select';
   lfmKeyInp.placeholder = 'Last.fm API Key';
   lfmKeyInp.value = st.lastfmApiKey || '';
+  const lfmKeyNote = attachInlineFeedback(lfmKeyRow);
   lfmKeyInp.addEventListener('change', () => {
     st.lastfmApiKey = lfmKeyInp.value.trim();
     saveSettingsPatch({ lastfmApiKey: st.lastfmApiKey });
+    lfmKeyNote('保存しました');
   });
   lfmKeyRow.appendChild(lfmKeyInp);
 
@@ -538,9 +645,11 @@ export function renderSettingsPage(deps) {
   lfmSecretInp.className = 'settings-select';
   lfmSecretInp.placeholder = 'Shared Secret';
   lfmSecretInp.value = st.lastfmApiSecret || '';
+  const lfmSecretNote = attachInlineFeedback(lfmSecretRow);
   lfmSecretInp.addEventListener('change', () => {
     st.lastfmApiSecret = lfmSecretInp.value.trim();
     saveSettingsPatch({ lastfmApiSecret: st.lastfmApiSecret });
+    lfmSecretNote('保存しました');
   });
   lfmSecretRow.appendChild(lfmSecretInp);
 

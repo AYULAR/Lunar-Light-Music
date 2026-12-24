@@ -1187,6 +1187,12 @@ function openPlaylistCreateModal(prefillVideoId, prefillMeta) {
     showToast({ title: 'プレイリストを作成しました', artist: title, artwork: (prefillMeta && prefillMeta.thumbnail) || '' });
     refreshPlaylistsUI();
   });
+  titleInp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      if (!createBtn.disabled) createBtn.click();
+    }
+  });
   setTimeout(() => titleInp.focus(), 30);
 }
 async function openPlaylistPicker(item) {
@@ -1292,6 +1298,12 @@ function openPlaylistManageModal() {
     } else {
       status.textContent = `保存できませんでした: ${(res && res.error) || ''}`;
       status.className = 'modal-status error';
+    }
+  });
+  nameInp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      if (!saveBtn.disabled) saveBtn.click();
     }
   });
   const delRow = actionRow(body);
