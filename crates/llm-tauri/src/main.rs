@@ -259,8 +259,12 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     let state = window.state::<Arc<TauriAppState>>();
-                    let close_to_tray = state.inner.lock().unwrap().settings.close_to_tray;
-                    if !state.allow_exit.load(Ordering::Acquire) && close_to_tray {
+                    let (close_to_tray, show_tray_icon) = {
+                        let g = state.inner.lock().unwrap();
+                        (g.settings.close_to_tray, g.settings.show_tray_icon)
+                    };
+                    if !state.allow_exit.load(Ordering::Acquire) && close_to_tray && show_tray_icon
+                    {
                         api.prevent_close();
                         state.save_playback_state_now();
                         let _ = window.hide();
@@ -367,14 +371,16 @@ fn main() {
             if bg_state.inner.lock().unwrap().settings.media_keys {
                 commands::sync_media_key_registration(&handle, true);
             }
-            if let Err(e) = tray::setup_tray(&handle, Arc::clone(&bg_state)) {
-                eprintln!("[llm] System tray setup failed: {}", e);
+            if bg_state.inner.lock().unwrap().settings.show_tray_icon {
+                if let Err(e) = tray::setup_tray(&handle, Arc::clone(&bg_state)) {
+                    eprintln!("[llm] System tray setup failed: {}", e);
+                }
             }
 
             // Safety net: ensure main window becomes visible even if frontend script fails early.
             let show_handle = handle.clone();
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(600));
+                std::thread::sleep(Duration::from_millis(1000));
                 if let Some(win) = show_handle.get_webview_window("main") {
                     if !win.is_visible().unwrap_or(true) {
                         let _ = win.show();

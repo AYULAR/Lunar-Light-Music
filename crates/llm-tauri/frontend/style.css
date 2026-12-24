@@ -173,7 +173,8 @@ button { font: inherit; color: var(--text); cursor: pointer; user-select: none; 
 .glass-btn:disabled { opacity: .45; cursor: default; transform: none; }
 .glass-btn .icon { width: 15px; height: 15px; fill: currentColor; }
 #queueBtn .icon, #lyricsBtn .icon { width: 17px; height: 17px; }
-.view-actions .glass-btn { height: 38px; padding: 0 15px; font-size: 13.5px; }
+.view-actions .glass-btn { height: 38px; width: 54px; padding: 0; justify-content: center; font-size: 13.5px; }
+.view-actions .glass-btn.on { width: auto; min-width: 54px; padding: 0 12px; white-space: nowrap; }
 .view-actions .glass-btn .icon { width: 18px; height: 18px; }
 .view-actions #queueBtn .icon, .view-actions #lyricsBtn .icon { width: 20px; height: 20px; }
 .view-actions #playerDownloadBtn .icon, .view-actions #sleepBtn .icon { width: 20px; height: 20px; }
@@ -330,7 +331,7 @@ input[type="range"] { background: transparent; cursor: pointer; }
   border: 0; display: grid; place-items: center; border-radius: 50%;
   transition: transform .18s var(--ease-out), background .25s ease, box-shadow .25s ease;
 }
-.ghost-btn { width: 44px; height: 44px; background: transparent; color: var(--text); }
+.ghost-btn { width: 44px; height: 44px; padding: 0; background: transparent; color: var(--text); }
 .ghost-btn:hover { background: rgba(255,255,255,.12); transform: translateY(-1px); }
 .ghost-btn:active { transform: scale(.94); }
 .ghost-btn svg { width: 21px; height: 21px; fill: currentColor; }
@@ -424,9 +425,6 @@ body.expand-player-actions .view-actions-more { display: contents; }
 body.expand-player-actions #playerMoreBtn { display: none; }
 body.expand-player-actions #playerMoreMenu,
 body.expand-player-actions #playerMoreMenu[hidden] { display: contents !important; }
-body.expand-player-actions #playerMoreMenu .glass-btn {
-  width: auto; min-width: 40px; padding: 0 11px;
-}
 body.expand-player-actions #playerMoreMenu .glass-btn:hover { transform: translateY(-1px); }
 .ghost-btn.active { color: var(--accent); background: rgba(var(--accent-rgb), .18); border-color: rgba(var(--accent-rgb), .45); }
 .filter-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
@@ -1088,9 +1086,10 @@ body.light .settings-group {
 .setting-row .s-val { width: 66px; flex: none; font-size: 12.5px; color: var(--sub); font-variant-numeric: tabular-nums; }
 /* Long paths shrink with ellipsis instead of overflowing the row/button. */
 .setting-row .dl-path {
-  flex: 1 1 auto; width: auto; min-width: 0; overflow: hidden;
+  flex: 0 1 auto; width: auto; max-width: 360px; min-width: 0; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap;
 }
+.setting-row .chip, .setting-row .glass-btn { flex: none; white-space: nowrap; }
 .setting-row--block { flex-direction: column; align-items: stretch; gap: 8px; }
 .setting-row--block .s-label { width: auto; }
 .setting-row--block .s-val,
@@ -1130,7 +1129,7 @@ body.light .auth-diag-chip {
 
 /* ---------- mini mode ---------- */
 .mini-pin-btn { display: none; }
-body.mini-mode .mini-pin-btn { display: inline-flex; }
+body.mini-mode .mini-pin-btn { display: grid; place-items: center; padding: 0; }
 body.mini-mode #sidebar, body.mini-mode #toolbar, body.mini-mode #playerView, body.mini-mode #sidePanel { display: none !important; }
 body.mini-mode #appShell { height: 100vh; }
 body.mini-mode #mainCol { height: 100vh; }

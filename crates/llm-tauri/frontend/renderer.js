@@ -2529,6 +2529,34 @@ if (startView === 'library') {
   openPage(greeting(), () => window.lunar.getHome(), { kind: 'home', push: false });
 }
 
+let __windowShownOnce = false;
+let __settingsReady = false;
+let __loadReady = document.readyState === 'complete';
+function tryRevealWindow() {
+  if (__windowShownOnce || !__settingsReady || !__loadReady) return;
+  __windowShownOnce = true;
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      setTimeout(() => {
+        traceMark('first paint gate +' + bootMs() + 'ms');
+        if (window.lunar && typeof window.lunar.showWindow === 'function') {
+          window.lunar.showWindow().catch(() => {});
+        }
+      }, 50);
+    });
+  });
+}
+if (!__loadReady) {
+  window.addEventListener('load', () => {
+    __loadReady = true;
+    tryRevealWindow();
+  }, { once: true });
+  setTimeout(() => {
+    __loadReady = true;
+    tryRevealWindow();
+  }, 300);
+}
+
 window.lunar.getSettings().then((st) => {
   applyAllSettings(st);
   decideSplash(st);
@@ -2539,17 +2567,9 @@ window.lunar.getSettings().then((st) => {
   if (st && typeof st.miniAlwaysOnTop === 'boolean') {
     windowChrome.applyPinUi(st.miniAlwaysOnTop);
   }
-}).catch(() => { decideSplash(null); });
-
-let __windowShownOnce = false;
-requestAnimationFrame(() => {
-  requestAnimationFrame(() => {
-    traceMark('first paint gate +' + bootMs() + 'ms');
-    if (!__windowShownOnce && window.lunar && typeof window.lunar.showWindow === 'function') {
-      __windowShownOnce = true;
-      window.lunar.showWindow().catch(() => {});
-    }
-  });
+}).catch(() => { decideSplash(null); }).finally(() => {
+  __settingsReady = true;
+  tryRevealWindow();
 });
 
 /* Small handle for automated UI simulation/verification. */

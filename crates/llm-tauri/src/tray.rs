@@ -109,3 +109,23 @@ pub fn setup_tray(app: &tauri::AppHandle, state: Arc<TauriAppState>) -> tauri::R
 
     Ok(())
 }
+
+pub fn set_tray_visible(
+    app: &tauri::AppHandle,
+    state: Arc<TauriAppState>,
+    visible: bool,
+) -> tauri::Result<()> {
+    if visible {
+        if let Some(tray) = app.tray_by_id(TRAY_ID) {
+            let _ = tray.set_visible(true);
+        } else {
+            setup_tray(app, state)?;
+        }
+    } else {
+        if let Some(tray) = app.remove_tray_by_id(TRAY_ID) {
+            let _ = tray.set_visible(false);
+        }
+        show_main_window(app);
+    }
+    Ok(())
+}

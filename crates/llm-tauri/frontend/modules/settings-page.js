@@ -427,6 +427,7 @@ export function renderSettingsPage(deps) {
   codecRow.appendChild(codecSelect.el);
   toggle(general, '曲切り替え時にOS通知', !!st.notifyOnTrackChange, (v) => { st.notifyOnTrackChange = v; saveSettingsPatch({ notifyOnTrackChange: v }); });
   toggle(general, 'メディアキー（アプリ外でも有効）', !!st.mediaKeys, (v) => { st.mediaKeys = v; saveSettingsPatch({ mediaKeys: v }); });
+  toggle(general, 'システムトレイにアイコンを表示', st.showTrayIcon !== false, (v) => { st.showTrayIcon = v; saveSettingsPatch({ showTrayIcon: v }); });
   toggle(general, 'ウィンドウを閉じたときにトレイに格納', !!st.closeToTray, (v) => { st.closeToTray = v; saveSettingsPatch({ closeToTray: v }); });
   const outDevRow = row(general, '出力デバイス');
   const outDevWrap = document.createElement('div');
@@ -478,6 +479,93 @@ export function renderSettingsPage(deps) {
   outDevWrap.appendChild(outDevRefreshBtn);
   outDevRow.appendChild(outDevWrap);
   refreshOutputDevices();
+  toggle(general, '「Unofficial client」表記', st.showUnofficialNote !== false, (v) => { st.showUnofficialNote = v; saveSettingsPatch({ showUnofficialNote: v }); applyUnofficialNote(v); });
+  toggle(general, '時計表示（拡大プレイヤー／シアター）', st.showAmbientClock !== false, (v) => { st.showAmbientClock = v; saveSettingsPatch({ showAmbientClock: v }); applyAmbientClock(v); });
+  toggle(general, '拡大プレイヤーの操作を三点メニューに畳まない', st.expandPlayerActions === true, (v) => { st.expandPlayerActions = v; saveSettingsPatch({ expandPlayerActions: v }); applyExpandPlayerActions(v); });
+  toggle(general, '月齢表示（サイドバー）', st.showMoonPhase === true, (v) => { st.showMoonPhase = v; saveSettingsPatch({ showMoonPhase: v }); applyMoonPhase(v); });
+  toggle(general, 'APIサーバー（127.0.0.1 / Pear互換 /api/v1）', !!st.apiEnabled, (v) => { st.apiEnabled = v; saveSettingsPatch({ apiEnabled: v }); });
+  const apiPortRow = row(general, 'APIポート');
+  const presetPorts = [26538, 26539, 8080, 8765, 9000, 10000];
+  const portOptions = presetPorts.map((p) => ({
+    value: String(p),
+    label: p === 26538 ? '26538（Pear互換・既定）' : String(p)
+  }));
+  if (st.apiPort && !presetPorts.includes(Number(st.apiPort))) {
+    portOptions.push({ value: String(st.apiPort), label: String(st.apiPort) });
+  }
+  const apiPortSelect = createGlassSelect({
+    options: portOptions,
+    value: String(st.apiPort || 26538),
+    ariaLabel: 'APIポート',
+    onChange: (val) => { st.apiPort = Number(val); saveSettingsPatch({ apiPort: st.apiPort }); }
+  });
+  apiPortRow.appendChild(apiPortSelect.el);
+  const apiTokenRow = row(general, 'APIトークン（任意）');
+  const apiTokenInp = document.createElement('input');
+  apiTokenInp.type = 'password';
+  apiTokenInp.className = 'settings-select';
+  apiTokenInp.placeholder = '空欄で認証なし（Pear互換）';
+  apiTokenInp.value = st.apiToken || '';
+  const apiTokenNote = attachInlineFeedback(apiTokenRow);
+  apiTokenInp.addEventListener('change', () => {
+    st.apiToken = apiTokenInp.value.trim();
+    saveSettingsPatch({ apiToken: st.apiToken });
+    apiTokenNote('保存しました');
+  });
+  apiTokenRow.appendChild(apiTokenInp);
+  const shortcutsRow = row(general, 'キーボードショートカット');
+  const shortcutsBtn = document.createElement('button');
+  shortcutsBtn.type = 'button';
+  shortcutsBtn.className = 'chip';
+  shortcutsBtn.textContent = '一覧を表示';
+  shortcutsBtn.addEventListener('click', () => openShortcutsModal());
+  shortcutsRow.appendChild(shortcutsBtn);
+  toggle(general, '歌詞を自動で追従スクロール', st.lyricsAutoScroll !== false, (v) => { st.lyricsAutoScroll = v; saveSettingsPatch({ lyricsAutoScroll: v }); });
+  slider(general, '歌詞のフォントサイズ', 12, 22, 1, st.lyricsFontSize || 15, (v) => `${v}px`, (v) => { st.lyricsFontSize = v; applyLyricsSize(v); saveSettingsPatch({ lyricsFontSize: v }); });
+  const accentRow = row(general, 'アクセントカラー（手動）');
+  const colorInp = document.createElement('input');
+  colorInp.type = 'color';
+  colorInp.className = 'settings-color';
+  colorInp.value = st.accentColor || '#a78bfa';
+  colorInp.addEventListener('input', () => {
+    st.accentColor = colorInp.value;
+    const cs = getCurrentSettings();
+    if (cs) cs.accentColor = colorInp.value;
+    applyManualAccent(colorInp.value);
+    saveSettingsPatch({ accentColor: colorInp.value });
+  });
+  const accentReset = document.createElement('button');
+  accentReset.type = 'button';
+  accentReset.className = 'chip';
+  accentReset.textContent = '自動に戻す';
+  accentReset.addEventListener('click', () => {
+    st.accentColor = '';
+    const cs = getCurrentSettings();
+    if (cs) cs.accentColor = '';
+    saveSettingsPatch({ accentColor: '' });
+    const art = getCurrentArtwork();
+    if (art) applyAccentFromArtwork(art);
+  });
+  accentRow.append(colorInp, accentReset);
+  const dlRow = row(general, 'ダウンロード先');
+  const dlLabel = document.createElement('span');
+  dlLabel.className = 's-val dl-path';
+  dlLabel.textContent = st.downloadDir || 'ミュージック / LunarMusic（既定）';
+  dlLabel.title = st.downloadDir || '';
+  const dlBtn = document.createElement('button');
+  dlBtn.type = 'button';
+  dlBtn.className = 'chip';
+  dlBtn.textContent = 'フォルダを選択';
+  dlBtn.addEventListener('click', async () => {
+    const res = await pickDownloadDir().catch(() => null);
+    if (res && res.ok) {
+      st.downloadDir = res.dir;
+      saveSettingsPatch({ downloadDir: res.dir });
+      dlLabel.textContent = res.dir;
+      dlLabel.title = res.dir;
+    }
+  });
+  dlRow.append(dlLabel, dlBtn);
 
   const cacheGroup = group('音声キャッシュ・設定バックアップ');
   const cacheStatsRow = row(cacheGroup, 'キャッシュ使用量');
@@ -584,93 +672,6 @@ export function renderSettingsPage(deps) {
   backupWrap.appendChild(exportBtn);
   backupWrap.appendChild(importBtn);
   backupRow.appendChild(backupWrap);
-  toggle(general, '「Unofficial client」表記', st.showUnofficialNote !== false, (v) => { st.showUnofficialNote = v; saveSettingsPatch({ showUnofficialNote: v }); applyUnofficialNote(v); });
-  toggle(general, '時計表示（拡大プレイヤー／シアター）', st.showAmbientClock !== false, (v) => { st.showAmbientClock = v; saveSettingsPatch({ showAmbientClock: v }); applyAmbientClock(v); });
-  toggle(general, '拡大プレイヤーの操作を三点メニューに畳まない', st.expandPlayerActions === true, (v) => { st.expandPlayerActions = v; saveSettingsPatch({ expandPlayerActions: v }); applyExpandPlayerActions(v); });
-  toggle(general, '月齢表示（サイドバー）', st.showMoonPhase === true, (v) => { st.showMoonPhase = v; saveSettingsPatch({ showMoonPhase: v }); applyMoonPhase(v); });
-  toggle(general, 'APIサーバー（127.0.0.1 / Pear互換 /api/v1）', !!st.apiEnabled, (v) => { st.apiEnabled = v; saveSettingsPatch({ apiEnabled: v }); });
-  const apiPortRow = row(general, 'APIポート');
-  const presetPorts = [26538, 26539, 8080, 8765, 9000, 10000];
-  const portOptions = presetPorts.map((p) => ({
-    value: String(p),
-    label: p === 26538 ? '26538（Pear互換・既定）' : String(p)
-  }));
-  if (st.apiPort && !presetPorts.includes(Number(st.apiPort))) {
-    portOptions.push({ value: String(st.apiPort), label: String(st.apiPort) });
-  }
-  const apiPortSelect = createGlassSelect({
-    options: portOptions,
-    value: String(st.apiPort || 26538),
-    ariaLabel: 'APIポート',
-    onChange: (val) => { st.apiPort = Number(val); saveSettingsPatch({ apiPort: st.apiPort }); }
-  });
-  apiPortRow.appendChild(apiPortSelect.el);
-  const apiTokenRow = row(general, 'APIトークン（任意）');
-  const apiTokenInp = document.createElement('input');
-  apiTokenInp.type = 'password';
-  apiTokenInp.className = 'settings-select';
-  apiTokenInp.placeholder = '空欄で認証なし（Pear互換）';
-  apiTokenInp.value = st.apiToken || '';
-  const apiTokenNote = attachInlineFeedback(apiTokenRow);
-  apiTokenInp.addEventListener('change', () => {
-    st.apiToken = apiTokenInp.value.trim();
-    saveSettingsPatch({ apiToken: st.apiToken });
-    apiTokenNote('保存しました');
-  });
-  apiTokenRow.appendChild(apiTokenInp);
-  const shortcutsRow = row(general, 'キーボードショートカット');
-  const shortcutsBtn = document.createElement('button');
-  shortcutsBtn.type = 'button';
-  shortcutsBtn.className = 'chip';
-  shortcutsBtn.textContent = '一覧を表示';
-  shortcutsBtn.addEventListener('click', () => openShortcutsModal());
-  shortcutsRow.appendChild(shortcutsBtn);
-  toggle(general, '歌詞を自動で追従スクロール', st.lyricsAutoScroll !== false, (v) => { st.lyricsAutoScroll = v; saveSettingsPatch({ lyricsAutoScroll: v }); });
-  slider(general, '歌詞のフォントサイズ', 12, 22, 1, st.lyricsFontSize || 15, (v) => `${v}px`, (v) => { st.lyricsFontSize = v; applyLyricsSize(v); saveSettingsPatch({ lyricsFontSize: v }); });
-  const accentRow = row(general, 'アクセントカラー（手動）');
-  const colorInp = document.createElement('input');
-  colorInp.type = 'color';
-  colorInp.className = 'settings-color';
-  colorInp.value = st.accentColor || '#a78bfa';
-  colorInp.addEventListener('input', () => {
-    st.accentColor = colorInp.value;
-    const cs = getCurrentSettings();
-    if (cs) cs.accentColor = colorInp.value;
-    applyManualAccent(colorInp.value);
-    saveSettingsPatch({ accentColor: colorInp.value });
-  });
-  const accentReset = document.createElement('button');
-  accentReset.type = 'button';
-  accentReset.className = 'chip';
-  accentReset.textContent = '自動に戻す';
-  accentReset.addEventListener('click', () => {
-    st.accentColor = '';
-    const cs = getCurrentSettings();
-    if (cs) cs.accentColor = '';
-    saveSettingsPatch({ accentColor: '' });
-    const art = getCurrentArtwork();
-    if (art) applyAccentFromArtwork(art);
-  });
-  accentRow.append(colorInp, accentReset);
-  const dlRow = row(general, 'ダウンロード先');
-  const dlLabel = document.createElement('span');
-  dlLabel.className = 's-val dl-path';
-  dlLabel.textContent = st.downloadDir || 'ミュージック / LunarMusic（既定）';
-  dlLabel.title = st.downloadDir || '';
-  const dlBtn = document.createElement('button');
-  dlBtn.type = 'button';
-  dlBtn.className = 'chip';
-  dlBtn.textContent = 'フォルダを選択';
-  dlBtn.addEventListener('click', async () => {
-    const res = await pickDownloadDir().catch(() => null);
-    if (res && res.ok) {
-      st.downloadDir = res.dir;
-      saveSettingsPatch({ downloadDir: res.dir });
-      dlLabel.textContent = res.dir;
-      dlLabel.title = res.dir;
-    }
-  });
-  dlRow.append(dlLabel, dlBtn);
 
   const privacy = group('履歴・プライバシー');
   toggle(privacy, '再生をYouTube Music履歴に記録', st.recordYtmHistory !== false, (v) => { st.recordYtmHistory = v; saveSettingsPatch({ recordYtmHistory: v }); });

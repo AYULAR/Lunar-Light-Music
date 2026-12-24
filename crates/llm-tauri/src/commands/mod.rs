@@ -137,6 +137,7 @@ pub(super) fn settings_to_js(s: &llm_core::AppSettings) -> Value {
     map.insert("showMoonPhase".into(), json!(s.show_moon_phase));
     map.insert("expandPlayerActions".into(), json!(s.expand_player_actions));
     map.insert("windowOpacity".into(), json!(s.window_opacity));
+    map.insert("showTrayIcon".into(), json!(s.show_tray_icon));
     map.insert("closeToTray".into(), json!(s.close_to_tray));
     map.insert("audioOutputDevice".into(), json!(s.audio_output_device));
     map.insert("miniAlwaysOnTop".into(), json!(s.mini_always_on_top));

@@ -110,6 +110,7 @@ pub fn apply_window_background(app: &AppHandle, theme: ThemeMode, window_opacity
 #[tauri::command(async)]
 pub fn set_settings(app: AppHandle, state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value {
     let mut bg_changed = false;
+    let mut tray_visibility_changed: Option<bool> = None;
     let mut new_cache_max_mb: Option<u64> = None;
     let mut new_output_device: Option<String> = None;
     {
@@ -278,6 +279,10 @@ pub fn set_settings(app: AppHandle, state: State<'_, Arc<TauriAppState>>, patch:
                 g.settings.window_opacity = if op.is_finite() { op } else { 1.0 };
                 bg_changed = true;
             }
+            if let Some(b) = obj.get("showTrayIcon").and_then(|v| v.as_bool()) {
+                g.settings.show_tray_icon = b;
+                tray_visibility_changed = Some(b);
+            }
             if let Some(b) = obj.get("closeToTray").and_then(|v| v.as_bool()) {
                 g.settings.close_to_tray = b;
             }
@@ -422,6 +427,11 @@ pub fn set_settings(app: AppHandle, state: State<'_, Arc<TauriAppState>>, patch:
     if bg_changed {
         apply_window_background(&app, theme, window_opacity);
     }
+    if let Some(vis) = tray_visibility_changed {
+        if let Err(e) = crate::tray::set_tray_visible(&app, Arc::clone(state.inner()), vis) {
+            eprintln!("[llm] Failed to update system tray visibility: {}", e);
+        }
+    }
     sync_media_key_registration(&app, media_keys_enabled);
     get_settings(state)
 }
@@ -439,14 +449,21 @@ pub async fn pick_download_dir(
     } else {
         PathBuf::from(&current)
     };
+    let initial_dir = if start_dir.is_dir() {
+        Some(start_dir)
+    } else {
+        start_dir.parent().filter(|p| p.is_dir()).map(PathBuf::from)
+    };
     let app_for_dialog = app.clone();
     let picked = tokio::task::spawn_blocking(move || {
-        app_for_dialog
+        let mut dialog = app_for_dialog
             .dialog()
             .file()
-            .set_title("ダウンロード先フォルダを選択")
-            .set_directory(start_dir)
-            .blocking_pick_folder()
+            .set_title("ダウンロード先フォルダを選択");
+        if let Some(dir) = initial_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog.blocking_pick_folder()
     })
     .await
     .map_err(|e| format!("フォルダ選択ダイアログエラー: {}", e))?;
@@ -760,6 +777,7 @@ pub async fn settings_import(
     };
     let _ = state.engine.set_output_device(dev_arg);
     apply_window_background(&app, merged.theme, merged.window_opacity);
+    let _ = crate::tray::set_tray_visible(&app, Arc::clone(state.inner()), merged.show_tray_icon);
     sync_media_key_registration(&app, merged.media_keys);
     let out = settings_to_js(&merged);
     Ok(json!({ "ok": true, "settings": out, "path": path.to_string_lossy().to_string() }))
@@ -815,6 +833,7 @@ mod tests {
                 "volume": 5.0,
                 "window_opacity": 0.01,
                 "audio_cache_max_mb": 99999,
+                "show_tray_icon": false,
                 "close_to_tray": true,
                 "mini_always_on_top": true,
             }
@@ -827,6 +846,7 @@ mod tests {
         assert_eq!(merged.volume, 1.0);
         assert_eq!(merged.window_opacity, 0.25);
         assert_eq!(merged.audio_cache_max_mb, 8192);
+        assert!(!merged.show_tray_icon);
         assert!(merged.close_to_tray);
         assert!(merged.mini_always_on_top);
     }

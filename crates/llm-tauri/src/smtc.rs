@@ -28,15 +28,38 @@ pub struct SmtcController {
 
 impl SmtcController {
     pub fn init(app: &tauri::AppHandle, state: Arc<TauriAppState>) -> Option<Self> {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            );
+        }
         let win = app.get_webview_window("main")?;
-        let hwnd = win.hwnd().ok()?;
-        let interop: ISystemMediaTransportControlsInterop = windows::core::factory::<
+        let hwnd = match win.hwnd() {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("[llm] SMTC init failed: hwnd unavailable: {}", e);
+                return None;
+            }
+        };
+        let interop: ISystemMediaTransportControlsInterop = match windows::core::factory::<
             SystemMediaTransportControls,
             ISystemMediaTransportControlsInterop,
-        >()
-        .ok()?;
-        let smtc: SystemMediaTransportControls =
-            unsafe { interop.GetForWindow(HWND(hwnd.0)).ok()? };
+        >() {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("[llm] SMTC init failed: interop factory: {}", e);
+                return None;
+            }
+        };
+        let smtc: SystemMediaTransportControls = match unsafe { interop.GetForWindow(HWND(hwnd.0)) }
+        {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("[llm] SMTC init failed: GetForWindow: {}", e);
+                return None;
+            }
+        };
 
         let _ = smtc.SetIsEnabled(true);
         let _ = smtc.SetIsPlayEnabled(true);
