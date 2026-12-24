@@ -1337,6 +1337,7 @@ let keyBindings = {};
 function bindingFor(id) { return bindingForMap(keyBindings, id); }
 function applyKeyBindings(bindings) {
   keyBindings = (bindings && typeof bindings === 'object') ? bindings : {};
+  refreshShortcutTooltips();
 }
 function openShortcutsModal() {
   openModal('キーボードショートカット');
@@ -1425,6 +1426,19 @@ function openKeySettingsModal() {
         setKeySettingsStatus(capturingKeyAction ? `${action.label}: キーを押してください（Escでキャンセル）` : '');
         renderRows();
       });
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'chip';
+      clearBtn.textContent = '解除';
+      clearBtn.title = 'キー割り当てを解除';
+      clearBtn.addEventListener('click', () => {
+        if (capturingKeyAction === action.id) capturingKeyAction = null;
+        keyBindings[action.id] = [];
+        window.lunar.setSettings({ keyBindings: { ...keyBindings } }).catch(() => {});
+        setKeySettingsStatus(`${action.label} の割り当てを解除しました`);
+        refreshShortcutTooltips();
+        renderRows();
+      });
       const resetBtn = document.createElement('button');
       resetBtn.type = 'button';
       resetBtn.className = 'chip';
@@ -1435,9 +1449,10 @@ function openKeySettingsModal() {
         keyBindings[action.id] = action.defaults.slice();
         window.lunar.setSettings({ keyBindings: { ...keyBindings } }).catch(() => {});
         setKeySettingsStatus(`${action.label} をデフォルトに戻しました`);
+        refreshShortcutTooltips();
         renderRows();
       });
-      row.append(lab, keys, changeBtn, resetBtn);
+      row.append(lab, keys, changeBtn, clearBtn, resetBtn);
       list.appendChild(row);
     }
   };
@@ -1449,9 +1464,31 @@ function openKeySettingsModal() {
     keyBindings = {};
     window.lunar.setSettings({ keyBindings: {} }).catch(() => {});
     setKeySettingsStatus('すべてのキーをデフォルトに戻しました');
+    refreshShortcutTooltips();
     renderRows();
   });
   modalButton(actions, '閉じる', 'primary', () => closeModal());
+}
+function refreshShortcutTooltips() {
+  const hint = (id) => {
+    const b = bindingFor(id);
+    return b && b.length ? ` (${displayKey(b[0])})` : '';
+  };
+  const setTip = (el, base, id) => {
+    if (el) el.title = base + hint(id);
+  };
+  setTip(els.playBtn, '再生 / 一時停止', 'toggle');
+  setTip(els.miniPlay, '再生 / 一時停止', 'toggle');
+  setTip(prevBtnEl, '前へ', 'prev');
+  setTip(els.miniPrev, '前へ', 'prev');
+  setTip(nextBtnEl, '次へ', 'next');
+  setTip(els.miniNext, '次へ', 'next');
+  setTip(els.queueBtn, 'キュー', 'queue');
+  setTip(els.barQueue, 'キュー', 'queue');
+  setTip(els.lyricsBtn, '歌詞', 'lyrics');
+  setTip(els.barLyrics, '歌詞', 'lyrics');
+  setTip(els.theaterBtn, 'シアターモード', 'theater');
+  setTip(els.shareBtn, 'リンクをコピー', 'share');
 }
 window.addEventListener('keydown', (e) => {
   if (!capturingKeyAction) return;
@@ -1477,6 +1514,7 @@ window.addEventListener('keydown', (e) => {
   } else {
     keyBindings[actionId] = [desc];
     window.lunar.setSettings({ keyBindings: { ...keyBindings } }).catch(() => {});
+    refreshShortcutTooltips();
     const action = KEY_ACTIONS.find((a) => a.id === actionId);
     setKeySettingsStatus(`${action.label} に ${displayKey(desc)} を割り当てました`);
   }
@@ -2389,7 +2427,7 @@ window.addEventListener('keydown', (e) => {
   if (!action) return;
   // Ignore auto-repeat while a key is held down, except for the seek keys
   // where holding is a deliberate scrub gesture.
-  if (e.repeat && action.id !== 'seekBack' && action.id !== 'seekForward') return;
+  if (e.repeat && action.id !== 'seekBack' && action.id !== 'seekForward' && action.id !== 'volumeUp' && action.id !== 'volumeDown') return;
   e.preventDefault();
   e.stopPropagation();
   switch (action.id) {
@@ -2412,10 +2450,25 @@ window.addEventListener('keydown', (e) => {
       window.lunar.seek(nextPos);
       break;
     }
+    case 'volumeUp': {
+      const nextVol = Math.min(100, Number(els.volume.value || 0) + 5);
+      els.volume.value = String(nextVol);
+      els.barVolume.value = String(nextVol);
+      window.lunar.volume(nextVol / 100);
+      break;
+    }
+    case 'volumeDown': {
+      const nextVol = Math.max(0, Number(els.volume.value || 0) - 5);
+      els.volume.value = String(nextVol);
+      els.barVolume.value = String(nextVol);
+      window.lunar.volume(nextVol / 100);
+      break;
+    }
     case 'mute': window.lunar.mute(); break;
     case 'next': playerControls.playNextAction(); break;
     case 'prev': playerControls.prevAction(); break;
     case 'queue': queuePanel.open(); break;
+    case 'lyrics': lyricsPanel.open(); break;
     case 'expanded': toggleExpanded(); break;
     case 'theater': toggleTheater(); break;
     case 'abLoop': playerControls.onABLoopClicked(); break;
@@ -2509,6 +2562,7 @@ if (els.sidePanelTabLyrics) {
   els.sidePanelTabLyrics.addEventListener('click', () => { if (panelType !== 'lyrics') lyricsPanel.open(true); });
 }
 els.sidePanelBody.addEventListener('wheel', () => lyricsPanel.markManualScroll(), { passive: true });
+refreshShortcutTooltips();
 
 /* Optional deep link for testing: ?view=home|library. Default: home. */
 const startView = new URLSearchParams(location.search).get('view');

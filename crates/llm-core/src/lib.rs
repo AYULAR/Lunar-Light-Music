@@ -1036,12 +1036,22 @@ pub const KEY_ACTION_DEFS: &[KeyActionDef] = &[
     KeyActionDef {
         id: "seekBack",
         label: "5秒戻る",
-        defaults: &["j"],
+        defaults: &["j", "ArrowLeft"],
     },
     KeyActionDef {
         id: "seekForward",
         label: "5秒進む",
-        defaults: &["l"],
+        defaults: &["l", "ArrowRight"],
+    },
+    KeyActionDef {
+        id: "volumeUp",
+        label: "音量を上げる",
+        defaults: &["ArrowUp"],
+    },
+    KeyActionDef {
+        id: "volumeDown",
+        label: "音量を下げる",
+        defaults: &["ArrowDown"],
     },
     KeyActionDef {
         id: "mute",
@@ -1062,6 +1072,11 @@ pub const KEY_ACTION_DEFS: &[KeyActionDef] = &[
         id: "queue",
         label: "キューを開く",
         defaults: &["q"],
+    },
+    KeyActionDef {
+        id: "lyrics",
+        label: "歌詞を開く",
+        defaults: &["y"],
     },
     KeyActionDef {
         id: "expanded",

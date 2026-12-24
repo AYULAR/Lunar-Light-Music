@@ -27,7 +27,7 @@ test('KEY_ACTIONS ids match llm-core KEY_ACTION_DEFS', () => {
   assert.deepEqual(
     KEY_ACTIONS.map((a) => a.id),
     [
-      'toggle', 'seekBack', 'seekForward', 'mute', 'next', 'prev', 'queue',
+      'toggle', 'seekBack', 'seekForward', 'volumeUp', 'volumeDown', 'mute', 'next', 'prev', 'queue', 'lyrics',
       'expanded', 'theater', 'abLoop', 'share', 'search', 'shortcuts',
     ],
   );
