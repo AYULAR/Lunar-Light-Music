@@ -18,18 +18,38 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
+html { background: transparent; }
 body {
   margin: 0;
   font-family: var(--font-sans);
   color: var(--text);
-  background:
-    radial-gradient(60% 45% at 78% 8%, rgba(var(--accent-rgb), .20), transparent 65%),
-    radial-gradient(55% 60% at 12% 88%, rgba(var(--accent-rgb), .12), transparent 70%),
-    linear-gradient(160deg, #17141f 0%, #0d0c13 55%, #090910 100%);
+  background: transparent;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
 }
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(60% 45% at 78% 8%, rgba(var(--accent-rgb), .20), transparent 65%),
+    radial-gradient(55% 60% at 12% 88%, rgba(var(--accent-rgb), .12), transparent 70%),
+    linear-gradient(160deg, #17141f 0%, #0d0c13 55%, #090910 100%);
+  opacity: var(--win-opacity, 1);
+}
+body.win-transparent #jacketBlur { opacity: calc(.85 * var(--win-opacity, 1)); }
+body.win-transparent.light.has-art #jacketBlur { opacity: calc(.5 * var(--win-opacity, 1)); }
+body.win-transparent #sidebar { background: rgba(10, 9, 16, calc(.64 * var(--win-opacity, 1))); }
+body.win-transparent #toolbar { background: rgba(13, 12, 20, calc(.54 * var(--win-opacity, 1))); }
+body.win-transparent #miniPlayer { background: rgba(10, 9, 16, calc(.68 * var(--win-opacity, 1))); }
+body.win-transparent #sidePanel { background: rgba(14, 12, 22, calc(.88 * var(--win-opacity, 1))); }
+body.win-transparent.light #sidebar { background: rgba(255, 255, 255, calc(.52 * var(--win-opacity, 1))); }
+body.win-transparent.light #toolbar { background: rgba(255, 255, 255, calc(.5 * var(--win-opacity, 1))); }
+body.win-transparent.light #miniPlayer { background: rgba(255, 255, 255, calc(.62 * var(--win-opacity, 1))); }
+body.win-transparent.light #sidePanel { background: rgba(250, 249, 253, calc(.92 * var(--win-opacity, 1))); }
 
 /* ---------- app shell: sidebar + main column ---------- */
 #appShell { position: relative; z-index: 2; display: flex; height: 100vh; }
@@ -400,6 +420,14 @@ body.light .download-status { color: #1e7a3c; }
 #speedBtn { min-width: 54px; font-variant-numeric: tabular-nums; }
 .player-more-menu[hidden] { display: none; }
 body.theater .player-more-menu { left: 50%; right: auto; transform: translateX(-50%); }
+body.expand-player-actions .view-actions-more { display: contents; }
+body.expand-player-actions #playerMoreBtn { display: none; }
+body.expand-player-actions #playerMoreMenu,
+body.expand-player-actions #playerMoreMenu[hidden] { display: contents !important; }
+body.expand-player-actions #playerMoreMenu .glass-btn {
+  width: auto; min-width: 40px; padding: 0 11px;
+}
+body.expand-player-actions #playerMoreMenu .glass-btn:hover { transform: translateY(-1px); }
 .ghost-btn.active { color: var(--accent); background: rgba(var(--accent-rgb), .18); border-color: rgba(var(--accent-rgb), .45); }
 .filter-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 .chip {
@@ -1271,7 +1299,8 @@ body.low-power #jacketBlur,
 body.low-power #sky,
 body.low-power #vizCanvas,
 body.low-power .art-glow { display: none !important; }
-body.low-power { background: #100f18; }
+body.low-power { background: transparent; }
+body.low-power::before { background: #100f18; }
 body.low-power #sidebar { background: #14131e; }
 body.low-power #toolbar { background: #14131e; }
 body.low-power #miniPlayer { background: #161522; box-shadow: none; }
@@ -1284,7 +1313,8 @@ body.low-power .track-toast,
 body.low-power .player-more-menu { background: #191827; box-shadow: 0 10px 24px rgba(0,0,0,.45); }
 body.low-power .art-frame { box-shadow: 0 12px 30px rgba(0,0,0,.42); }
 body.low-power .play-all-btn { box-shadow: none; }
-body.low-power.light { background: #f2f0f8; }
+body.low-power.light { background: transparent; }
+body.low-power.light::before { background: #f2f0f8; }
 body.low-power.light #sidebar { background: #f6f4fb; }
 body.low-power.light #toolbar { background: #f6f4fb; }
 body.low-power.light #miniPlayer { background: #f3f1fa; box-shadow: none; }
@@ -1304,6 +1334,9 @@ body.light {
   --line: rgba(34, 30, 46, .14);
   --glass: rgba(34, 30, 46, .05);
   --seek-track: rgba(34, 30, 46, .16);
+  background: transparent;
+}
+body.light::before {
   background:
     radial-gradient(60% 45% at 78% 8%, rgba(var(--accent-rgb), .22), transparent 65%),
     radial-gradient(55% 60% at 12% 88%, rgba(var(--accent-rgb), .14), transparent 70%),

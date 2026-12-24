@@ -131,6 +131,8 @@ fn settings_to_js(s: &llm_core::AppSettings) -> Value {
     map.insert("showUnofficialNote".into(), json!(s.show_unofficial_note));
     map.insert("showAmbientClock".into(), json!(s.show_ambient_clock));
     map.insert("showMoonPhase".into(), json!(s.show_moon_phase));
+    map.insert("expandPlayerActions".into(), json!(s.expand_player_actions));
+    map.insert("windowOpacity".into(), json!(s.window_opacity));
     map.insert(
         "sidebarPlaylistsCollapsed".into(),
         json!(s.sidebar_playlists_collapsed),
@@ -1781,8 +1783,25 @@ fn sync_mpris_registration(app: &AppHandle, enabled: bool) {
     }
 }
 
+pub fn apply_window_background(app: &AppHandle, theme: ThemeMode, window_opacity: f32) {
+    use tauri::Manager;
+
+    if let Some(win) = app.get_webview_window("main") {
+        let bg = if window_opacity < 0.995 {
+            tauri::window::Color(0, 0, 0, 0)
+        } else {
+            match theme {
+                ThemeMode::Light => tauri::window::Color(239, 237, 246, 255),
+                _ => tauri::window::Color(13, 12, 19, 255),
+            }
+        };
+        let _ = win.set_background_color(Some(bg));
+    }
+}
+
 #[tauri::command(async)]
 pub fn set_settings(app: AppHandle, state: State<'_, Arc<TauriAppState>>, patch: Value) -> Value {
+    let mut bg_changed = false;
     {
         let mut g = state.inner.lock().unwrap();
         if let Some(obj) = patch.as_object() {
@@ -1792,6 +1811,7 @@ pub fn set_settings(app: AppHandle, state: State<'_, Arc<TauriAppState>>, patch:
                     "system" => ThemeMode::System,
                     _ => ThemeMode::Dark,
                 };
+                bg_changed = true;
             }
             if let Some(c) = obj.get("preferredCodec").and_then(|v| v.as_str()) {
                 g.settings.preferred_codec = match c {
@@ -1939,6 +1959,14 @@ pub fn set_settings(app: AppHandle, state: State<'_, Arc<TauriAppState>>, patch:
             if let Some(b) = obj.get("showMoonPhase").and_then(|v| v.as_bool()) {
                 g.settings.show_moon_phase = b;
             }
+            if let Some(b) = obj.get("expandPlayerActions").and_then(|v| v.as_bool()) {
+                g.settings.expand_player_actions = b;
+            }
+            if let Some(v) = obj.get("windowOpacity").and_then(|v| v.as_f64()) {
+                let op = (v as f32).clamp(0.25, 1.0);
+                g.settings.window_opacity = if op.is_finite() { op } else { 1.0 };
+                bg_changed = true;
+            }
             if let Some(b) = obj
                 .get("sidebarPlaylistsCollapsed")
                 .and_then(|v| v.as_bool())
@@ -2050,7 +2078,13 @@ pub fn set_settings(app: AppHandle, state: State<'_, Arc<TauriAppState>>, patch:
         }
     }
     save_settings_and_apply(&state);
-    let media_keys_enabled = state.inner.lock().unwrap().settings.media_keys;
+    let (media_keys_enabled, theme, window_opacity) = {
+        let g = state.inner.lock().unwrap();
+        (g.settings.media_keys, g.settings.theme, g.settings.window_opacity)
+    };
+    if bg_changed {
+        apply_window_background(&app, theme, window_opacity);
+    }
     sync_media_key_registration(&app, media_keys_enabled);
     get_settings(state)
 }

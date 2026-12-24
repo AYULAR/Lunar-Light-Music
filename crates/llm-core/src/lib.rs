@@ -196,6 +196,8 @@ pub struct AppSettings {
     pub show_unofficial_note: bool,
     pub show_ambient_clock: bool,
     pub show_moon_phase: bool,
+    pub expand_player_actions: bool,
+    pub window_opacity: f32,
     pub sidebar_playlists_collapsed: bool,
     pub lyrics_auto_scroll: bool,
     pub lyrics_font_size: u32,
@@ -273,6 +275,8 @@ impl Default for AppSettings {
             show_unofficial_note: true,
             show_ambient_clock: true,
             show_moon_phase: false,
+            expand_player_actions: false,
+            window_opacity: 1.0,
             sidebar_playlists_collapsed: false,
             lyrics_auto_scroll: true,
             lyrics_font_size: 15,
@@ -627,6 +631,17 @@ pub struct ResolvedAudioStream {
 /// Resolves a YouTube video ID to a direct playable audio stream URL.
 pub trait AudioSourceResolver: Send + Sync {
     fn resolve(&self, video_id: &str, prefer_aac: bool) -> Result<ResolvedAudioStream, String>;
+
+    /// Re-resolves a stream URL after an HTTP 403 / expiration error.
+    /// Implementations may prefer unauthenticated extraction to bypass
+    /// cookie/PO-token 403 responses from YouTube CDN edge servers.
+    fn resolve_for_retry(
+        &self,
+        video_id: &str,
+        prefer_aac: bool,
+    ) -> Result<ResolvedAudioStream, String> {
+        self.resolve(video_id, prefer_aac)
+    }
 }
 
 /// Formats seconds as `MM:SS` or `H:MM:SS`.
@@ -1310,5 +1325,12 @@ mod tests {
 
         reset_key_binding(&mut custom, "abLoop");
         assert!(effective_key_bindings(&custom, "abLoop").is_empty());
+    }
+
+    #[test]
+    fn app_settings_new_ui_defaults() {
+        let def = AppSettings::default();
+        assert!(!def.expand_player_actions);
+        assert!((def.window_opacity - 1.0).abs() < f32::EPSILON);
     }
 }

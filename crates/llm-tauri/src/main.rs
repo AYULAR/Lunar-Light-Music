@@ -327,14 +327,12 @@ fn main() {
             let handle = app.handle().clone();
             startup_trace("setup begin (webview created)");
 
-            // Match native WebView background to saved theme before showing to prevent white flash.
-            if let Some(win) = app.get_webview_window("main") {
-                let bg = match bg_state.inner.lock().unwrap().settings.theme {
-                    llm_core::ThemeMode::Light => tauri::window::Color(239, 237, 246, 255),
-                    _ => tauri::window::Color(13, 12, 19, 255),
-                };
-                let _ = win.set_background_color(Some(bg));
-            }
+            // Match native WebView background to saved theme/opacity before showing.
+            let (init_theme, init_opacity) = {
+                let g = bg_state.inner.lock().unwrap();
+                (g.settings.theme, g.settings.window_opacity)
+            };
+            commands::apply_window_background(&handle, init_theme, init_opacity);
             // Register OS media keys if the user enabled them.
             if bg_state.inner.lock().unwrap().settings.media_keys {
                 commands::sync_media_key_registration(&handle, true);

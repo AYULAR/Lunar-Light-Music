@@ -177,8 +177,13 @@ impl YtDlpResolver {
     }
 }
 
-impl AudioSourceResolver for YtDlpResolver {
-    fn resolve(&self, video_id: &str, prefer_aac: bool) -> Result<ResolvedAudioStream, String> {
+impl YtDlpResolver {
+    fn resolve_inner(
+        &self,
+        video_id: &str,
+        prefer_aac: bool,
+        prefer_unauthenticated: bool,
+    ) -> Result<ResolvedAudioStream, String> {
         let format_sel = if prefer_aac {
             "bestaudio[acodec^=mp4a][protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]/bestaudio"
         } else {
@@ -186,6 +191,7 @@ impl AudioSourceResolver for YtDlpResolver {
         };
         let watch_url = format!("https://music.youtube.com/watch?v={}", video_id);
         let cookie_path = self.current_cookie_path();
+        let has_cookies = cookie_path.as_ref().is_some_and(|p| p.exists());
 
         let run_ytdlp = |with_cookies: bool| {
             let mut cmd = Command::new(resolve_bundled_tool("yt-dlp"));
@@ -201,12 +207,14 @@ impl AudioSourceResolver for YtDlpResolver {
             output_with_timeout(&mut cmd, RESOLVE_TIMEOUT)
         };
 
-        let mut output = match run_ytdlp(true) {
+        let first_with_cookies = has_cookies && !prefer_unauthenticated;
+        let second_with_cookies = has_cookies && prefer_unauthenticated;
+
+        let mut output = match run_ytdlp(first_with_cookies) {
             Ok(o) => o,
             Err(e) => {
-                // Timed out / failed to spawn with cookies: retry unauthenticated.
-                if cookie_path.as_ref().is_some_and(|p| p.exists()) {
-                    match run_ytdlp(false) {
+                if has_cookies {
+                    match run_ytdlp(second_with_cookies) {
                         Ok(o) => o,
                         Err(_) => return Err(format!("Failed to execute yt-dlp: {}", e)),
                     }
@@ -215,9 +223,8 @@ impl AudioSourceResolver for YtDlpResolver {
                 }
             }
         };
-        if !output.status.success() && cookie_path.as_ref().is_some_and(|p| p.exists()) {
-            // Fallback to unauthenticated yt-dlp if cookie-backed resolution fails
-            if let Ok(fallback) = run_ytdlp(false) {
+        if !output.status.success() && has_cookies {
+            if let Ok(fallback) = run_ytdlp(second_with_cookies) {
                 output = fallback;
             }
         }
@@ -309,6 +316,20 @@ impl AudioSourceResolver for YtDlpResolver {
             source_label: "yt-dlp".to_string(),
             duration_secs,
         })
+    }
+}
+
+impl AudioSourceResolver for YtDlpResolver {
+    fn resolve(&self, video_id: &str, prefer_aac: bool) -> Result<ResolvedAudioStream, String> {
+        self.resolve_inner(video_id, prefer_aac, false)
+    }
+
+    fn resolve_for_retry(
+        &self,
+        video_id: &str,
+        prefer_aac: bool,
+    ) -> Result<ResolvedAudioStream, String> {
+        self.resolve_inner(video_id, prefer_aac, true)
     }
 }
 

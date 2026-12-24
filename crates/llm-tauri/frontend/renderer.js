@@ -85,6 +85,7 @@ let miniSeekWasPlaying = false;
 let miniSeekVideoId = '';
 let currentArtwork = '';
 let currentVideoId = '';
+let currentPlaybackHasError = false;
 let currentArtistId = '';
 let currentAlbumId = '';
 let currentTitleText = '';
@@ -342,6 +343,18 @@ function applyAmbientClock(on) {
 }
 function applyMoonPhase(on) {
   document.body.classList.toggle('hide-moon', !on);
+}
+function applyExpandPlayerActions(on) {
+  document.body.classList.toggle('expand-player-actions', !!on);
+  if (on && typeof playerControls !== 'undefined' && playerControls) {
+    playerControls.togglePlayerMoreMenu(false);
+  }
+}
+function applyWindowOpacity(val) {
+  const num = Number(val);
+  const clamped = Number.isFinite(num) ? Math.max(0.25, Math.min(1, num)) : 1;
+  document.documentElement.style.setProperty('--win-opacity', String(clamped));
+  document.body.classList.toggle('win-transparent', clamped < 0.995);
 }
 const refreshAmbientClock = startAmbientClock(
   document.getElementById('ambientTime'),
@@ -825,6 +838,7 @@ function syncCurrentHighlight(vid) {
 function optimisticPlay(item) {
   if (!item || !item.id) return;
   playerControls.clearABLoop();
+  currentPlaybackHasError = false;
   currentVideoId = item.id;
   pendingOptimisticId = item.id;
   pendingOptimisticAt = Date.now();
@@ -892,6 +906,10 @@ function optimisticPlay(item) {
 function openItem(item) {
   if (!item) return;
   if (item.kind === 'song' || item.kind === 'video') {
+    if (item.id && item.id === currentVideoId && !currentPlaybackHasError) {
+      playerControls.optimisticToggle();
+      return;
+    }
     // Stay on the current view; only the bottom player bar updates.
     // The expanded player opens only when the bar/artwork is clicked.
     optimisticPlay(item);
@@ -1625,6 +1643,8 @@ function renderSettingsPage() {
     applyUnofficialNote,
     applyAmbientClock,
     applyMoonPhase,
+    applyExpandPlayerActions,
+    applyWindowOpacity,
     applyLyricsSize,
     applyManualAccent,
     applyAccentFromArtwork,
@@ -1807,7 +1827,8 @@ const queuePanel = createQueuePanel({
   getCurrentVideoId: () => currentVideoId,
   makeRow: libraryViews.makeRow,
   fillSubtitleSegments: libraryViews.fillSubtitleSegments,
-  renderSkeletons: libraryViews.renderSkeletons
+  renderSkeletons: libraryViews.renderSkeletons,
+  onToggleCurrent: () => playerControls.optimisticToggle()
 });
 queuePanel.bindEvents();
 
@@ -2006,6 +2027,7 @@ window.lunar.onState((s) => {
   const playingForUi = playing || !!(pendingOptimisticId && s.videoId === pendingOptimisticId);
   document.body.classList.toggle('playing', playingForUi);
   viz.setPlaying(isPlayingState);
+  currentPlaybackHasError = !!s.error;
   els.status.textContent = s.error
     ? `エラー: ${s.error}`
     : (s.isAd ? '広告を再生中' : (playing ? '再生中' : (pendingOptimisticId && s.videoId === pendingOptimisticId ? '読み込み中' : '一時停止中')));
@@ -2093,6 +2115,8 @@ function applyAllSettings(st) {
   playerControls.applyPitchSettings(st);
   playerControls.applySpeedSetting(st.playbackRate);
   applyMoonPhase(st.showMoonPhase === true);
+  applyExpandPlayerActions(st.expandPlayerActions === true);
+  applyWindowOpacity(st.windowOpacity ?? 1);
   sidebarPlaylistsCollapsed = st.sidebarPlaylistsCollapsed === true;
   applySidebarCollapse();
 }

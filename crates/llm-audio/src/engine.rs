@@ -27,7 +27,9 @@ use symphonia::core::units::Time;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle as TokioJoinHandle;
 
-use crate::chunk_cache::{download_chunks_task, ChunkedMediaSource, ChunkedRangeCache};
+use crate::chunk_cache::{
+    download_chunks_task, ChunkedMediaSource, ChunkedRangeCache, RefreshedStream, StreamRefreshFn,
+};
 use crate::crossfade::equal_power_gains;
 use crate::dsp::MasterDspChain;
 use crate::pitch_tempo::PitchTempoProcessor;
@@ -543,6 +545,7 @@ impl AudioEngine {
                 track,
                 resolved,
                 self.disk_cache.clone(),
+                Arc::clone(&self.resolver),
             );
             return;
         }
@@ -578,6 +581,7 @@ impl AudioEngine {
                 track,
                 resolved,
                 disk_cache,
+                resolver,
             );
         });
 
@@ -734,6 +738,23 @@ impl AudioEngine {
         }
     }
 
+    fn build_http_client(raw_headers: &[(String, String)]) -> Result<reqwest::Client, String> {
+        let mut headers = HeaderMap::new();
+        for (k, v) in raw_headers {
+            if let (Ok(name), Ok(val)) = (
+                HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
+                headers.insert(name, val);
+            }
+        }
+        reqwest::Client::builder()
+            .default_headers(headers)
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("Failed to build HTTP client: {}", e))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn start_resolved_session(
         state_arc: &Arc<Mutex<EngineState>>,
@@ -746,29 +767,12 @@ impl AudioEngine {
         track: Track,
         resolved: ResolvedAudioStream,
         disk_cache: Option<Arc<DiskLruCache>>,
+        resolver: Arc<dyn AudioSourceResolver>,
     ) {
-        let mut headers = HeaderMap::new();
-        for (k, v) in &resolved.headers {
-            if let (Ok(name), Ok(val)) = (
-                HeaderName::from_bytes(k.as_bytes()),
-                HeaderValue::from_str(v),
-            ) {
-                headers.insert(name, val);
-            }
-        }
-
-        let http = match reqwest::Client::builder()
-            .default_headers(headers)
-            .timeout(Duration::from_secs(30))
-            .build()
-        {
+        let http = match Self::build_http_client(&resolved.headers) {
             Ok(c) => c,
             Err(e) => {
-                Self::set_session_error(
-                    state_arc,
-                    session_id,
-                    format!("Failed to build HTTP client: {}", e),
-                );
+                Self::set_session_error(state_arc, session_id, e);
                 return;
             }
         };
@@ -809,8 +813,20 @@ impl AudioEngine {
             last_accessed_ms: 0,
         };
 
+        let refresh_vid = track.id.clone();
+        let refresh_prefer_aac = !resolved.is_opus;
+        let refresher: StreamRefreshFn = Arc::new(move || {
+            let r = resolver.resolve_for_retry(&refresh_vid, refresh_prefer_aac)?;
+            let new_http = Self::build_http_client(&r.headers)?;
+            Ok(RefreshedStream {
+                url: r.url,
+                http: new_http,
+                total_len: r.size,
+            })
+        });
+
         let dl_task = rt.spawn(async move {
-            download_chunks_task(http, dl_url, dl_shared, dl_notify).await;
+            download_chunks_task(http, dl_url, dl_shared, dl_notify, Some(refresher)).await;
             if let Some(dc) = disk_cache {
                 if let Some(bytes) = cache_for_dl.assemble_complete_bytes() {
                     let _ = tokio::task::spawn_blocking(move || {

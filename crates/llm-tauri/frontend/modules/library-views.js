@@ -1053,8 +1053,7 @@ export function createLibraryViews(deps) {
             panel.appendChild(suggestLabel('最近再生した曲'));
             items.forEach((it) => panel.appendChild(suggestRow(it.title, it.subtitle || '', it.thumbnail, () => {
               hideSuggestions();
-              optimisticPlay(it);
-              window.lunar.playVideo(it.id, it.playlistId || '', serializeQueueItem(it));
+              openItem({ ...it, kind: it.kind || 'song' });
             })));
           }
         }

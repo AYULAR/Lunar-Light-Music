@@ -12,7 +12,8 @@ export function createQueuePanel(deps) {
     getCurrentVideoId,
     makeRow,
     fillSubtitleSegments,
-    renderSkeletons
+    renderSkeletons,
+    onToggleCurrent
   } = deps;
 
   let panelQueue = { items: [], index: -1 };
@@ -35,8 +36,13 @@ export function createQueuePanel(deps) {
   function makeCurrentQueueRow(item) {
     const row = document.createElement('div');
     row.className = 'search-row current';
-    row.title = '再生中';
+    row.title = '再生 / 一時停止';
+    row.style.cursor = 'pointer';
     if (item.id) row.dataset.vid = item.id;
+    row.addEventListener('click', (e) => {
+      if (e.target.closest && e.target.closest('button, .sub-link')) return;
+      if (typeof onToggleCurrent === 'function') onToggleCurrent();
+    });
     const wrap = document.createElement('span');
     wrap.className = 'thumb-wrap' + (item.kind === 'video' ? ' video' : '');
     if (item.thumbnail) {

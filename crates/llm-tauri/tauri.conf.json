@@ -18,7 +18,7 @@
         "decorations": false,
         "resizable": true,
         "visible": true,
-        "backgroundColor": "#0d0c13"
+        "transparent": true
       }
     ],
     "security": {

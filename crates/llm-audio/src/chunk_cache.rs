@@ -152,13 +152,24 @@ fn next_missing_chunk(state: &CacheState) -> Option<u64> {
     }
 }
 
+pub struct RefreshedStream {
+    pub url: String,
+    pub http: reqwest::Client,
+    pub total_len: Option<u64>,
+}
+
+pub type StreamRefreshFn = Arc<dyn Fn() -> Result<RefreshedStream, String> + Send + Sync>;
+
 pub async fn download_chunks_task(
-    http: reqwest::Client,
-    url: String,
+    mut http: reqwest::Client,
+    mut url: String,
     shared: Arc<(Mutex<CacheState>, Condvar)>,
     notify: Arc<Notify>,
+    refresher: Option<StreamRefreshFn>,
 ) {
-    let mut initial_403_retries: u32 = 0;
+    let mut same_url_403_retries: u32 = 0;
+    let mut refresh_count: u32 = 0;
+    let mut transient_retries: u32 = 0;
 
     loop {
         let (chunk_idx, total_len, cancelled) = {
@@ -205,6 +216,15 @@ pub async fn download_chunks_task(
         let resp = match http.get(&url).header(RANGE, &range_hdr).send().await {
             Ok(r) => r,
             Err(e) => {
+                if transient_retries < 3 {
+                    let delay_ms = 300u64 * (1u64 << transient_retries);
+                    transient_retries += 1;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                        _ = notify.notified() => {}
+                    }
+                    continue;
+                }
                 let (lock, cvar) = &*shared;
                 let mut state = lock.lock().unwrap();
                 state.error = Some(format!("HTTP request error: {}", e));
@@ -214,13 +234,82 @@ pub async fn download_chunks_task(
         };
 
         let status = resp.status();
-        if status.as_u16() == 403 && chunk_idx == 0 && initial_403_retries < 8 {
-            initial_403_retries += 1;
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
-                _ = notify.notified() => {}
+        if status.as_u16() == 403 {
+            if chunk_idx == 0 && same_url_403_retries == 0 {
+                same_url_403_retries += 1;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                    _ = notify.notified() => {}
+                }
+                continue;
             }
-            continue;
+            if let Some(ref refresh_fn) = refresher {
+                if refresh_count < 3 {
+                    refresh_count += 1;
+                    same_url_403_retries = 0;
+                    let delay_ms = 200u64 * u64::from(refresh_count);
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                        _ = notify.notified() => {}
+                    }
+                    if shared.0.lock().unwrap().cancelled {
+                        break;
+                    }
+                    let rf = Arc::clone(refresh_fn);
+                    let refreshed = tokio::task::spawn_blocking(move || rf()).await;
+                    if shared.0.lock().unwrap().cancelled {
+                        break;
+                    }
+                    match refreshed {
+                        Ok(Ok(new_stream)) => {
+                            let compatible = chunk_idx == 0
+                                || total_len.is_none()
+                                || new_stream.total_len.is_none()
+                                || new_stream.total_len == total_len;
+                            if compatible {
+                                url = new_stream.url;
+                                http = new_stream.http;
+                                if chunk_idx == 0 {
+                                    if let Some(new_total) = new_stream.total_len {
+                                        shared.0.lock().unwrap().total_len = Some(new_total);
+                                    }
+                                }
+                                continue;
+                            }
+                            let (lock, cvar) = &*shared;
+                            let mut state = lock.lock().unwrap();
+                            state.error = Some(format!(
+                                "HTTP error {} at offset {} (refreshed stream size mismatch)",
+                                status, start
+                            ));
+                            cvar.notify_all();
+                            break;
+                        }
+                        _ if refresh_count < 3 => {
+                            continue;
+                        }
+                        _ => {
+                            let (lock, cvar) = &*shared;
+                            let mut state = lock.lock().unwrap();
+                            state.error = Some(format!("HTTP error {} at offset {}", status, start));
+                            cvar.notify_all();
+                            break;
+                        }
+                    }
+                }
+            } else if chunk_idx == 0 && same_url_403_retries < 4 {
+                same_url_403_retries += 1;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(300)) => {}
+                    _ = notify.notified() => {}
+                }
+                continue;
+            }
+            let (lock, cvar) = &*shared;
+            let mut state = lock.lock().unwrap();
+            state.error = Some(format!("HTTP error {} at offset {}", status, start));
+            cvar.notify_all();
+            break;
         }
         if status.as_u16() == 416 && chunk_idx > 0 {
             let (lock, cvar) = &*shared;
@@ -228,6 +317,15 @@ pub async fn download_chunks_task(
             state.finished_all = true;
             cvar.notify_all();
             break;
+        }
+        if (status.as_u16() == 429 || status.is_server_error()) && transient_retries < 3 {
+            let delay_ms = 300u64 * (1u64 << transient_retries);
+            transient_retries += 1;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                _ = notify.notified() => {}
+            }
+            continue;
         }
         if status.as_u16() != 200 && status.as_u16() != 206 {
             let (lock, cvar) = &*shared;
@@ -257,6 +355,15 @@ pub async fn download_chunks_task(
         let bytes = match resp.bytes().await {
             Ok(b) => b,
             Err(e) => {
+                if transient_retries < 3 {
+                    let delay_ms = 300u64 * (1u64 << transient_retries);
+                    transient_retries += 1;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                        _ = notify.notified() => {}
+                    }
+                    continue;
+                }
                 let (lock, cvar) = &*shared;
                 let mut state = lock.lock().unwrap();
                 state.error = Some(format!("HTTP body read error: {}", e));
@@ -264,6 +371,9 @@ pub async fn download_chunks_task(
                 break;
             }
         };
+
+        same_url_403_retries = 0;
+        transient_retries = 0;
 
         let (lock, cvar) = &*shared;
         let mut state = lock.lock().unwrap();
@@ -545,5 +655,134 @@ mod tests {
         state.chunks.insert(0, vec![0; CHUNK_SIZE as usize]);
         state.next_seq_chunk = 1;
         assert_eq!(next_missing_chunk(&state), Some(1));
+    }
+
+    async fn spawn_range_test_server(
+        body: Vec<u8>,
+        fail_first_offset: Option<u64>,
+    ) -> (String, String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bad_url = format!("http://{}/bad", addr);
+        let good_url = format!("http://{}/good", addr);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let is_bad = first_line.contains("/bad");
+                    let mut range_start: u64 = 0;
+                    let mut range_end: u64 = body.len().saturating_sub(1) as u64;
+                    for line in req.lines() {
+                        if let Some(val) = line
+                            .strip_prefix("range: bytes=")
+                            .or_else(|| line.strip_prefix("Range: bytes="))
+                        {
+                            let mut parts = val.trim().split('-');
+                            if let Some(s) = parts.next().and_then(|p| p.parse::<u64>().ok()) {
+                                range_start = s;
+                            }
+                            if let Some(e) = parts.next().and_then(|p| p.parse::<u64>().ok()) {
+                                range_end = e.min(body.len().saturating_sub(1) as u64);
+                            }
+                        }
+                    }
+                    if is_bad && fail_first_offset == Some(range_start) {
+                        let resp =
+                            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    let slice = &body[range_start as usize..=range_end as usize];
+                    let hdr = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        range_start,
+                        range_end,
+                        body.len(),
+                        slice.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(slice).await;
+                });
+            }
+        });
+        (bad_url, good_url, handle)
+    }
+
+    #[tokio::test]
+    async fn download_refreshes_stream_on_403_at_nonzero_offset() {
+        let total = (CHUNK_SIZE as usize) + 1024;
+        let data: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+        let (bad_url, good_url, server) =
+            spawn_range_test_server(data.clone(), Some(CHUNK_SIZE)).await;
+        let cache = Arc::new(ChunkedRangeCache::new(Some(total as u64)));
+        let refreshed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let refreshed_cb = Arc::clone(&refreshed);
+        let good_cb = good_url.clone();
+        let refresher: StreamRefreshFn = Arc::new(move || {
+            refreshed_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(RefreshedStream {
+                url: good_cb.clone(),
+                http: reqwest::Client::new(),
+                total_len: Some(total as u64),
+            })
+        });
+
+        download_chunks_task(
+            reqwest::Client::new(),
+            bad_url,
+            Arc::clone(&cache.shared),
+            Arc::clone(&cache.notify),
+            Some(refresher),
+        )
+        .await;
+        server.abort();
+
+        assert_eq!(refreshed.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(cache.stats().2.is_none(), "expected no error after refresh");
+        assert_eq!(cache.assemble_complete_bytes(), Some(data));
+    }
+
+    #[tokio::test]
+    async fn download_refreshes_stream_on_403_at_offset_zero() {
+        let total = 2048usize;
+        let data: Vec<u8> = (0..total).map(|i| (i % 199) as u8).collect();
+        let (bad_url, good_url, server) = spawn_range_test_server(data.clone(), Some(0)).await;
+        let cache = Arc::new(ChunkedRangeCache::new(Some(total as u64)));
+        let refreshed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let refreshed_cb = Arc::clone(&refreshed);
+        let good_cb = good_url.clone();
+        let refresher: StreamRefreshFn = Arc::new(move || {
+            refreshed_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(RefreshedStream {
+                url: good_cb.clone(),
+                http: reqwest::Client::new(),
+                total_len: Some(total as u64),
+            })
+        });
+
+        download_chunks_task(
+            reqwest::Client::new(),
+            bad_url,
+            Arc::clone(&cache.shared),
+            Arc::clone(&cache.notify),
+            Some(refresher),
+        )
+        .await;
+        server.abort();
+
+        assert_eq!(refreshed.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(cache.stats().2.is_none(), "expected no error after refresh");
+        assert_eq!(cache.assemble_complete_bytes(), Some(data));
     }
 }

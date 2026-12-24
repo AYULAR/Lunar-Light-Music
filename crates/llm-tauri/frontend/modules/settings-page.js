@@ -81,6 +81,8 @@ export function renderSettingsPage(deps) {
     applyUnofficialNote,
     applyAmbientClock,
     applyMoonPhase,
+    applyExpandPlayerActions,
+    applyWindowOpacity,
     applyLyricsSize,
     applyManualAccent,
     applyAccentFromArtwork,
@@ -378,6 +380,12 @@ export function renderSettingsPage(deps) {
     });
     themeRow.appendChild(b);
   }
+  slider(general, 'ウィンドウの不透明度（透過）', 25, 100, 5, Math.round((st.windowOpacity ?? 1) * 100), (v) => v >= 100 ? '100%（不透明）' : `${v}%`, (v) => {
+    const op = Math.max(0.25, Math.min(1, v / 100));
+    st.windowOpacity = op;
+    applyWindowOpacity(op);
+    saveSettingsPatch({ windowOpacity: op });
+  });
   toggle(general, '視差を減らす', st.reduceMotion === true, (v) => { st.reduceMotion = v; try { localStorage.setItem('lunar-reduce-motion', v ? '1' : '0'); } catch {} saveSettingsPatch({ reduceMotion: v }); applyReduceMotion(v); });
   toggle(general, '軽量モード（ゲーム・省電力向け）', st.lowPowerMode === true, (v) => { st.lowPowerMode = v; saveSettingsPatch({ lowPowerMode: v }); applyLowPowerMode(v); });
   const lowPowerNote = document.createElement('p');
@@ -419,6 +427,7 @@ export function renderSettingsPage(deps) {
   toggle(general, 'メディアキー（アプリ外でも有効）', !!st.mediaKeys, (v) => { st.mediaKeys = v; saveSettingsPatch({ mediaKeys: v }); });
   toggle(general, '「Unofficial client」表記', st.showUnofficialNote !== false, (v) => { st.showUnofficialNote = v; saveSettingsPatch({ showUnofficialNote: v }); applyUnofficialNote(v); });
   toggle(general, '時計表示（拡大プレイヤー／シアター）', st.showAmbientClock !== false, (v) => { st.showAmbientClock = v; saveSettingsPatch({ showAmbientClock: v }); applyAmbientClock(v); });
+  toggle(general, '拡大プレイヤーの操作を三点メニューに畳まない', st.expandPlayerActions === true, (v) => { st.expandPlayerActions = v; saveSettingsPatch({ expandPlayerActions: v }); applyExpandPlayerActions(v); });
   toggle(general, '月齢表示（サイドバー）', st.showMoonPhase === true, (v) => { st.showMoonPhase = v; saveSettingsPatch({ showMoonPhase: v }); applyMoonPhase(v); });
   toggle(general, 'APIサーバー（127.0.0.1 / Pear互換 /api/v1）', !!st.apiEnabled, (v) => { st.apiEnabled = v; saveSettingsPatch({ apiEnabled: v }); });
   const apiPortRow = row(general, 'APIポート');
