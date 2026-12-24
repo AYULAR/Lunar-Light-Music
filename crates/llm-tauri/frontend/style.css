@@ -129,6 +129,15 @@ body.has-art #jacketBlur { opacity: .85; }
   color: var(--text); font-size: 13px;
 }
 #searchInput::placeholder { color: var(--sub); }
+#searchInput::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.search-clear-btn {
+  flex: none; border: 0; background: transparent; color: var(--sub);
+  width: 22px; height: 22px; border-radius: 50%; cursor: pointer;
+  font-size: 16px; line-height: 1; display: grid; place-items: center;
+  transition: background .14s ease, color .14s ease;
+}
+.search-clear-btn:hover { background: rgba(255,255,255,.12); color: var(--text); }
+body.light .search-clear-btn:hover { background: rgba(34,30,46,.10); color: var(--text); }
 .toolbar-actions { display: flex; gap: 8px; margin-left: auto; }
 button { font: inherit; color: var(--text); cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; }
 .glass-btn {
@@ -731,7 +740,8 @@ body.light .queue-row-dragging {
   padding: 8px 10px; border-radius: 11px; border: 0; background: transparent;
   color: var(--text); font-size: 13.5px; text-align: left;
 }
-.suggest-row:hover { background: rgba(255,255,255,.11); }
+.suggest-row:hover,
+.suggest-row.active { background: rgba(255,255,255,.11); }
 .suggest-row img { width: 36px; height: 36px; border-radius: 8px; object-fit: cover; background: rgba(255,255,255,.07); flex: none; }
 .suggest-row .r-meta { flex: 1; min-width: 0; }
 .suggest-row .r-title {
@@ -1315,6 +1325,7 @@ body.light .nav-item:hover,
 body.light .glass-btn:hover,
 body.light .quick-tile:hover,
 body.light .suggest-row:hover,
+body.light .suggest-row.active,
 body.light .search-row:hover,
 body.light .playlist-picker-row:hover,
 body.light .context-menu button:hover,

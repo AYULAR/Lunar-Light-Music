@@ -142,6 +142,23 @@ export function createLibraryViews(deps) {
   let suggestSeq = 0;
   let suggestTimer = null;
   let suggestBlurTimer = null;
+  let activeSuggestIdx = -1;
+  function syncSearchClearBtn() {
+    if (els.searchClearBtn) els.searchClearBtn.hidden = !els.searchInput.value;
+  }
+  function setActiveSuggest(nextIdx) {
+    const rows = els.searchSuggest ? els.searchSuggest.querySelectorAll('.suggest-row') : [];
+    if (!rows.length) {
+      activeSuggestIdx = -1;
+      return;
+    }
+    const clamped = nextIdx < -1 ? rows.length - 1 : (nextIdx >= rows.length ? -1 : nextIdx);
+    activeSuggestIdx = clamped;
+    rows.forEach((r, i) => r.classList.toggle('active', i === clamped));
+    if (clamped >= 0 && typeof rows[clamped].scrollIntoView === 'function') {
+      rows[clamped].scrollIntoView({ block: 'nearest' });
+    }
+  }
 
   function fillSubtitleSegments(el, item, includeDuration = true) {
     const segments = (item.subtitle || '').split(' • ').map((s) => s.trim()).filter(Boolean);
@@ -210,7 +227,7 @@ export function createLibraryViews(deps) {
     if (item.kind !== 'song' && item.kind !== 'video') {
       const badge = document.createElement('span');
       badge.className = 'kind-badge';
-      badge.textContent = item.kind;
+      badge.textContent = KIND_LABELS[item.kind] || item.kind;
       btn.appendChild(badge);
     } else if (item.duration) {
       const dur = document.createElement('span');
@@ -863,7 +880,13 @@ export function createLibraryViews(deps) {
     if (seq !== getNavSeq()) return;
     if (!res || !res.ok) {
       els.searchList.textContent = '';
-      els.searchStatus.textContent = `検索に失敗しました: ${(res && res.error) || '不明なエラー'}（Browse表示で公式検索も使えます）`;
+      els.searchStatus.textContent = '';
+      els.searchList.appendChild(renderEmptyCard(
+        '検索に失敗しました',
+        (res && res.error) || '不明なエラー',
+        '再試行',
+        () => doSearch(q, filter)
+      ));
       return;
     }
     const total = renderSearchAll(res.data);
@@ -873,6 +896,7 @@ export function createLibraryViews(deps) {
 
   function hideSuggestions() {
     suggestSeq++;
+    activeSuggestIdx = -1;
     clearTimeout(suggestTimer);
     suggestTimer = null;
     clearTimeout(suggestBlurTimer);
@@ -992,6 +1016,7 @@ export function createLibraryViews(deps) {
       return;
     }
     const seq = ++suggestSeq;
+    activeSuggestIdx = -1;
     const q = els.searchInput.value.trim();
     const panel = els.searchSuggest;
     const currentSettings = getCurrentSettings();
@@ -1055,22 +1080,52 @@ export function createLibraryViews(deps) {
     if (searchFormEl) {
       searchFormEl.addEventListener('submit', (e) => {
         e.preventDefault();
+        if (activeSuggestIdx >= 0 && !els.searchSuggest.hidden) {
+          const rows = els.searchSuggest.querySelectorAll('.suggest-row');
+          if (rows[activeSuggestIdx]) {
+            rows[activeSuggestIdx].click();
+            return;
+          }
+        }
         startSearch(els.searchInput.value.trim());
       });
     }
+    if (els.searchClearBtn) {
+      els.searchClearBtn.addEventListener('mousedown', (e) => e.preventDefault());
+      els.searchClearBtn.addEventListener('click', () => {
+        els.searchInput.value = '';
+        syncSearchClearBtn();
+        els.searchInput.focus();
+        showSuggestions();
+      });
+    }
+    els.searchInput.addEventListener('keydown', (e) => {
+      if (els.searchSuggest.hidden) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveSuggest(activeSuggestIdx + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveSuggest(activeSuggestIdx - 1);
+      }
+    });
     els.searchInput.addEventListener('focus', () => {
       clearTimeout(suggestBlurTimer);
       suggestBlurTimer = null;
+      syncSearchClearBtn();
       showSuggestions();
     });
     els.searchInput.addEventListener('input', () => {
+      syncSearchClearBtn();
       clearTimeout(suggestTimer);
       suggestTimer = setTimeout(showSuggestions, 250);
     });
-    els.searchInput.addEventListener('blur', () => {
+    els.searchInput.addEventListener('blur', (e) => {
+      if (e.relatedTarget && els.searchSuggest.contains(e.relatedTarget)) return;
       clearTimeout(suggestBlurTimer);
       suggestBlurTimer = setTimeout(hideSuggestions, 180);
     });
+    syncSearchClearBtn();
     els.filterChips.addEventListener('click', (e) => {
       const chip = e.target.closest('.chip');
       const lastQuery = getLastQuery();

@@ -63,7 +63,7 @@ const els = {
   sidePanel: $('sidePanel'), sidePanelTitle: $('sidePanelTitle'), sidePanelClose: $('sidePanelClose'),
   sidePanelPin: $('sidePanelPin'), sidePanelTabQueue: $('sidePanelTabQueue'), sidePanelTabLyrics: $('sidePanelTabLyrics'),
   sidePanelStatus: $('sidePanelStatus'), sidePanelBody: $('sidePanelBody'),
-  contextMenu: $('contextMenu'), searchSuggest: $('searchSuggest'), searchInput: $('searchInput'),
+  contextMenu: $('contextMenu'), searchSuggest: $('searchSuggest'), searchInput: $('searchInput'), searchClearBtn: $('searchClearBtn'),
   playerClose: $('playerClose'), likeBtn: $('likeBtn'), barLike: $('barLike'), miniPlayer: $('miniPlayer'),
   blurA: $('blurArtA'), blurB: $('blurArtB'),
   miniArt: $('miniArt'), miniTitle: $('miniTitle'), miniArtist: $('miniArtist'),
@@ -747,6 +747,8 @@ async function restoreNav(entry) {
   if (entry.type === 'search') {
     currentNav = { ...entry };
     setView('search');
+    if (els.searchInput) els.searchInput.value = entry.query || '';
+    if (els.searchClearBtn) els.searchClearBtn.hidden = !(entry.query || '');
     if (entry.query) {
       els.searchTitle.textContent = `「${entry.query}」の検索結果`;
       doSearch(entry.query, entry.filter || 'all');
