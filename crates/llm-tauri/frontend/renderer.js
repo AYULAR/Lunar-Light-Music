@@ -61,6 +61,7 @@ const els = {
   pageHero: $('pageHero'), libraryChips: $('libraryChips'),
   homeExtras: $('homeExtras'), quickPicks: $('quickPicks'),
   sidePanel: $('sidePanel'), sidePanelTitle: $('sidePanelTitle'), sidePanelClose: $('sidePanelClose'),
+  sidePanelPin: $('sidePanelPin'), sidePanelTabQueue: $('sidePanelTabQueue'), sidePanelTabLyrics: $('sidePanelTabLyrics'),
   sidePanelStatus: $('sidePanelStatus'), sidePanelBody: $('sidePanelBody'),
   contextMenu: $('contextMenu'), searchSuggest: $('searchSuggest'), searchInput: $('searchInput'),
   playerClose: $('playerClose'), likeBtn: $('likeBtn'), barLike: $('barLike'), miniPlayer: $('miniPlayer'),
@@ -1029,7 +1030,7 @@ document.addEventListener('click', (e) => {
   }
 }, true);
 document.addEventListener('click', (e) => {
-  if (panelType && !e.target.closest('#sidePanel') && !e.target.closest('#contextMenu') && !e.target.closest('#modalOverlay') && !e.target.closest('#queueBtn, #barQueue, #lyricsBtn, #barLyrics')) {
+  if (panelType && !sidePanelPinned && !e.target.closest('#sidePanel') && !e.target.closest('#contextMenu') && !e.target.closest('#modalOverlay') && !e.target.closest('#queueBtn, #barQueue, #lyricsBtn, #barLyrics') && !e.target.closest('#miniPlayer') && !e.target.closest('#playerDetails .controls, #playerDetails .seek-row, #playerDetails .view-actions')) {
     closeSidePanel();
   }
 }, true);
@@ -1595,10 +1596,32 @@ function syncPanelBtnStates() {
   els.lyricsBtn.classList.toggle('active', panelType === 'lyrics');
   els.barLyrics.classList.toggle('active', panelType === 'lyrics');
 }
+let sidePanelPinned = false;
+function setSidePanelPinned(pinned) {
+  sidePanelPinned = !!pinned;
+  els.sidePanel.classList.toggle('pinned', sidePanelPinned);
+  if (els.sidePanelPin) {
+    els.sidePanelPin.classList.toggle('active', sidePanelPinned);
+    els.sidePanelPin.setAttribute('aria-pressed', String(sidePanelPinned));
+    const label = sidePanelPinned ? '固定を解除' : '前面に固定';
+    els.sidePanelPin.title = label;
+    els.sidePanelPin.setAttribute('aria-label', label);
+  }
+}
 let sidePanelCloseTimer = null;
 function closeSidePanel() {
   panelType = '';
+  setSidePanelPinned(false);
   els.sidePanel.classList.remove('lyrics-mode');
+  els.sidePanelBody.classList.remove('plain-lyrics');
+  if (els.sidePanelTabQueue) {
+    els.sidePanelTabQueue.classList.remove('active');
+    els.sidePanelTabQueue.setAttribute('aria-selected', 'false');
+  }
+  if (els.sidePanelTabLyrics) {
+    els.sidePanelTabLyrics.classList.remove('active');
+    els.sidePanelTabLyrics.setAttribute('aria-selected', 'false');
+  }
   syncPanelBtnStates();
   if (els.sidePanel.hidden) return;
   els.sidePanel.classList.add('closing');
@@ -1610,11 +1633,24 @@ function closeSidePanel() {
   }, (reduceMotionSetting || lowPowerSetting) ? 0 : 140);
 }
 function openSidePanelShell(type, title) {
+  const prevType = panelType;
   panelType = type;
   if (sidePanelCloseTimer) { clearTimeout(sidePanelCloseTimer); sidePanelCloseTimer = null; }
+  if (prevType && prevType !== type) {
+    els.sidePanelBody.textContent = '';
+    els.sidePanelBody.classList.remove('plain-lyrics');
+  }
   els.sidePanel.classList.remove('closing');
   els.sidePanel.hidden = false;
   els.sidePanel.classList.toggle('lyrics-mode', type === 'lyrics');
+  if (els.sidePanelTabQueue) {
+    els.sidePanelTabQueue.classList.toggle('active', type === 'queue');
+    els.sidePanelTabQueue.setAttribute('aria-selected', String(type === 'queue'));
+  }
+  if (els.sidePanelTabLyrics) {
+    els.sidePanelTabLyrics.classList.toggle('active', type === 'lyrics');
+    els.sidePanelTabLyrics.setAttribute('aria-selected', String(type === 'lyrics'));
+  }
   els.sidePanelTitle.textContent = title;
   els.sidePanelStatus.textContent = '';
   syncPanelBtnStates();
@@ -2270,8 +2306,10 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (els.modalOverlay && !els.modalOverlay.hidden) { closeModal(); return; }
     if (els.contextMenu && !els.contextMenu.hidden) { hideContextMenu(); return; }
+    if (els.playerMoreMenu && !els.playerMoreMenu.hidden) { playerControls.togglePlayerMoreMenu(false); return; }
     if (!els.searchSuggest.hidden) { hideSuggestions(); return; }
-    if (panelType) { closeSidePanel(); return; }
+    if (document.activeElement === els.searchInput) { els.searchInput.blur(); return; }
+    if (panelType && !sidePanelPinned) { closeSidePanel(); return; }
     if (document.body.classList.contains('theater')) { toggleTheater(false); return; }
     if (document.body.classList.contains('expanded')) closeExpanded();
     return;
@@ -2411,6 +2449,15 @@ els.queueBtn.addEventListener('click', () => queuePanel.open());
 els.theaterBtn.addEventListener('click', () => toggleTheater());
 els.lyricsBtn.addEventListener('click', () => lyricsPanel.open());
 els.sidePanelClose.addEventListener('click', closeSidePanel);
+if (els.sidePanelPin) {
+  els.sidePanelPin.addEventListener('click', () => setSidePanelPinned(!sidePanelPinned));
+}
+if (els.sidePanelTabQueue) {
+  els.sidePanelTabQueue.addEventListener('click', () => { if (panelType !== 'queue') queuePanel.open(); });
+}
+if (els.sidePanelTabLyrics) {
+  els.sidePanelTabLyrics.addEventListener('click', () => { if (panelType !== 'lyrics') lyricsPanel.open(true); });
+}
 els.sidePanelBody.addEventListener('wheel', () => lyricsPanel.markManualScroll(), { passive: true });
 
 /* Optional deep link for testing: ?view=home|library. Default: home. */

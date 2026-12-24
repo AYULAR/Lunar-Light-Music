@@ -242,10 +242,19 @@
 
   <aside id="sidePanel" hidden>
     <div class="side-panel-head">
-      <h3 id="sidePanelTitle"></h3>
-      <button id="sidePanelClose" class="ghost-btn" title="閉じる" aria-label="閉じる">
-        <svg viewBox="0 0 24 24"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4L12 13.4 6.4 19 5 17.6 10.6 12 5 6.4 6.4 5Z"/></svg>
-      </button>
+      <div class="side-panel-tabs" role="tablist" aria-label="サイドパネル切替">
+        <button id="sidePanelTabQueue" class="side-panel-tab" type="button" role="tab" aria-selected="false">キュー</button>
+        <button id="sidePanelTabLyrics" class="side-panel-tab" type="button" role="tab" aria-selected="false">歌詞</button>
+      </div>
+      <h3 id="sidePanelTitle" class="sr-only"></h3>
+      <div class="side-panel-head-actions">
+        <button id="sidePanelPin" class="ghost-btn side-panel-pin" type="button" title="前面に固定" aria-label="前面に固定" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><path d="M16 3v2l-1.5 1.5v4.5L17 13.5V15h-4.25v5.5l-.75 1-.75-1V15H7v-1.5L9.5 11V6.5L8 5V3h8Z"/></svg>
+        </button>
+        <button id="sidePanelClose" class="ghost-btn" type="button" title="閉じる" aria-label="閉じる">
+          <svg viewBox="0 0 24 24"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4L12 13.4 6.4 19 5 17.6 10.6 12 5 6.4 6.4 5Z"/></svg>
+        </button>
+      </div>
     </div>
     <p id="sidePanelStatus" class="search-status"></p>
     <div id="sidePanelBody" class="side-panel-body"></div>
