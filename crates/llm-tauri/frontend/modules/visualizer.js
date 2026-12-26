@@ -53,7 +53,6 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
   let cachedGradKey = '';
   let cachedGrad = null;
   let cachedFloorGrad = null;
-  let cachedCrestGrad = null;
   let cachedRgbKey = '';
   let cachedPartsRgb = [167, 139, 250];
   let cachedHsl = [258, 0.9, 0.76];
@@ -86,6 +85,9 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
   const vizParticles = [];
   let vizCanvasW = 0;
   let vizCanvasH = 0;
+  let wavePresence = 0;
+  let cachedWaveGrads = null;
+  let cachedWaveKey = '';
 
   function setVizVars(bass, level) {
     if (!artGlowEl) return;
@@ -110,6 +112,7 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
     vizSamples.length = 0;
     vizTarget = { bass: 0, level: 0 };
     vizCurrent = { bass: 0, level: 0 };
+    wavePresence = 0;
     setVizVars(0, 0);
   }
 
@@ -118,25 +121,38 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
     const sideEl = getSidebarEl ? getSidebarEl() : null;
     const toolbarEl = getToolbarEl ? getToolbarEl() : null;
     const left = Math.max(0, Math.round(sideEl ? sideEl.getBoundingClientRect().right : 0));
-    const top = Math.max(0, Math.round(toolbarEl ? toolbarEl.getBoundingClientRect().bottom : 0));
+    let top = Math.max(0, Math.round(toolbarEl ? toolbarEl.getBoundingClientRect().bottom : 0));
     const cssW = Math.max(1, Math.round(window.innerWidth - left));
-    const cssH = Math.max(1, Math.round(window.innerHeight - top));
+    let cssH = Math.max(1, Math.round(window.innerHeight - top));
+    const isWave = vizStyle === 'wave';
+    if (isWave) {
+      // The wave only lives along the bottom edge; don't clear and composite the rest.
+      const above = Math.round(cssH * 0.72);
+      top += above;
+      cssH = Math.max(1, cssH - above);
+    }
     if (canvas.style) {
       canvas.style.left = `${left}px`;
       canvas.style.top = `${top}px`;
       canvas.style.width = `${cssW}px`;
       canvas.style.height = `${cssH}px`;
     }
-    const sizeChanged = canvas.width !== cssW || canvas.height !== cssH;
+    // The bars stay at DPR 1: soft blurred glow bars need no supersampling. The wave
+    // is drawn at the screen's pixel density so that its edges stay sharp.
+    const density = isWave ? Math.max(1, Math.min(3, window.devicePixelRatio || 1)) : 1;
+    const backingW = Math.round(cssW * density);
+    const backingH = Math.round(cssH * density);
+    const sizeChanged = canvas.width !== backingW || canvas.height !== backingH;
     const offsetChanged = left !== cachedLeft || top !== cachedTop;
-    // Cap visualizer backing store at DPR 1: soft blurred glow bars need no supersampling.
     vizCanvasW = cssW;
     vizCanvasH = cssH;
     cachedLeft = left;
     cachedTop = top;
     if (sizeChanged) {
-      canvas.width = cssW;
-      canvas.height = cssH;
+      canvas.width = backingW;
+      canvas.height = backingH;
+      // Resizing resets the context, so the logical-to-device scale is set again here.
+      if (ctx && density !== 1) ctx.setTransform(backingW / cssW, 0, 0, backingH / cssH, 0, 0);
     }
     if (sizeChanged || offsetChanged) {
       cachedGradKey = '';
@@ -172,18 +188,68 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
     floorGrad.addColorStop(0.55, `rgba(${partsRgb[0]}, ${partsRgb[1]}, ${partsRgb[2]}, ${isLight ? '.09' : '.11'})`);
     floorGrad.addColorStop(1, `rgba(${partsRgb[0]}, ${partsRgb[1]}, ${partsRgb[2]}, 0)`);
 
-    const crestGrad = ctx.createLinearGradient(0, 0, availW, 0);
-    const cA = hslToRgb(baseHue, Math.min(1, Math.max(baseSat * 1.2, 0.45)), isLight ? Math.min(0.62, baseLight) : Math.min(0.78, baseLight * 1.08));
-    const cB = hslToRgb(baseHue + 55, Math.min(1, Math.max(baseSat * 1.15, 0.45)), isLight ? 0.52 : 0.62);
-    const cC = hslToRgb(baseHue + 110, Math.min(1, Math.max(baseSat * 1.1, 0.45)), isLight ? Math.min(0.68, baseLight + 0.1) : Math.min(0.84, baseLight + 0.18));
-    crestGrad.addColorStop(0, `rgba(${cA[0]}, ${cA[1]}, ${cA[2]}, .90)`);
-    crestGrad.addColorStop(0.55, `rgba(${cB[0]}, ${cB[1]}, ${cB[2]}, .84)`);
-    crestGrad.addColorStop(1, `rgba(${cC[0]}, ${cC[1]}, ${cC[2]}, .78)`);
-
     cachedGrad = grad;
     cachedFloorGrad = floorGrad;
-    cachedCrestGrad = crestGrad;
     cachedGradKey = gradKey;
+  }
+
+  // The wave: three calm swells for treble (back), mids and bass (front). Each is
+  // mirrored around the center, so the energy sits mid-window instead of piling up on
+  // the left, and each one visibly follows its own part of the music.
+  const WAVE_LAYERS = [
+    { lo: 26, hi: 47, base: 0.31, amp: 0.46, alpha: 0.20, hue: 34, speed: 0.00042 },
+    { lo: 9, hi: 25, base: 0.24, amp: 0.42, alpha: 0.30, hue: 17, speed: -0.00055 },
+    { lo: 0, hi: 8, base: 0.16, amp: 0.38, alpha: 0.46, hue: 0, speed: 0.0007 }
+  ];
+  const WAVE_POINTS = 13;
+  const waveY = new Float32Array(WAVE_POINTS);
+  const waveV = new Float32Array(WAVE_POINTS);
+
+  function drawWave(now, dt, partsRgb, hsl, colorKey) {
+    const w = vizCanvasW, h = vizCanvasH;
+    wavePresence += ((isPlaying ? 1 : 0) - wavePresence) * (1 - Math.exp(-dt / 260));
+    const key = `${w}:${h}:${colorKey}`;
+    if (cachedWaveKey !== key) {
+      cachedWaveKey = key;
+      cachedWaveGrads = WAVE_LAYERS.map((layer) => {
+        const c = layer.hue ? hslToRgb(hsl[0] + layer.hue, hsl[1], hsl[2]).map(Math.round) : partsRgb;
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, `rgba(${c.join(', ')}, ${layer.alpha})`);
+        g.addColorStop(0.7, `rgba(${c.join(', ')}, ${layer.alpha * 0.7})`);
+        g.addColorStop(1, `rgba(${c.join(', ')}, ${layer.alpha * 0.25})`);
+        return g;
+      });
+    }
+    const heightScale = Math.min(1.5, vizBarMaxH / 0.26);
+    const step = w / (WAVE_POINTS - 1);
+    for (let l = 0; l < WAVE_LAYERS.length; l++) {
+      const layer = WAVE_LAYERS[l];
+      for (let i = 0; i < WAVE_POINTS; i++) {
+        const d = Math.abs(i / (WAVE_POINTS - 1) - 0.5) * 2;
+        const pos = layer.lo + d * (layer.hi - layer.lo);
+        const lo = Math.floor(pos);
+        waveV[i] = vizSpatial[lo] + (vizSpatial[Math.min(VIZ_BANDS - 1, lo + 1)] - vizSpatial[lo]) * (pos - lo);
+      }
+      for (let i = 0; i < WAVE_POINTS; i++) {
+        const d = Math.abs(i / (WAVE_POINTS - 1) - 0.5) * 2;
+        // Neighbors are blended so single bands swell instead of spiking.
+        const v = 0.5 * waveV[i] + 0.25 * (waveV[Math.max(0, i - 1)] + waveV[Math.min(WAVE_POINTS - 1, i + 1)]);
+        const swell = 0.045 * Math.sin(now * layer.speed + i * 0.85 + l * 2.1);
+        const lift = layer.base + swell + layer.amp * Math.min(1, v) * (0.4 + 0.6 * Math.cos(d * Math.PI / 2)) * heightScale;
+        waveY[i] = h - Math.min(0.97, lift * wavePresence) * h;
+      }
+      ctx.beginPath();
+      ctx.moveTo(0, waveY[0]);
+      for (let i = 0; i < WAVE_POINTS - 1; i++) {
+        const before = waveY[Math.max(0, i - 1)], a = waveY[i], b = waveY[i + 1], after = waveY[Math.min(WAVE_POINTS - 1, i + 2)];
+        ctx.bezierCurveTo((i + 1 / 3) * step, a + (b - before) / 6, (i + 2 / 3) * step, b - (after - a) / 6, (i + 1) * step, b);
+      }
+      ctx.lineTo(w, h);
+      ctx.lineTo(0, h);
+      ctx.closePath();
+      ctx.fillStyle = cachedWaveGrads[l];
+      ctx.fill();
+    }
   }
 
   function drawVizCanvas(dtMs) {
@@ -284,6 +350,11 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
       partsRgb = cachedPartsRgb;
       [baseHue, baseSat, baseLight] = cachedHsl;
     }
+    if (vizStyle === 'wave') {
+      const waveKey = isGaming ? `gaming:${Math.floor(now / 120)}` : cachedRgbKey;
+      drawWave(now, dt, partsRgb.map(Math.round), [baseHue, baseSat, baseLight], waveKey);
+      return isDecaying && maxSettled < 0.003 && wavePresence < 0.01;
+    }
     const gradColorKey = vizColorMode === 'custom' ? vizCustomColor.join(',') : rgb;
     const gradKey = `${vizCanvasH}:${vizCanvasW}:${Math.round(maxH)}:${vizColorMode}:${gradColorKey}:${bars}:${isLight ? 1 : 0}:${isGaming ? Math.floor(now / 120) : ''}`;
     if (!cachedGrad || cachedGradKey !== gradKey) {
@@ -301,80 +372,28 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
     }
 
     const showBreathe = isPlaying;
-    if (vizStyle === 'wave') {
-      ctx.fillStyle = cachedGrad;
-      const pts = [];
-      const ptsBack = [];
-      for (let i = 0; i < bars; i++) {
-        const breathe = showBreathe ? (0.016 + 0.011 * Math.sin(now * 0.0011 + i * 0.42)) : 0;
-        const pos = (i / Math.max(1, bars - 1)) * (VIZ_BANDS - 1);
-        const loI = Math.floor(pos);
-        const hiI = Math.min(VIZ_BANDS - 1, loI + 1);
-        const frac = pos - loI;
-        const bandV = vizSpatial[loI] + (vizSpatial[hiI] - vizSpatial[loI]) * frac;
-        const v = Math.min(vizCeiling, Math.max(0, bandV) + breathe * idle);
-        const x = (availW * i) / Math.max(1, bars - 1);
-        pts.push({ x, y: vizCanvasH - Math.max(isDecaying ? 0 : 2, v * maxH) });
-        const backI = Math.min(VIZ_BANDS - 1, loI + 2);
-        const vBack = Math.min(vizCeiling, Math.max(0, vizSpatial[backI]) * 0.68 + breathe * 0.5 * idle);
-        ptsBack.push({ x, y: vizCanvasH - Math.max(0, vBack * maxH) });
+    const radius = Math.min(bw / 2, 6);
+    ctx.fillStyle = cachedGrad;
+    ctx.beginPath();
+    let hasBars = false;
+    for (let i = 0; i < bars; i++) {
+      const breathe = showBreathe ? (0.016 + 0.011 * Math.sin(now * 0.0011 + i * 0.42)) : 0;
+      const pos = (i / Math.max(1, bars - 1)) * (VIZ_BANDS - 1);
+      const loI = Math.floor(pos);
+      const hiI = Math.min(VIZ_BANDS - 1, loI + 1);
+      const frac = pos - loI;
+      const bandV = vizSpatial[loI] + (vizSpatial[hiI] - vizSpatial[loI]) * frac;
+      const v = Math.min(vizCeiling, Math.max(0, bandV) + breathe * idle);
+      const h = isDecaying ? (v * maxH) : Math.max(2, v * maxH);
+      const x = i * slot + (slot - bw) / 2;
+      if (h >= 0.5) {
+        const y = vizCanvasH - h;
+        if (ctx.roundRect) ctx.roundRect(x, y, bw, h + bw, radius);
+        else ctx.rect(x, y, bw, h + bw);
+        hasBars = true;
       }
-      const traceWave = (arr, close) => {
-        const p = (idx) => arr[Math.max(0, Math.min(arr.length - 1, idx))];
-        ctx.beginPath();
-        ctx.moveTo(arr[0].x, arr[0].y);
-        for (let i = 0; i < arr.length - 1; i++) {
-          const p0 = p(i - 1), p1 = p(i), p2 = p(i + 1), p3 = p(i + 2);
-          ctx.bezierCurveTo(
-            p1.x + (p2.x - p0.x) / 6, p1.y + (p2.y - p0.y) / 6,
-            p2.x - (p3.x - p1.x) / 6, p2.y - (p3.y - p1.y) / 6,
-            p2.x, p2.y
-          );
-        }
-        if (close) {
-          ctx.lineTo(arr[arr.length - 1].x, vizCanvasH);
-          ctx.lineTo(arr[0].x, vizCanvasH);
-          ctx.closePath();
-        }
-      };
-      // Secondary softer harmonic wave behind primary
-      ctx.save();
-      ctx.globalAlpha = 0.28;
-      traceWave(ptsBack, true);
-      ctx.fill();
-      ctx.restore();
-
-      traceWave(pts, true);
-      ctx.fill();
-      traceWave(pts, false);
-      ctx.strokeStyle = cachedCrestGrad;
-      ctx.lineWidth = Math.max(1.5, vizCanvasW * 0.0016);
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-    } else {
-      const radius = Math.min(bw / 2, 6);
-      ctx.fillStyle = cachedGrad;
-      ctx.beginPath();
-      let hasBars = false;
-      for (let i = 0; i < bars; i++) {
-        const breathe = showBreathe ? (0.016 + 0.011 * Math.sin(now * 0.0011 + i * 0.42)) : 0;
-        const pos = (i / Math.max(1, bars - 1)) * (VIZ_BANDS - 1);
-        const loI = Math.floor(pos);
-        const hiI = Math.min(VIZ_BANDS - 1, loI + 1);
-        const frac = pos - loI;
-        const bandV = vizSpatial[loI] + (vizSpatial[hiI] - vizSpatial[loI]) * frac;
-        const v = Math.min(vizCeiling, Math.max(0, bandV) + breathe * idle);
-        const h = isDecaying ? (v * maxH) : Math.max(2, v * maxH);
-        const x = i * slot + (slot - bw) / 2;
-        if (h >= 0.5) {
-          const y = vizCanvasH - h;
-          if (ctx.roundRect) ctx.roundRect(x, y, bw, h + bw, radius);
-          else ctx.rect(x, y, bw, h + bw);
-          hasBars = true;
-        }
-      }
-      if (hasBars) ctx.fill();
     }
+    if (hasBars) ctx.fill();
 
     if (!vizParticles.length) {
       for (let i = 0; i < 24; i++) {
@@ -516,7 +535,11 @@ export function createVisualizer({ canvas, getExpanded, getAccentRgb, getSidebar
     if (Number.isFinite(c)) vizContrast = Math.max(0.6, Math.min(2.2, c));
     if (Number.isFinite(ce)) vizCeiling = Math.max(0.3, Math.min(3.0, ce));
     if (st.vizColorMode === 'gaming' || st.vizColorMode === 'accent' || st.vizColorMode === 'custom') vizColorMode = st.vizColorMode;
-    if (st.vizStyle === 'wave' || st.vizStyle === 'bars') vizStyle = st.vizStyle;
+    if ((st.vizStyle === 'wave' || st.vizStyle === 'bars') && vizStyle !== st.vizStyle) {
+      vizStyle = st.vizStyle;
+      document.body.classList.toggle('viz-wave', vizStyle === 'wave');
+      updateLayout();
+    }
     const rgb = parseHexRgb(st.vizCustomColor);
     if (rgb) {
       vizCustomColor = rgb;

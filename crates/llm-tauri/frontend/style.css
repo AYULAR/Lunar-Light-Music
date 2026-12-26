@@ -1272,6 +1272,8 @@ body.light.theater.viz-on #vizCanvas { opacity: calc(.62 * var(--viz-alpha, .8))
    the bars linger over the browse view after returning. */
 body.closing.theater.viz-on #vizCanvas,
 body.light.closing.theater.viz-on #vizCanvas { opacity: 0; transition: opacity .16s ease; }
+/* The wave's own colours are translucent already, unlike those of the bars. */
+body.viz-wave.expanded.viz-on:not(.closing) #vizCanvas { opacity: calc(1.15 * var(--viz-alpha, .8)); }
 body.theater #ambientTime { font-size: 36px; }
 @media (max-height: 760px) {
   body.theater h1 { font-size: clamp(24px, 3vh, 34px); }
