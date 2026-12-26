@@ -938,8 +938,8 @@ body.light .lyrics-search input, body.light .lyrics-hit { background: rgba(34,30
   width: 24px; height: 14px; flex: none; padding-right: 2px;
   contain: layout style;
 }
-.q-eq i { width: 3px; height: 14px; border-radius: 2px; background: var(--accent); transform: scaleY(.36); transform-origin: bottom; }
-body:not(.playing) .q-eq i { transform: scaleY(.36); }
+.q-eq i { width: 3px; height: 14px; border-radius: 2px; background: var(--accent); transform: translateY(64%); }
+body:not(.playing) .q-eq i { transition: transform .4s ease-out; }
 .search-row.q-played { opacity: .55; }
 .search-row.q-played:hover { opacity: .85; }
 #sidePanelBody .search-row { border-radius: 16px; padding: 9px 10px; margin-bottom: 4px; gap: 10px; }
@@ -1076,10 +1076,12 @@ body:not(.playing) .q-eq i { transform: scaleY(.36); }
 .track-toast #toastArtist { font-size: 12px; color: var(--sub); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------- now-playing equalizer on current row (moved in steps by now-bars.js) ---------- */
+/* The bars slide down behind the lower edge. */
+.eq, .q-eq { overflow: hidden; }
 .eq { display: flex; visibility: hidden; align-items: flex-end; gap: 2.5px; height: 14px; margin-left: 8px; flex: none; contain: layout style; }
 .search-row.current .eq { visibility: visible; }
-.eq i { width: 3px; height: 14px; border-radius: 2px; background: var(--accent); transform: scaleY(.36); transform-origin: bottom; }
-body:not(.playing) .eq i { transform: scaleY(.36); }
+.eq i { width: 3px; height: 14px; border-radius: 2px; background: var(--accent); transform: translateY(64%); }
+body:not(.playing) .eq i { transition: transform .4s ease-out; }
 
 /* ---------- settings ---------- */
 .settings-group {
