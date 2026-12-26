@@ -95,6 +95,8 @@ pub(super) fn settings_to_js(s: &llm_core::AppSettings) -> Value {
     map.insert("showSplash".into(), json!(s.show_splash));
     map.insert("toastEnabled".into(), json!(s.toast_enabled));
     map.insert("reduceMotion".into(), json!(s.reduce_motion));
+    map.insert("blurStrength".into(), json!(s.blur_strength.min(200)));
+    map.insert("blurOpacity".into(), json!(s.blur_opacity.min(100)));
     map.insert("lowPowerMode".into(), json!(s.lightweight_mode));
     map.insert("volume".into(), json!((s.volume * 100.0).round()));
     map.insert("eqEnabled".into(), json!(s.eq_enabled));

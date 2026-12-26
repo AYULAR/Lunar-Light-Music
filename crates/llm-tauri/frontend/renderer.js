@@ -1,6 +1,6 @@
 import {
   pageScrollKey, fmt, fmtSpeed, barePlId,
-  hiResThumb, ytimgDowngrade, blurArtUrl, parseHexRgb, greeting
+  hiResThumb, ytimgDowngrade, setText, blurArtUrl, parseHexRgb, greeting
 } from './modules/utils.js';
 import {
   KEY_ACTIONS, bindingFor as bindingForMap, displayKey, keyDescriptor, isTextEntryTarget
@@ -9,6 +9,7 @@ import {
   makeStars, startAmbientClock, updateLunarPhase
 } from './modules/ambient.js';
 import { createModalController } from './modules/modal.js';
+import { createNowBars } from './modules/now-bars.js';
 import { createVisualizer } from './modules/visualizer.js';
 import { renderSettingsPage as renderSettingsPageView, updateSettingsUpdaterUI } from './modules/settings-page.js';
 import { renderStatsPage as renderStatsPageView } from './modules/stats-page.js';
@@ -104,6 +105,7 @@ let currentFilter = 'all';
 let currentSettings = null;
 let libraryItems = [];
 const savedPageScrolls = new Map();
+let shownPageKey = '';
 let savedSearchScroll = 0;
 let savedSearchQuery = '';
 let navSeq = 0;
@@ -263,6 +265,9 @@ const viz = createVisualizer({
 });
 const { syncVizState, applyVisualizer: rawApplyVisualizer, applyVizIntensity, applyVizBars, applyVizParams } = viz;
 window.lunar.onVisualizer((lv) => viz.setLevels(lv));
+const nowBars = createNowBars({
+  root: document.body
+});
 
 const syncBackendVizActive = () => {
   const want = document.body.classList.contains('viz-on')
@@ -280,6 +285,7 @@ const syncBackendUiState = () => {
   if (typeof window.lunar.setUiHidden === 'function') {
     window.lunar.setUiHidden(!!document.hidden).catch(() => {});
   }
+  nowBars.refresh();
   syncBackendVizActive();
 };
 document.addEventListener('visibilitychange', syncBackendUiState);
@@ -337,6 +343,22 @@ function applyReduceMotion(on) {
   syncBackendVizActive();
   if (reduceMotionSetting && typeof hideSplash === 'function') hideSplash();
 }
+function applyBlur(strengthPercent, opacityPercent) {
+  const pct = (v, max) => {
+    const num = Number(v ?? 100);
+    return Number.isFinite(num) ? Math.max(0, Math.min(max, num)) / 100 : 1;
+  };
+  const scale = pct(strengthPercent, 200);
+  const opacity = pct(opacityPercent, 100);
+  const root = document.documentElement.style;
+  root.setProperty('--blur-scale', String(scale));
+  root.setProperty('--blur-opacity', String(opacity));
+  // Mixes each glass surface's blurred backdrop with the plain one; left out at 100%.
+  if (opacity < 1) root.setProperty('--blur-fade', `opacity(${opacity})`);
+  else root.removeProperty('--blur-fade');
+  document.body.classList.toggle('blur-off', scale === 0 || opacity === 0);
+  document.body.classList.toggle('blur-clear', opacity === 0);
+}
 let lowPowerSetting = false;
 function applyLowPowerMode(on) {
   lowPowerSetting = !!on;
@@ -381,7 +403,8 @@ function setRepeatMode(btn, label) {
   btn.classList.toggle('active', mode !== 'off');
   btn.classList.toggle('rep-one', mode === 'one');
   btn.classList.toggle('rep-all', mode === 'all');
-  btn.title = mode === 'one' ? '1曲リピート' : mode === 'all' ? 'すべてリピート' : 'リピート';
+  const title = mode === 'one' ? '1曲リピート' : mode === 'all' ? 'すべてリピート' : 'リピート';
+  if (btn.title !== title) btn.title = title;
 }
 function repeatModeOf(btn) {
   if (!btn) return 'off';
@@ -468,7 +491,8 @@ function crossfadeBlur(next, prev, prevVisible) {
   prev.style.opacity = prevVisible ? '1' : '0';
   next.style.zIndex = '2';
   next.style.opacity = '0';
-  const DUR = reduceMotionSetting ? 0 : 1100;
+  const unseen = document.body.classList.contains('blur-clear');
+  const DUR = (reduceMotionSetting || lowPowerSetting || unseen) ? 0 : 1100;
   if (DUR === 0) {
     next.style.opacity = '1';
     next.style.zIndex = '1';
@@ -683,6 +707,7 @@ function toggleExpanded() {
   else openExpanded();
 }
 function setTrackTitle(text) {
+  if (els.titleInner.dataset.text === text && els.titleInner.textContent === text) return;
   els.titleInner.textContent = text;
   els.titleInner.dataset.text = text;
   requestAnimationFrame(updateTheaterTitleScroll);
@@ -735,7 +760,8 @@ function setView(name) {
   if (name === 'player') { openExpanded(); return; }
   closeExpanded();
   if (currentView === 'page') {
-    const key = pageScrollKey(currentNav);
+    // Callers set currentNav before this, so it already names the next page.
+    const key = shownPageKey;
     if (key) savedPageScrolls.set(key, els.pageSections.scrollTop);
   }
   if (currentView === 'search') {
@@ -743,6 +769,7 @@ function setView(name) {
     savedSearchQuery = lastQuery;
   }
   currentView = name;
+  shownPageKey = name === 'page' ? pageScrollKey(currentNav) : '';
   document.body.classList.toggle('browsing', true);
   if (name === 'search') setNav('search');
   for (const [key, el] of Object.entries(VIEWS)) el.hidden = key !== name;
@@ -777,7 +804,7 @@ async function restoreNav(entry) {
     if (els.searchClearBtn) els.searchClearBtn.hidden = !(entry.query || '');
     if (entry.query) {
       els.searchTitle.textContent = `「${entry.query}」の検索結果`;
-      doSearch(entry.query, entry.filter || 'all');
+      doSearch(entry.query, entry.filter || 'all', { back: true });
     }
     return;
   }
@@ -928,11 +955,11 @@ function openItem(item) {
     optimisticPlay(item);
     window.lunar.playVideo(item.id, item.playlistId || '', serializeQueueItem(item));
   } else if (item.kind === 'artist') {
-    openPage('アーティスト', () => window.lunar.openArtist(item.id), { kind: 'artist', id: item.id });
+    openPage('アーティスト', () => window.lunar.openArtist(item.id), { kind: 'artist', id: item.id, preview: item });
   } else if (item.kind === 'album') {
-    openPage('アルバム', () => window.lunar.openAlbum(item.id), { kind: 'album', id: item.id });
+    openPage('アルバム', () => window.lunar.openAlbum(item.id), { kind: 'album', id: item.id, preview: item });
   } else if (item.kind === 'playlist') {
-    openPage('プレイリスト', () => window.lunar.openPlaylist(item.id), { kind: 'playlist', id: item.id });
+    openPage('プレイリスト', () => window.lunar.openPlaylist(item.id), { kind: 'playlist', id: item.id, preview: item });
   }
 }
 
@@ -1005,6 +1032,12 @@ const { openModal, closeModal, modalStatus, fieldRow, actionRow, modalButton } =
 /* ---------------- own playlists ---------------- */
 let myPlaylists = [];
 let myPlaylistIds = new Set();
+// Remembered, so a playlist's header says at once whether it is in the library.
+const MY_PLAYLIST_IDS_KEY = 'lunar-my-playlist-ids';
+function storeMyPlaylistIds() {
+  try { localStorage.setItem(MY_PLAYLIST_IDS_KEY, JSON.stringify([...myPlaylistIds])); } catch { /* only a hint */ }
+}
+try { myPlaylistIds = new Set(JSON.parse(localStorage.getItem(MY_PLAYLIST_IDS_KEY)) || []); } catch { /* start empty */ }
 // Playlists created this session may take a while to show up in the server
 // library listing; keep them locally so they appear in the UI immediately.
 let localPlaylists = [];
@@ -1013,10 +1046,17 @@ let localPlaylists = [];
 const libraryToggleOverrides = new Map();
 let currentPageDescription = '';
 let myPlaylistsError = '';
+let myPlaylistsAt = 0;
+// For a page that only needs to know whether its playlist is in the library.
+async function refreshMyPlaylistsForPage() {
+  if (Date.now() - myPlaylistsAt < 180_000) return;
+  await refreshMyPlaylists();
+}
 async function refreshMyPlaylists() {
   const res = await window.lunar.listMyPlaylists().catch((err) => ({ ok: false, error: (err && err.message) || '読み込み失敗', items: [] }));
   if (res && res.ok && Array.isArray(res.items)) {
     myPlaylistsError = '';
+    myPlaylistsAt = Date.now();
     const serverIds = new Set(res.items.map((i) => barePlId(i.id)));
     localPlaylists = localPlaylists.filter((lp) => !serverIds.has(barePlId(lp.id)));
     myPlaylists = [...res.items, ...localPlaylists];
@@ -1027,6 +1067,7 @@ async function refreshMyPlaylists() {
       else if (entry.saved) myPlaylistIds.add(pid);
       else myPlaylistIds.delete(pid);
     }
+    storeMyPlaylistIds();
   } else {
     myPlaylistsError = (res && res.error) || '';
   }
@@ -1065,6 +1106,7 @@ async function togglePlaylistLibrary(playlistId, title, artwork) {
     libraryToggleOverrides.set(barePlId(playlistId), { saved: !saved, at: Date.now() });
     if (saved) myPlaylistIds.delete(barePlId(playlistId));
     else myPlaylistIds.add(barePlId(playlistId));
+    storeMyPlaylistIds();
     updateManageBtn();
     showToast({ title: saved ? 'ライブラリから削除しました' : 'ライブラリに追加しました', artist: title || '', artwork: artwork || '' });
     refreshPlaylistsUI();
@@ -1479,8 +1521,37 @@ els.newPlaylistBtn.addEventListener('click', () => openPlaylistCreateModal());
 els.sidebarNewPlaylistBtn.addEventListener('click', () => openPlaylistCreateModal());
 function restorePageScroll() {
   const saved = savedPageScrolls.get(pageScrollKey(currentNav));
-  if (saved) els.pageSections.scrollTop = saved;
+  if (!saved) return;
+  els.pageSections.scrollTop = saved;
+  continueScrollRestore(saved);
 }
+// Lists grow as they are scrolled, so the saved position may not exist yet:
+// keep moving to the end until enough has been added, the list stops growing, or
+// the user scrolls or clicks.
+function continueScrollRestore(target) {
+  const el = els.pageSections;
+  const seq = navSeq;
+  const MAX_IDLE_FRAMES = 12;
+  let idleFrames = 0;
+  let lastHeight = el.scrollHeight;
+  let taken = false;
+  const onTake = () => { taken = true; };
+  const TAKE_EVENTS = ['wheel', 'pointerdown', 'keydown'];
+  for (const type of TAKE_EVENTS) window.addEventListener(type, onTake, { passive: true, capture: true });
+  const step = () => {
+    const reached = Math.abs(el.scrollTop - target) <= 2;
+    idleFrames = el.scrollHeight > lastHeight ? 0 : idleFrames + 1;
+    if (taken || seq !== navSeq || reached || idleFrames > MAX_IDLE_FRAMES) {
+      for (const type of TAKE_EVENTS) window.removeEventListener(type, onTake, { capture: true });
+      return;
+    }
+    lastHeight = el.scrollHeight;
+    el.scrollTop = target;
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+const hasSavedPageScroll = () => !!savedPageScrolls.get(pageScrollKey(currentNav));
 let currentStatsRange = '30d';
 async function fetchStatsPage(range) {
   const res = await window.lunar.getStats(range || currentStatsRange);
@@ -1563,6 +1634,7 @@ function renderSettingsPage() {
     showToast,
     applyTheme,
     applyReduceMotion,
+    applyBlur,
     applyLowPowerMode,
     applyVisualizer,
     applyVizIntensity,
@@ -1714,8 +1786,10 @@ const libraryViews = createLibraryViews({
   setView,
   pushCurrentNav,
   restorePageScroll,
+  hasSavedPageScroll,
+  syncCurrentHighlight: () => syncCurrentHighlight(currentVideoId),
   updateManageBtn,
-  refreshMyPlaylists,
+  refreshMyPlaylists: refreshMyPlaylistsForPage,
   renderSettingsPage,
   renderStatsPage,
   showToast,
@@ -1742,7 +1816,14 @@ const libraryViews = createLibraryViews({
 });
 libraryViews.bindEvents();
 const openPage = (...args) => libraryViews.openPage(...args);
-const invalidatePageCache = (...args) => libraryViews.invalidatePageCache(...args);
+const invalidatePageCache = (...args) => {
+  // Everything at once means another account.
+  if (!args[0]) {
+    myPlaylistsAt = 0;
+    try { localStorage.removeItem(MY_PLAYLIST_IDS_KEY); } catch { /* only a hint */ }
+  }
+  return libraryViews.invalidatePageCache(...args);
+};
 const doSearch = (...args) => libraryViews.doSearch(...args);
 const hideSuggestions = () => libraryViews.hideSuggestions();
 
@@ -1881,15 +1962,15 @@ window.lunar.onState((s) => {
   // title/artwork/progress that were shown instantly on click.
   if (!els.nextUp.hidden && nextUpFromId && s.videoId && s.videoId !== nextUpFromId) hideNextUp();
   else if (!els.nextUp.hidden && s.duration && s.currentTime < s.duration - 5) hideNextUp();
-  if (s.title && !staleForPending) { setTrackTitle(s.title); els.miniTitle.textContent = s.title; currentTitleText = s.title; }
-  if (s.artist && !staleForPending) { els.artist.textContent = s.artist; els.miniArtist.textContent = s.artist; currentArtistText = s.artist; }
+  if (s.title && !staleForPending) { setTrackTitle(s.title); setText(els.miniTitle, s.title); currentTitleText = s.title; }
+  if (s.artist && !staleForPending) { setText(els.artist, s.artist); setText(els.miniArtist, s.artist); currentArtistText = s.artist; }
   if (!staleForPending) {
     currentTimeSec = s.currentTime || 0;
     currentDurationSec = s.duration || 0;
     lastStateAt = Date.now();
     currentRate = playerControls.getCurrentPlaybackRate();
     isPlayingState = !s.paused && !s.isAd;
-    els.album.textContent = s.album || '';
+    setText(els.album, s.album || '');
   }
 
   if (!staleForPending) {
@@ -1962,10 +2043,11 @@ window.lunar.onState((s) => {
   const playingForUi = playing || isLoading;
   document.body.classList.toggle('playing', playingForUi);
   viz.setPlaying(isPlayingState);
+  nowBars.refresh();
   currentPlaybackHasError = !!s.error;
-  els.status.textContent = s.error
+  setText(els.status, s.error
     ? `エラー: ${s.error}`
-    : (s.isAd ? '広告を再生中' : (playing ? '再生中' : (isLoading ? '読み込み中' : '一時停止中')));
+    : (s.isAd ? '広告を再生中' : (playing ? '再生中' : (s.waitingForNetwork ? 'ネットワークの復帰を待っています' : isLoading ? '読み込み中' : '一時停止中'))));
   els.shuffleBtn.classList.toggle('active', !!s.shuffleActive);
   setRepeatMode(els.repeatBtn, s.repeatLabel);
   els.barShuffle.classList.toggle('active', !!s.shuffleActive);
@@ -2021,7 +2103,8 @@ setInterval(() => {
       lastCurTimeText = t;
       els.curTime.textContent = t;
     }
-    els.seek.value = String(Math.round(pct * 10));
+    const step = String(Math.round(pct * 10));
+    if (els.seek.value !== step) els.seek.value = step;
     playerControls.updateSeekFill(pct);
   } else {
     setMiniSeekPct(pct);
@@ -2039,6 +2122,7 @@ function applyAllSettings(st) {
   if (st.lyricsFontSize) applyLyricsSize(st.lyricsFontSize);
   applyTheme(st.theme);
   applyReduceMotion(st.reduceMotion === true);
+  applyBlur(st.blurStrength, st.blurOpacity);
   applyLowPowerMode(st.lowPowerMode === true);
   applyVisualizer(st.visualizer !== false);
   applyVizIntensity(st.vizIntensity);

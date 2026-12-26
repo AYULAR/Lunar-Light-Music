@@ -1,6 +1,12 @@
+mod artist;
 pub mod cookies;
 pub mod download;
+pub mod guest;
+mod lyrics;
+pub mod search_staged;
+mod song_name;
 pub mod sponsorblock;
+mod visitor;
 
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -11,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use llm_core::{
     parse_lrc, AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, AudioSourceResolver,
-    HomeFeed, LyricsData, PlaylistDetail, PlaylistSummary, ResolvedAudioStream, SearchFilter,
-    SearchGroups, SearchResultItem, SearchResults, Track,
+    HomeFeed, LyricsData, PlaylistDetail, PlaylistSummary, ResolvedAudioStream, SearchResultItem,
+    Track,
 };
 use rustypipe::client::RustyPipe;
 use rustypipe::model::richtext::ToPlaintext;
@@ -356,13 +362,15 @@ impl AudioSourceResolver for YtDlpResolver {
 pub struct YtmClient {
     rp: RustyPipe,
     http: reqwest::Client,
+    visitor: visitor::SavedVisitor,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LrcLibResponse {
-    synced_lyrics: Option<String>,
-    plain_lyrics: Option<String>,
+/// One result of a lyrics search.
+pub struct LyricsMatch {
+    pub title: String,
+    pub artist: String,
+    pub duration_secs: f64,
+    pub data: LyricsData,
 }
 
 fn best_thumbnail(thumbs: &[Thumbnail]) -> Option<String> {
@@ -433,23 +441,17 @@ fn convert_playlist(item: MusicPlaylistItem) -> PlaylistSummary {
     }
 }
 
-fn convert_music_item(item: MusicItem) -> Option<SearchResultItem> {
-    match item {
-        MusicItem::Track(t) => Some(SearchResultItem::Track(convert_track(t))),
-        MusicItem::Album(a) => Some(SearchResultItem::Album(convert_album(a))),
-        MusicItem::Artist(a) => Some(SearchResultItem::Artist(convert_artist(a))),
-        MusicItem::Playlist(p) => Some(SearchResultItem::Playlist(convert_playlist(p))),
-        MusicItem::User(_) => None,
-    }
-}
-
 /// Continuation pages fetched per category search (first page + N-1).
 const SEARCH_PAGES: usize = 3;
 
 impl YtmClient {
     /// Creates a new `YtmClient` with botguard disabled and temp storage.
     pub fn new() -> Result<Self, String> {
-        let storage_dir = env::temp_dir().join("lunar-light-music-rp");
+        Self::with_storage_dir(env::temp_dir().join("lunar-light-music-rp"))
+    }
+
+    /// Creates a new `YtmClient` storing cache/reports under `storage_dir`.
+    pub fn with_storage_dir(storage_dir: std::path::PathBuf) -> Result<Self, String> {
         let _ = std::fs::create_dir_all(&storage_dir);
         let rp = RustyPipe::builder()
             .no_botguard()
@@ -461,7 +463,17 @@ impl YtmClient {
             .user_agent("LunarLightMusic/0.1 (unofficial desktop client)")
             .build()
             .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
-        Ok(Self { rp, http })
+        Ok(Self {
+            rp,
+            http,
+            visitor: Default::default(),
+        })
+    }
+
+    /// Returns a cloned handle to the underlying `RustyPipe` client so callers
+    /// can share a single storage directory and HTTP/cipher state.
+    pub fn rustypipe(&self) -> RustyPipe {
+        self.rp.clone()
     }
 
     /// Searches YouTube Music tracks for the given query string.
@@ -472,136 +484,12 @@ impl YtmClient {
         }
 
         let res = self
-            .rp
             .query()
             .music_search_tracks(trimmed)
             .await
             .map_err(|e| format!("YouTube Music search failed: {}", e))?;
 
         Ok(res.items.items.into_iter().map(convert_track).collect())
-    }
-
-    /// Searches YouTube Music with a category filter (`All`, `Tracks`, `Videos`, `Albums`, `Artists`, `Playlists`).
-    /// Fetches up to `max_pages` pages of a track/video search, deduplicating by id.
-    async fn search_tracks_paged(
-        &self,
-        query: &str,
-        videos: bool,
-        max_pages: usize,
-    ) -> Result<Vec<Track>, String> {
-        let q = self.rp.query();
-        let mut res = if videos {
-            q.music_search_videos(query).await
-        } else {
-            q.music_search_tracks(query).await
-        }
-        .map_err(|e| format!("YouTube Music search failed: {}", e))?;
-        let mut out: Vec<Track> = Vec::new();
-        for t in res.items.items.drain(..) {
-            if !out.iter().any(|x| x.id == t.id) {
-                out.push(convert_track(t));
-            }
-        }
-        let mut ctoken = res.items.ctoken.clone();
-        let visitor_data = res.items.visitor_data.clone();
-        let endpoint = res.items.endpoint;
-        let mut page = 1;
-        while page < max_pages {
-            let Some(ct) = ctoken.clone() else { break };
-            let Ok(more) = q
-                .continuation::<TrackItem, _>(&ct, endpoint, visitor_data.as_deref())
-                .await
-            else {
-                break;
-            };
-            for t in more.items {
-                if !out.iter().any(|x| x.id == t.id) {
-                    out.push(convert_track(t));
-                }
-            }
-            ctoken = more.ctoken;
-            page += 1;
-        }
-        Ok(out)
-    }
-
-    async fn search_albums_paged(
-        &self,
-        query: &str,
-        max_pages: usize,
-    ) -> Result<Vec<AlbumSummary>, String> {
-        let q = self.rp.query();
-        let mut res = q
-            .music_search_albums(query)
-            .await
-            .map_err(|e| format!("YouTube Music search failed: {}", e))?;
-        let mut out: Vec<AlbumSummary> = Vec::new();
-        for a in res.items.items.drain(..) {
-            if !out.iter().any(|x| x.id == a.id) {
-                out.push(convert_album(a));
-            }
-        }
-        let mut ctoken = res.items.ctoken.clone();
-        let visitor_data = res.items.visitor_data.clone();
-        let endpoint = res.items.endpoint;
-        let mut page = 1;
-        while page < max_pages {
-            let Some(ct) = ctoken.clone() else { break };
-            let Ok(more) = q
-                .continuation::<AlbumItem, _>(&ct, endpoint, visitor_data.as_deref())
-                .await
-            else {
-                break;
-            };
-            for a in more.items {
-                if !out.iter().any(|x| x.id == a.id) {
-                    out.push(convert_album(a));
-                }
-            }
-            ctoken = more.ctoken;
-            page += 1;
-        }
-        Ok(out)
-    }
-
-    /// User/community playlists (what the YouTube Music playlist filter shows).
-    async fn search_playlists_paged(
-        &self,
-        query: &str,
-        max_pages: usize,
-    ) -> Result<Vec<PlaylistSummary>, String> {
-        let q = self.rp.query();
-        let mut res = q
-            .music_search_playlists(query, true)
-            .await
-            .map_err(|e| format!("YouTube Music search failed: {}", e))?;
-        let mut out: Vec<PlaylistSummary> = Vec::new();
-        for p in res.items.items.drain(..) {
-            if !out.iter().any(|x| x.id == p.id) {
-                out.push(convert_playlist(p));
-            }
-        }
-        let mut ctoken = res.items.ctoken.clone();
-        let visitor_data = res.items.visitor_data.clone();
-        let endpoint = res.items.endpoint;
-        let mut page = 1;
-        while page < max_pages {
-            let Some(ct) = ctoken.clone() else { break };
-            let Ok(more) = q
-                .continuation::<MusicPlaylistItem, _>(&ct, endpoint, visitor_data.as_deref())
-                .await
-            else {
-                break;
-            };
-            for p in more.items {
-                if !out.iter().any(|x| x.id == p.id) {
-                    out.push(convert_playlist(p));
-                }
-            }
-            ctoken = more.ctoken;
-            page += 1;
-        }
-        Ok(out)
     }
 
     /// Search suggestions for the query box: plain terms plus rich
@@ -615,7 +503,6 @@ impl YtmClient {
             return Ok((Vec::new(), Vec::new()));
         }
         let res = self
-            .rp
             .query()
             .music_search_suggestion(trimmed)
             .await
@@ -632,135 +519,11 @@ impl YtmClient {
         Ok((res.terms, items))
     }
 
-    /// Composed "All" search: full result sets per category, fetched in
-    /// parallel. The YouTube Music main search page only returns small
-    /// shelf previews, so the All view is built from category searches.
-    pub async fn search_all_groups(&self, query: &str) -> Result<SearchGroups, String> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return Ok(SearchGroups::default());
-        }
-        let songs_f = self.search_tracks_paged(trimmed, false, SEARCH_PAGES);
-        let videos_f = self.search_tracks_paged(trimmed, true, 2);
-        let albums_f = self.search_albums_paged(trimmed, 2);
-        let artists_f = async {
-            self.rp
-                .query()
-                .music_search_artists(trimmed)
-                .await
-                .map(|r| r.items.items.into_iter().map(convert_artist).collect())
-                .map_err(|e| format!("YouTube Music search failed: {}", e))
-        };
-        let playlists_f = self.search_playlists_paged(trimmed, 2);
-        let (songs, videos, albums, artists, playlists) =
-            tokio::join!(songs_f, videos_f, albums_f, artists_f, playlists_f);
-        // A failing category only loses its own group, not the whole page.
-        // If every category failed, return an error so empty results are not cached.
-        if songs.is_err()
-            && videos.is_err()
-            && albums.is_err()
-            && artists.is_err()
-            && playlists.is_err()
-        {
-            return Err("YouTube Music search failed".to_string());
-        }
-        let groups = SearchGroups {
-            songs: songs.unwrap_or_default(),
-            videos: videos.unwrap_or_default(),
-            albums: albums.unwrap_or_default(),
-            artists: artists.unwrap_or_default(),
-            playlists: playlists.unwrap_or_default(),
-        };
-        Ok(groups)
-    }
-
-    pub async fn search_filtered(
-        &self,
-        query: &str,
-        filter: SearchFilter,
-    ) -> Result<SearchResults, String> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return Ok(SearchResults {
-                filter,
-                items: Vec::new(),
-            });
-        }
-
-        let q = self.rp.query();
-        match filter {
-            SearchFilter::All => {
-                let res = q
-                    .music_search_main(trimmed)
-                    .await
-                    .map_err(|e| format!("YouTube Music search failed: {}", e))?;
-                let converted: Vec<SearchResultItem> = res
-                    .items
-                    .items
-                    .into_iter()
-                    .filter_map(convert_music_item)
-                    .collect();
-                Ok(SearchResults {
-                    filter,
-                    items: converted,
-                })
-            }
-            SearchFilter::Tracks => {
-                let tracks = self
-                    .search_tracks_paged(trimmed, false, SEARCH_PAGES)
-                    .await?;
-                Ok(SearchResults {
-                    filter,
-                    items: tracks.into_iter().map(SearchResultItem::Track).collect(),
-                })
-            }
-            SearchFilter::Videos => {
-                let videos = self.search_tracks_paged(trimmed, true, 2).await?;
-                Ok(SearchResults {
-                    filter,
-                    items: videos.into_iter().map(SearchResultItem::Track).collect(),
-                })
-            }
-            SearchFilter::Albums => {
-                let albums = self.search_albums_paged(trimmed, 2).await?;
-                Ok(SearchResults {
-                    filter,
-                    items: albums.into_iter().map(SearchResultItem::Album).collect(),
-                })
-            }
-            SearchFilter::Artists => {
-                let res = q
-                    .music_search_artists(trimmed)
-                    .await
-                    .map_err(|e| format!("YouTube Music search failed: {}", e))?;
-                Ok(SearchResults {
-                    filter,
-                    items: res
-                        .items
-                        .items
-                        .into_iter()
-                        .map(|a| SearchResultItem::Artist(convert_artist(a)))
-                        .collect(),
-                })
-            }
-            SearchFilter::Playlists => {
-                let playlists = self.search_playlists_paged(trimmed, 2).await?;
-                Ok(SearchResults {
-                    filter,
-                    items: playlists
-                        .into_iter()
-                        .map(SearchResultItem::Playlist)
-                        .collect(),
-                })
-            }
-        }
-    }
-
     /// Fetches the Home explore feed (Quick Picks, New Albums, Top Artists, Trending Tracks).
     pub async fn fetch_home_feed(&self) -> Result<HomeFeed, String> {
-        let q_charts = self.rp.query();
-        let q_albums = self.rp.query();
-        let q_videos = self.rp.query();
+        let q_charts = self.query();
+        let q_albums = self.query();
+        let q_videos = self.query();
         let (charts_res, albums_res, videos_res) = tokio::join!(
             q_charts.music_charts(None),
             q_albums.music_new_albums(),
@@ -814,7 +577,7 @@ impl YtmClient {
         feed.quick_picks.truncate(12);
 
         if feed.quick_picks.is_empty() {
-            if let Ok(res) = self.rp.query().music_search_tracks("top hits").await {
+            if let Ok(res) = self.query().music_search_tracks("top hits").await {
                 let mut seen: HashSet<String> =
                     feed.quick_picks.iter().map(|t| t.id.clone()).collect();
                 for t in res.items.items.into_iter().take(12) {
@@ -841,7 +604,6 @@ impl YtmClient {
     /// Fetches full artist detail page data.
     pub async fn fetch_artist_detail(&self, artist_id: &str) -> Result<ArtistDetail, String> {
         let a = self
-            .rp
             .query()
             .music_artist(artist_id, false)
             .await
@@ -862,7 +624,6 @@ impl YtmClient {
     /// Fetches full album detail page data.
     pub async fn fetch_album_detail(&self, album_id: &str) -> Result<AlbumDetail, String> {
         let a = self
-            .rp
             .query()
             .music_album(album_id)
             .await
@@ -901,7 +662,6 @@ impl YtmClient {
     /// Fetches full playlist detail page data.
     pub async fn fetch_playlist_detail(&self, playlist_id: &str) -> Result<PlaylistDetail, String> {
         let p = self
-            .rp
             .query()
             .music_playlist(playlist_id)
             .await
@@ -931,7 +691,7 @@ impl YtmClient {
             // Prefer exact artist_id match in search results to get a square avatar
             // rather than a wide header banner, without ever matching a different artist.
             if !norm_name.is_empty() {
-                if let Ok(res) = self.rp.query().music_search_artists(artist_name).await {
+                if let Ok(res) = self.query().music_search_artists(artist_name).await {
                     if let Some(a) = res.items.items.iter().find(|a| a.id == id) {
                         if let Some(url) = best_thumbnail(&a.avatar) {
                             return Some((Some(a.id.clone()), url));
@@ -940,7 +700,7 @@ impl YtmClient {
                 }
             }
             // Fall back to direct artist lookup by channel ID.
-            if let Ok(detail) = self.rp.query().music_artist(id, false).await {
+            if let Ok(detail) = self.query().music_artist(id, false).await {
                 if let Some(url) = best_thumbnail(&detail.header_image) {
                     return Some((Some(detail.id), url));
                 }
@@ -952,7 +712,7 @@ impl YtmClient {
             return None;
         }
         // Without an artist_id, require an exact normalized name match (never `items.first()`).
-        if let Ok(res) = self.rp.query().music_search_artists(artist_name).await {
+        if let Ok(res) = self.query().music_search_artists(artist_name).await {
             if let Some(a) = res
                 .items
                 .items
@@ -968,6 +728,8 @@ impl YtmClient {
     }
 
     /// Fetches synced lyrics from LRCLIB, falling back to YouTube Music plain lyrics.
+    /// Timed lyrics from YouTube Music and KuGou are tried too, and plain text is
+    /// settled for only when none of them has times.
     pub async fn fetch_lyrics(
         &self,
         video_id: &str,
@@ -976,6 +738,7 @@ impl YtmClient {
         duration_secs: Option<u64>,
     ) -> Result<LyricsData, String> {
         let mut data = LyricsData::default();
+        let mut ytm_lyrics_id = None;
 
         // 1. Try LRCLIB exact match
         let mut params = vec![("track_name", title.to_string())];
@@ -994,14 +757,25 @@ impl YtmClient {
             .await
         {
             if resp.status().is_success() {
-                if let Ok(lrc) = resp.json::<LrcLibResponse>().await {
+                if let Ok(lrc) = resp.json::<lyrics::LrcLibSong>().await {
                     Self::apply_lrclib(&mut data, lrc);
                 }
             }
         }
 
-        // 2. If exact match returned nothing, try LRCLIB search
-        if data.synced.is_empty() && data.plain.is_empty() && !title.trim().is_empty() {
+        // 2. YouTube Music's own timed lyrics, which are for this very video
+        if data.synced.is_empty() {
+            ytm_lyrics_id = self.ytm_lyrics_id(video_id).await;
+            if let Some(ref id) = ytm_lyrics_id {
+                if let Some(lines) = lyrics::fetch_ytm_timed(&self.http, id).await {
+                    data.synced = lines;
+                    data.source = Some("YouTube Music".to_string());
+                }
+            }
+        }
+
+        // 3. If exact match returned nothing, try LRCLIB search
+        if data.synced.is_empty() && !title.trim().is_empty() {
             let search_q = if artist.trim().is_empty() {
                 title.to_string()
             } else {
@@ -1015,7 +789,7 @@ impl YtmClient {
                 .await
             {
                 if resp.status().is_success() {
-                    if let Ok(list) = resp.json::<Vec<LrcLibResponse>>().await {
+                    if let Ok(list) = resp.json::<Vec<lyrics::LrcLibSong>>().await {
                         if let Some(best) = list
                             .into_iter()
                             .find(|r| r.synced_lyrics.as_ref().is_some_and(|s| !s.is_empty()))
@@ -1027,21 +801,47 @@ impl YtmClient {
             }
         }
 
-        // 3. Fallback to YouTube Music plain lyrics if needed
+        // 4. KuGou, checked against the track's length
+        if data.synced.is_empty() && !title.trim().is_empty() {
+            if let Some(d) = duration_secs.filter(|&d| d > 0) {
+                if let Some(lines) = lyrics::fetch_kugou(&self.http, title, artist, d).await {
+                    data.synced = lines;
+                    data.source = Some("KuGou".to_string());
+                }
+            }
+        }
+
+        // 5. A cover or a video title: the original, by the song's own name
+        if data.synced.is_empty() {
+            if let Some(d) = duration_secs.filter(|&d| d > 0) {
+                if let Some(song) = lyrics::fetch_by_song_name(&self.http, title, artist, d).await {
+                    if data.plain.is_empty() || song.synced_lyrics.is_some() {
+                        Self::apply_lrclib(&mut data, song);
+                    }
+                }
+                let name = song_name::song_names(title, artist).into_iter().next();
+                if let Some(name) = name.filter(|n| data.synced.is_empty() && n != title) {
+                    if let Some(lines) = lyrics::fetch_kugou(&self.http, &name, "", d).await {
+                        data.synced = lines;
+                        data.source = Some("KuGou".to_string());
+                    }
+                }
+            }
+        }
+
+        // 6. Fallback to YouTube Music plain lyrics if needed
         if data.synced.is_empty() && data.plain.is_empty() {
-            if let Ok(details) = self.rp.query().music_details(video_id).await {
-                if let Some(lyrics_id) = details.lyrics_id {
-                    if let Ok(ytm_lyrics) = self.rp.query().music_lyrics(lyrics_id).await {
-                        let lines: Vec<String> = ytm_lyrics
-                            .body
-                            .lines()
-                            .map(|l| l.trim().to_string())
-                            .filter(|l| !l.is_empty())
-                            .collect();
-                        if !lines.is_empty() {
-                            data.plain = lines;
-                            data.source = Some("YouTube Music".to_string());
-                        }
+            if let Some(lyrics_id) = ytm_lyrics_id {
+                if let Ok(ytm_lyrics) = self.query().music_lyrics(lyrics_id).await {
+                    let lines: Vec<String> = ytm_lyrics
+                        .body
+                        .lines()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty())
+                        .collect();
+                    if !lines.is_empty() {
+                        data.plain = lines;
+                        data.source = Some("YouTube Music".to_string());
                     }
                 }
             }
@@ -1050,7 +850,51 @@ impl YtmClient {
         Ok(data)
     }
 
-    fn apply_lrclib(data: &mut LyricsData, lrc: LrcLibResponse) {
+    /// LRCLIB entries for what the user typed, or for the song's own name when that is
+    /// empty. Returns the text searched for and the entries with their lyrics.
+    pub async fn search_lyrics(
+        &self,
+        query: &str,
+        title: &str,
+        artist: &str,
+    ) -> (String, Result<Vec<LyricsMatch>, String>) {
+        let query = match query.trim() {
+            "" => song_name::song_names(title, artist)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| title.trim().to_string()),
+            typed => typed.to_string(),
+        };
+        if query.is_empty() {
+            return (query, Ok(Vec::new()));
+        }
+        let found = lyrics::search_lrclib(&self.http, "q", &query).await;
+        let matches = found.map(|songs| {
+            songs
+                .into_iter()
+                .filter_map(|song| {
+                    let mut data = LyricsData::default();
+                    let (title, artist) = (song.track_name.clone(), song.artist_name.clone());
+                    let duration_secs = song.duration.unwrap_or(0.0);
+                    Self::apply_lrclib(&mut data, song);
+                    (!data.synced.is_empty() || !data.plain.is_empty()).then_some(LyricsMatch {
+                        title,
+                        artist,
+                        duration_secs,
+                        data,
+                    })
+                })
+                .collect()
+        });
+        (query, matches)
+    }
+
+    async fn ytm_lyrics_id(&self, video_id: &str) -> Option<String> {
+        let details = self.query().music_details(video_id).await.ok()?;
+        details.lyrics_id
+    }
+
+    fn apply_lrclib(data: &mut LyricsData, lrc: lyrics::LrcLibSong) {
         if let Some(synced_raw) = lrc.synced_lyrics {
             let parsed = parse_lrc(&synced_raw);
             if !parsed.is_empty() {
@@ -1103,5 +947,58 @@ mod tests {
         let err = output_with_timeout(&mut cmd, Duration::from_millis(150)).unwrap_err();
         assert!(err.contains("timed out"), "unexpected error: {err}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// Needs the network: `cargo test -p llm-ytm live_cover -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_cover_lyrics() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let ytm = YtmClient::new().unwrap();
+            for (title, artist, secs) in [
+                ("プロポーズ/ なとり cover 9Lana", "9Lana", 180),
+                ("モニタリング 歌ってみた --- Aokiro!", "Aokiro!", 178),
+                ("ナンセンス文学 Cover/藪坂", "藪坂-Yabusaka", 212),
+            ] {
+                let found = lyrics::fetch_by_song_name(&ytm.http, title, artist, secs)
+                    .await
+                    .unwrap();
+                println!(
+                    "{title} -> {} / {} times: {}",
+                    found.track_name,
+                    found.artist_name,
+                    found.synced_lyrics.is_some()
+                );
+            }
+            let (query, found) = ytm
+                .search_lyrics("", "気まぐれロマンティック Cover/藪坂", "藪坂-Yabusaka")
+                .await;
+            println!("{query}: {}", found.unwrap().len());
+        });
+    }
+
+    /// Needs the network: `cargo test -p llm-ytm live_lyrics -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_lyrics_sources() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let ytm = YtmClient::new().unwrap();
+            let id = ytm.ytm_lyrics_id("LgSLygQdHS4").await.unwrap();
+            let timed = lyrics::fetch_ytm_timed(&ytm.http, &id).await.unwrap();
+            println!("ytm {:?}", &timed[..3]);
+            let kugou = lyrics::fetch_kugou(&ytm.http, "夜に駆ける", "YOASOBI", 261)
+                .await
+                .unwrap();
+            println!("kugou {:?}", &kugou[..3]);
+            // LRCLIB may answer first; what matters is that the chain ends with times.
+            let all = ytm
+                .fetch_lyrics("LgSLygQdHS4", "Lemon", "米津玄師", Some(256))
+                .await
+                .unwrap();
+            println!("chain {:?} {}", all.source, all.synced.len());
+            assert!(!all.synced.is_empty());
+        });
     }
 }

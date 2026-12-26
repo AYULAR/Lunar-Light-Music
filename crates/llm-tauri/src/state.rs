@@ -48,6 +48,7 @@ pub struct InnerState {
     pub sleep_track_end: bool,
     pub mini_mode: bool,
     pub home_continuation: Option<String>,
+    pub home_guest_continuation: Option<llm_ytm::guest::GuestContinuation>,
     pub settings_dirty_at: Option<Instant>,
     pub radio_seq: u64,
     pub queue_playlist_id: Option<String>,
@@ -85,6 +86,11 @@ pub struct TauriAppState {
     /// Small in-memory search cache: (key, saved_at, response json).
     /// Mirrors the predecessor's 5-minute search cache.
     pub search_cache: Mutex<Vec<(String, Instant, Value)>>,
+    /// The rest of the last search, still being fetched: (cache key, task).
+    pub search_rest: Mutex<Option<(String, tokio::task::JoinHandle<Value>)>>,
+    pub lyrics_cache: Option<crate::lyrics_cache::LyricsCache>,
+    /// The coordinator thread, woken by [`Self::wake_loop`] from its sleep.
+    pub loop_thread: std::sync::OnceLock<std::thread::Thread>,
     pub inner: Mutex<InnerState>,
 }
 
@@ -193,6 +199,13 @@ impl TauriAppState {
         }
     }
 
+    /// Has the coordinator look at once instead of after its sleep.
+    pub fn wake_loop(&self) {
+        if let Some(t) = self.loop_thread.get() {
+            t.unpark();
+        }
+    }
+
     pub fn play_track(self: &Arc<Self>, track: Track) {
         let prefetch_next = {
             let mut g = self.inner.lock().unwrap();
@@ -212,6 +225,7 @@ impl TauriAppState {
         let needs_artist_id = track.artist_id.is_none();
         let played_id = track.id.clone();
         self.engine.play_track(track);
+        self.wake_loop();
         if let Some(next_t) = prefetch_next {
             self.engine.prefetch_track(next_t.id);
         }
@@ -294,8 +308,9 @@ impl TauriAppState {
         };
         let liked = !video_id.is_empty() && g.liked_ids.contains(video_id);
         let paused_intent = self.engine.is_paused_intent();
-        let loading = matches!(snap.status, PlaybackStatus::Loading) && !paused_intent;
-        let paused = snap.status != PlaybackStatus::Playing;
+        let waiting = snap.waiting_for_network;
+        let loading = waiting || (matches!(snap.status, PlaybackStatus::Loading) && !paused_intent);
+        let paused = waiting || snap.status != PlaybackStatus::Playing;
         let error_msg = match &snap.status {
             PlaybackStatus::Error(e) => Some(e.clone()),
             _ => None,
@@ -312,6 +327,7 @@ impl TauriAppState {
             "artwork": artwork,
             "paused": paused,
             "loading": loading,
+            "waitingForNetwork": waiting,
             "isAd": false,
             "currentTime": snap.position_secs,
             "duration": snap.duration_secs,

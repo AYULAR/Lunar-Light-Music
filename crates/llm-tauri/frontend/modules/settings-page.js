@@ -74,6 +74,7 @@ export function renderSettingsPage(deps) {
     showToast,
     applyTheme,
     applyReduceMotion,
+    applyBlur,
     applyLowPowerMode,
     applyVisualizer,
     applyVizIntensity,
@@ -389,6 +390,16 @@ export function renderSettingsPage(deps) {
     saveSettingsPatch({ windowOpacity: op });
   });
   toggle(general, '視差を減らす', st.reduceMotion === true, (v) => { st.reduceMotion = v; try { localStorage.setItem('lunar-reduce-motion', v ? '1' : '0'); } catch {} saveSettingsPatch({ reduceMotion: v }); applyReduceMotion(v); });
+  slider(general, 'ぼかしの強さ', 0, 200, 10, st.blurStrength ?? 100, (v) => v === 0 ? 'なし' : `${v}%`, (v) => {
+    st.blurStrength = v;
+    saveSettingsPatch({ blurStrength: v });
+    applyBlur(v, st.blurOpacity);
+  });
+  slider(general, 'ぼかしの不透明度', 0, 100, 10, st.blurOpacity ?? 100, (v) => v === 0 ? '透明' : `${v}%`, (v) => {
+    st.blurOpacity = v;
+    saveSettingsPatch({ blurOpacity: v });
+    applyBlur(st.blurStrength, v);
+  });
   toggle(general, '軽量モード（ゲーム・省電力向け）', st.lowPowerMode === true, (v) => { st.lowPowerMode = v; saveSettingsPatch({ lowPowerMode: v }); applyLowPowerMode(v); });
   const lowPowerNote = document.createElement('p');
   lowPowerNote.className = 'modal-status';

@@ -26,12 +26,19 @@ export function createQueuePanel(deps) {
   // in the seeded queue; in guest mode the list is display-only.
   let queueFlashId = '';
   let queueScrollToCurrentPending = false;
-  let lastQueueSig = '';
+  let lastQueueItemsSig = '';
   let queueDragActive = false;
   let queueRerenderPending = false;
   let lastQueueRows = [];
   let lastQueueCustomActive = false;
   let queueDragState = null;
+  let queueChunkObserver = null;
+  let flushQueueUpTo = null;
+
+  // Keep the placeholder ahead of the chunk sentinel: later rows are inserted before it.
+  function placeAtEnd(st) {
+    st.wrap.insertBefore(st.placeholder, st.wrap.querySelector('.chunk-sentinel'));
+  }
 
   function makeCurrentQueueRow(item) {
     const row = document.createElement('div');
@@ -182,7 +189,7 @@ export function createQueuePanel(deps) {
     for (const m of st.mids || []) {
       if (upward ? y <= m.mid : y < m.mid) { st.wrap.insertBefore(st.placeholder, m.el); inserted = true; break; }
     }
-    if (!inserted) st.wrap.appendChild(st.placeholder);
+    if (!inserted) placeAtEnd(st);
   }
 
   async function queueDragUp() {
@@ -233,6 +240,9 @@ export function createQueuePanel(deps) {
     else wrap.appendChild(row);
     row.classList.remove('queue-row-dragging');
     row.style.cssText = '';
+    // Rows are not rebuilt here, so the state later partial updates read must follow the move.
+    lastQueueRows = items;
+    panelCurrentIndex = newIndex;
     let pos = 0;
     for (const el of wrap.querySelectorAll('.search-row')) {
       el.dataset.cidx = String(pos);
@@ -246,7 +256,7 @@ export function createQueuePanel(deps) {
       row.classList.add('queue-flash');
       setTimeout(() => row.classList.remove('queue-flash'), 3200);
     } catch {
-      lastQueueSig = '';
+      lastQueueItemsSig = '';
       queueRerenderPending = true;
     }
     if (queueRerenderPending) {
@@ -267,7 +277,69 @@ export function createQueuePanel(deps) {
     window.addEventListener('blur', queueDragCancel);
   }
 
+  function clearQueueChunkObserver() {
+    if (queueChunkObserver) {
+      queueChunkObserver.disconnect();
+      queueChunkObserver = null;
+    }
+    flushQueueUpTo = null;
+  }
+
+  function buildQueueRow(item, i, currentIndex, customActive) {
+    const row = i === currentIndex ? makeCurrentQueueRow(item) : makeRow(item, i);
+    const isFlash = !!(queueFlashId && item.id === queueFlashId);
+    if (isFlash) row.classList.add('queue-flash');
+    const lead = document.createElement('span');
+    if (i === currentIndex) {
+      lead.className = 'q-eq';
+      lead.innerHTML = '<i></i><i></i><i></i>';
+    } else {
+      lead.className = 'q-index';
+      lead.textContent = String(i + 1).padStart(2, '0');
+      if (i < currentIndex) row.classList.add('q-played');
+    }
+    row.prepend(lead);
+    row.dataset.cidx = String(i);
+    if (i !== currentIndex) {
+      row.classList.add('queue-draggable');
+      if (customActive) row.title = 'ドラッグで並べ替え';
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'q-remove-btn';
+      rmBtn.textContent = '×';
+      rmBtn.title = 'キューから削除';
+      rmBtn.setAttribute('aria-label', 'キューから削除');
+      rmBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      rmBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        let baseItems = lastQueueCustomActive ? panelQueue.items.slice() : lastQueueRows.slice();
+        let baseIdx = lastQueueCustomActive ? panelQueue.index : panelCurrentIndex;
+        if (!lastQueueCustomActive) {
+          try {
+            const seeded = await window.lunar.setCustomQueue({ items: baseItems, index: baseIdx });
+            if (seeded && Array.isArray(seeded.items)) {
+              panelQueue = seeded;
+              baseItems = seeded.items.slice();
+              baseIdx = seeded.index;
+            }
+          } catch { /* fallback to local baseItems */ }
+        }
+        if (i < 0 || i >= baseItems.length) return;
+        baseItems.splice(i, 1);
+        const nextIdx = i < baseIdx ? baseIdx - 1 : baseIdx;
+        try {
+          panelQueue = await window.lunar.setCustomQueue({ items: baseItems, index: nextIdx });
+        } catch { /* keep state */ }
+        lastQueueItemsSig = '';
+        renderContent();
+      });
+      row.appendChild(rmBtn);
+    }
+    return { row, isFlash };
+  }
+
   function renderUnifiedQueue(container, rows, currentIndex, customActive) {
+    clearQueueChunkObserver();
     panelCurrentIndex = currentIndex;
     lastQueueRows = rows;
     lastQueueCustomActive = customActive;
@@ -287,7 +359,8 @@ export function createQueuePanel(deps) {
       jumpBtn.className = 'suggest-clear';
       jumpBtn.textContent = '現在位置へ';
       jumpBtn.addEventListener('click', () => {
-        const curRow = wrap.children[currentIndex];
+        if (flushQueueUpTo) flushQueueUpTo(panelCurrentIndex);
+        const curRow = wrap.querySelector(`.search-row[data-cidx="${panelCurrentIndex}"]`);
         if (!curRow) return;
         const body = els.sidePanelBody;
         const target = body.scrollTop + curRow.getBoundingClientRect().top - body.getBoundingClientRect().top - 90;
@@ -303,6 +376,7 @@ export function createQueuePanel(deps) {
       clearBtn.textContent = 'すべて削除';
       clearBtn.addEventListener('click', async () => {
         panelQueue = await window.lunar.clearCustomQueue();
+        lastQueueItemsSig = '';
         renderContent();
       });
       headActions.appendChild(clearBtn);
@@ -312,64 +386,79 @@ export function createQueuePanel(deps) {
     const wrap = document.createElement('div');
     wrap.className = 'section-items';
     let flashRow = null;
-    rows.forEach((item, i) => {
-      const row = i === currentIndex ? makeCurrentQueueRow(item) : makeRow(item, i);
-      if (queueFlashId && item.id === queueFlashId) {
-        row.classList.add('queue-flash');
-        flashRow = row;
-      }
-      const lead = document.createElement('span');
-      if (i === currentIndex) {
-        lead.className = 'q-eq';
-        lead.innerHTML = '<i></i><i></i><i></i>';
-      } else {
-        lead.className = 'q-index';
-        lead.textContent = String(i + 1).padStart(2, '0');
-        if (i < currentIndex) row.classList.add('q-played');
-      }
-      row.prepend(lead);
-      row.dataset.cidx = String(i);
-      if (i !== currentIndex) {
-        row.classList.add('queue-draggable');
-        if (customActive) row.title = 'ドラッグで並べ替え';
-        const rmBtn = document.createElement('button');
-        rmBtn.type = 'button';
-        rmBtn.className = 'q-remove-btn';
-        rmBtn.textContent = '×';
-        rmBtn.title = 'キューから削除';
-        rmBtn.setAttribute('aria-label', 'キューから削除');
-        rmBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-        rmBtn.addEventListener('click', async (e) => {
-          e.stopPropagation();
-          let baseItems = lastQueueCustomActive ? panelQueue.items.slice() : lastQueueRows.slice();
-          let baseIdx = lastQueueCustomActive ? panelQueue.index : currentIndex;
-          if (!lastQueueCustomActive) {
-            try {
-              const seeded = await window.lunar.setCustomQueue({ items: baseItems, index: baseIdx });
-              if (seeded && Array.isArray(seeded.items)) {
-                panelQueue = seeded;
-                baseItems = seeded.items.slice();
-                baseIdx = seeded.index;
-              }
-            } catch { /* fallback to local baseItems */ }
-          }
-          if (i < 0 || i >= baseItems.length) return;
-          baseItems.splice(i, 1);
-          const nextIdx = i < baseIdx ? baseIdx - 1 : baseIdx;
-          try {
-            panelQueue = await window.lunar.setCustomQueue({ items: baseItems, index: nextIdx });
-          } catch { /* keep state */ }
-          lastQueueSig = '';
-          renderContent();
-        });
-        row.appendChild(rmBtn);
-      }
-      wrap.appendChild(row);
-    });
+    const shouldChunk = rows.length > 40;
+    // At least what is on screen now, so that a rebuilt list can keep its scroll position.
+    const drawn = els.sidePanelBody.querySelectorAll('.search-row').length;
+    const flashIndex = queueFlashId ? rows.findIndex((i) => i.id === queueFlashId) : -1;
+    const initialEnd = shouldChunk
+      ? Math.min(rows.length, Math.max(32, drawn, currentIndex + 12, flashIndex + 12))
+      : rows.length;
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < initialEnd; i++) {
+      const { row, isFlash } = buildQueueRow(rows[i], i, currentIndex, customActive);
+      if (isFlash) flashRow = row;
+      frag.appendChild(row);
+    }
+    wrap.appendChild(frag);
+    if (shouldChunk && initialEnd < rows.length) {
+      let offset = initialEnd;
+      const sentinel = document.createElement('div');
+      sentinel.className = 'chunk-sentinel';
+      sentinel.style.height = '1px';
+      wrap.appendChild(sentinel);
+      const appendUpTo = (targetEnd) => {
+        const nextEnd = Math.min(rows.length, targetEnd);
+        if (nextEnd <= offset) return;
+        const batch = document.createDocumentFragment();
+        for (let i = offset; i < nextEnd; i++) {
+          const { row } = buildQueueRow(lastQueueRows[i], i, panelCurrentIndex, lastQueueCustomActive);
+          batch.appendChild(row);
+        }
+        offset = nextEnd;
+        wrap.insertBefore(batch, sentinel);
+        if (offset >= rows.length) {
+          sentinel.remove();
+          clearQueueChunkObserver();
+        }
+      };
+      flushQueueUpTo = (idx) => appendUpTo(Math.max(offset, idx + 8));
+      queueChunkObserver = new IntersectionObserver((entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        if (!wrap.isConnected) { clearQueueChunkObserver(); return; }
+        appendUpTo(offset + 30);
+      }, { root: els.sidePanelBody, rootMargin: '500px' });
+      queueChunkObserver.observe(sentinel);
+    }
     if (queueFlashId) queueFlashId = '';
     container.appendChild(wrap);
-    const currentRow = currentIndex >= 0 ? wrap.children[currentIndex] : null;
+    const currentRow = currentIndex >= 0 ? wrap.querySelector(`.search-row[data-cidx="${currentIndex}"]`) : null;
     return { prevScroll, flashRow, currentRow };
+  }
+
+  function patchQueueCurrentInPlace(oldIdx, newIdx, customActive) {
+    const wrap = els.sidePanelBody.querySelector('.section-items');
+    // The button that leads to the playing row comes and goes with it.
+    if (!wrap || (oldIdx < 0) !== (newIdx < 0)) return false;
+    if (typeof flushQueueUpTo === 'function' && newIdx >= 0) flushQueueUpTo(newIdx);
+    const rows = wrap.querySelectorAll('.search-row');
+    const maxIdx = Math.max(oldIdx, newIdx);
+    if (!rows.length || (maxIdx >= 0 && rows.length < maxIdx + 1)) return false;
+    if (oldIdx !== newIdx) {
+      if (oldIdx >= 0 && oldIdx < rows.length && lastQueueRows[oldIdx]) {
+        const { row: nextOld } = buildQueueRow(lastQueueRows[oldIdx], oldIdx, newIdx, customActive);
+        rows[oldIdx].replaceWith(nextOld);
+      }
+      if (newIdx >= 0 && newIdx < rows.length && lastQueueRows[newIdx]) {
+        const { row: nextNew } = buildQueueRow(lastQueueRows[newIdx], newIdx, newIdx, customActive);
+        rows[newIdx].replaceWith(nextNew);
+      }
+    }
+    const updatedRows = wrap.querySelectorAll('.search-row');
+    for (let i = 0; i < updatedRows.length; i++) {
+      updatedRows[i].classList.toggle('q-played', newIdx >= 0 && i < newIdx);
+    }
+    panelCurrentIndex = newIdx;
+    return true;
   }
 
   async function renderContent() {
@@ -398,10 +487,17 @@ export function createQueuePanel(deps) {
       });
     };
     const swapIn = (rows, currentIndex, customActive) => {
-      const sig = `${customActive}|${currentIndex}|${rows.map((i) => i.id).join(',')}`;
+      const itemsSig = `${customActive}|${rows.map((i) => i.id).join(',')}`;
       const hasContent = !!els.sidePanelBody.querySelector('.section-block');
-      if (sig === lastQueueSig && hasContent && !queueFlashId && !scrollToCurrent) return;
-      lastQueueSig = sig;
+      if (hasContent && !queueFlashId && itemsSig === lastQueueItemsSig
+        && (currentIndex === panelCurrentIndex || patchQueueCurrentInPlace(panelCurrentIndex, currentIndex, customActive))) {
+        if (scrollToCurrent) {
+          const currentRow = els.sidePanelBody.querySelector(`.search-row[data-cidx="${currentIndex}"]`);
+          applyScroll({ currentRow, prevScroll: els.sidePanelBody.scrollTop });
+        }
+        return;
+      }
+      lastQueueItemsSig = itemsSig;
       const box = document.createElement('div');
       box.className = 'section-block';
       const info = renderUnifiedQueue(box, rows, currentIndex, customActive);

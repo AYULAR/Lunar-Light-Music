@@ -189,6 +189,10 @@ pub struct AppSettings {
     pub show_splash: bool,
     pub toast_enabled: bool,
     pub reduce_motion: bool,
+    /// Blur strength in percent of the designed look. 0 draws no blur.
+    pub blur_strength: u32,
+    /// How visible the blurs are, in percent. 0 draws none of them.
+    pub blur_opacity: u32,
     pub fade_in_sec: f32,
     pub notify_on_track_change: bool,
     pub notify_next_up: bool,
@@ -272,6 +276,8 @@ impl Default for AppSettings {
             show_splash: false,
             toast_enabled: true,
             reduce_motion: false,
+            blur_strength: 100,
+            blur_opacity: 100,
             fade_in_sec: 0.0,
             notify_on_track_change: false,
             notify_next_up: true,
@@ -603,6 +609,8 @@ pub struct PlaybackSnapshot {
     pub underrun_count: u64,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
+    /// Silent because the connection is gone; goes on by itself once it is back.
+    pub waiting_for_network: bool,
 }
 
 impl Default for PlaybackSnapshot {
@@ -619,6 +627,7 @@ impl Default for PlaybackSnapshot {
             underrun_count: 0,
             downloaded_bytes: 0,
             total_bytes: None,
+            waiting_for_network: false,
         }
     }
 }

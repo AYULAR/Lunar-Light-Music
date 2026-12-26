@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,8 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle as TokioJoinHandle;
 
 use crate::chunk_cache::{
-    download_chunks_task, ChunkedMediaSource, ChunkedRangeCache, RefreshedStream, StreamRefreshFn,
+    download_chunks_task, ChunkedMediaSource, ChunkedRangeCache, RefreshedStream, StreamHttp,
+    StreamRefreshFn,
 };
 use crate::crossfade::equal_power_gains;
 use crate::dsp::MasterDspChain;
@@ -103,6 +104,8 @@ struct SharedControl {
     ab_a_ms: AtomicU64,
     ab_b_ms: AtomicU64,
     preferred_codec: AtomicU8,
+    /// Downloads every stream, so that open connections are reused between tracks.
+    stream_client: OnceLock<reqwest::Client>,
 }
 
 impl SharedControl {
@@ -119,6 +122,7 @@ impl SharedControl {
             ab_a_ms: AtomicU64::new(NO_AB_MS),
             ab_b_ms: AtomicU64::new(NO_AB_MS),
             preferred_codec: AtomicU8::new(0),
+            stream_client: OnceLock::new(),
         }
     }
 }
@@ -814,7 +818,10 @@ impl AudioEngine {
         }
     }
 
-    fn build_http_client(raw_headers: &[(String, String)]) -> Result<reqwest::Client, String> {
+    fn stream_http(
+        shared: &SharedControl,
+        raw_headers: &[(String, String)],
+    ) -> Result<StreamHttp, String> {
         let mut headers = HeaderMap::new();
         for (k, v) in raw_headers {
             if let (Ok(name), Ok(val)) = (
@@ -824,12 +831,18 @@ impl AudioEngine {
                 headers.insert(name, val);
             }
         }
-        reqwest::Client::builder()
-            .default_headers(headers)
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| format!("Failed to build HTTP client: {}", e))
+        let client = match shared.stream_client.get() {
+            Some(client) => client.clone(),
+            None => {
+                let client = reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(15))
+                    .read_timeout(Duration::from_secs(30))
+                    .build()
+                    .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+                shared.stream_client.get_or_init(|| client).clone()
+            }
+        };
+        Ok(StreamHttp { client, headers })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -846,7 +859,7 @@ impl AudioEngine {
         disk_cache: Option<Arc<DiskLruCache>>,
         resolver: Arc<dyn AudioSourceResolver>,
     ) {
-        let http = match Self::build_http_client(&resolved.headers) {
+        let http = match Self::stream_http(shared, &resolved.headers) {
             Ok(c) => c,
             Err(e) => {
                 Self::set_session_error(state_arc, session_id, e);
@@ -892,9 +905,10 @@ impl AudioEngine {
 
         let refresh_vid = track.id.clone();
         let refresh_prefer_aac = !resolved.is_opus;
+        let refresh_shared = Arc::clone(shared);
         let refresher: StreamRefreshFn = Arc::new(move || {
             let r = resolver.resolve_for_retry(&refresh_vid, refresh_prefer_aac)?;
-            let new_http = Self::build_http_client(&r.headers)?;
+            let new_http = Self::stream_http(&refresh_shared, &r.headers)?;
             Ok(RefreshedStream {
                 url: r.url,
                 http: new_http,
@@ -1137,6 +1151,11 @@ impl AudioEngine {
         let out_rate = self.out_rate.load(Ordering::Relaxed).max(1) as f64;
         let out_ch = self.out_channels.load(Ordering::Relaxed).max(1) as f64;
 
+        let in_outage = st
+            .session
+            .as_ref()
+            .and_then(|s| s.cache.as_ref())
+            .is_some_and(|c| c.in_outage());
         let (position_secs, buffered_secs, underrun_count, downloaded_bytes, total_bytes) =
             if let Some(ref sess) = st.session {
                 let pos = sess.metrics.played_milli_frames.load(Ordering::Relaxed) as f64
@@ -1166,6 +1185,9 @@ impl AudioEngine {
             underrun_count,
             downloaded_bytes,
             total_bytes,
+            waiting_for_network: in_outage
+                && buffered_secs < 0.1
+                && st.status == PlaybackStatus::Playing,
         }
     }
 }
@@ -1757,9 +1779,19 @@ fn push_interleaved_samples(
         }
 
         if idx < samples.len() {
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(ring_full_wait(metrics));
         }
     }
+}
+
+/// How long the decoder waits before it retries a full ring buffer. The ring holds
+/// 160 ms, so waking every few milliseconds would only cost power.
+fn ring_full_wait(metrics: &DeckMetrics) -> Duration {
+    Duration::from_millis(if metrics.paused.load(Ordering::Relaxed) {
+        25
+    } else {
+        10
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -18,9 +18,26 @@ const PAGE_CACHE_TTL_MS = {
   artist: 600_000
 };
 const PAGE_CACHE_MAX_AGE_MS = 30 * 60_000;
+// An old one of these is shown at once and replaced when the fresh one arrives.
+const STALE_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 const PAGE_CACHE_LS_PREFIX = 'llm_page_cache_v1:';
 const PAGE_CACHE_LS_MAX_BYTES = 1_500_000;
-const PERSIST_CACHE_KINDS = new Set(['home', 'library']);
+const STALE_KINDS = new Set(['home', 'playlist', 'album', 'artist']);
+// localStorage is small and shared with the other pages, so only the recent ones of these stay in it.
+const RECENT_PAGE_KINDS = new Set(['playlist', 'album', 'artist']);
+const RECENT_PAGE_MAX_CHARS = 500_000;
+const RECENT_PAGES_KEEP = 40;
+const RECENT_PAGES_MAX_CHARS = 2_500_000;
+const RECENT_PAGES_KEY = 'llm_page_cache_playlists';
+// Pages loaded while the pointer rests on their card: a playlist's first page only, and only in memory.
+const PREFETCH_DWELL_MS = 150;
+const PREFETCH_PARALLEL = 2;
+const PREFETCH_KEEP = 30;
+const PERSIST_CACHE_KINDS = new Set(['home', 'library', 'history', 'stats', 'playlist', 'album', 'artist']);
+
+function cacheMaxAge(kind) {
+  return STALE_KINDS.has(kind) ? STALE_MAX_AGE_MS : PAGE_CACHE_MAX_AGE_MS;
+}
 
 export function createLibraryViews(deps) {
   const {
@@ -36,6 +53,8 @@ export function createLibraryViews(deps) {
     setView,
     pushCurrentNav,
     restorePageScroll,
+    syncCurrentHighlight,
+    hasSavedPageScroll,
     updateManageBtn,
     refreshMyPlaylists,
     renderSettingsPage,
@@ -64,18 +83,26 @@ export function createLibraryViews(deps) {
   } = deps;
 
   let chunkObservers = [];
+  // The last few pages are kept as they were drawn, so going back shows them at
+  // once and at the same place. Keyed by the page data they were drawn from.
+  const KEPT_PAGES = 4;
+  const KEPT_PAGE_KINDS = new Set(['home', 'library', 'history', 'playlist', 'album', 'artist']);
+  const keptPages = new Map();
+  let drawnPage = null;
+  let homeDrawn = false;
   let homeMoreObserver = null;
   let homeMoreLoading = false;
   let homeMoreAppended = false;
   const pageCache = new Map();
+  let homeRenderToken = 0;
 
-  function loadPersistedCache(key) {
+  function loadPersistedCache(kind, key) {
     try {
       const raw = localStorage.getItem(PAGE_CACHE_LS_PREFIX + key);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed || !parsed.res || !parsed.res.ok || !Number.isFinite(parsed.at)) return null;
-      if (Date.now() - parsed.at > PAGE_CACHE_MAX_AGE_MS) {
+      if (Date.now() - parsed.at > cacheMaxAge(kind)) {
         localStorage.removeItem(PAGE_CACHE_LS_PREFIX + key);
         return null;
       }
@@ -90,18 +117,98 @@ export function createLibraryViews(deps) {
     try {
       const raw = JSON.stringify({ at: entry.at, res: entry.res });
       if (raw.length > PAGE_CACHE_LS_MAX_BYTES) return;
-      localStorage.setItem(PAGE_CACHE_LS_PREFIX + key, raw);
+      const recent = RECENT_PAGE_KINDS.has(kind);
+      if (recent) {
+        if (raw.length > RECENT_PAGE_MAX_CHARS) {
+          localStorage.removeItem(PAGE_CACHE_LS_PREFIX + key);
+          return;
+        }
+        keepRecentPages(key, raw.length, RECENT_PAGES_MAX_CHARS);
+      }
+      try {
+        localStorage.setItem(PAGE_CACHE_LS_PREFIX + key, raw);
+      } catch {
+        // Full: give up the older pages rather than this one.
+        keepRecentPages(recent ? key : '', raw.length, 0);
+        localStorage.setItem(PAGE_CACHE_LS_PREFIX + key, raw);
+      }
     } catch {
       // ignore quota/serialization errors
     }
+  }
+
+  // Moves `key` to the front of the stored pages and drops the oldest beyond `maxChars`.
+  function keepRecentPages(key, chars, maxChars) {
+    let order = [];
+    try { order = JSON.parse(localStorage.getItem(RECENT_PAGES_KEY)) || []; } catch { /* start over */ }
+    const kept = key ? [[key, chars]] : [];
+    let total = key ? chars : 0;
+    for (const entry of order) {
+      // v0.2.7 stored the keys alone.
+      const [k, size] = Array.isArray(entry)
+        ? entry
+        : [entry, (localStorage.getItem(PAGE_CACHE_LS_PREFIX + entry) || '').length];
+      if (k === key) continue;
+      total += size;
+      if (total > maxChars || kept.length >= RECENT_PAGES_KEEP) localStorage.removeItem(PAGE_CACHE_LS_PREFIX + k);
+      else kept.push([k, size]);
+    }
+    localStorage.setItem(RECENT_PAGES_KEY, JSON.stringify(kept));
+  }
+
+  const prefetched = new Map();
+  const prefetchQueue = [];
+  let prefetchRunning = 0;
+
+  function runPrefetchQueue() {
+    while (prefetchRunning < PREFETCH_PARALLEL && prefetchQueue.length) {
+      const { kind, id, card } = prefetchQueue.shift();
+      const key = `${kind}:${id}`;
+      if (!card.isConnected || prefetched.has(key) || pageCache.has(key)) continue;
+      if (localStorage.getItem(PAGE_CACHE_LS_PREFIX + key) !== null) continue;
+      prefetchRunning++;
+      const entry = { at: Date.now(), promise: null };
+      entry.promise = window.lunar.prefetchPage(kind, id).catch(() => null).then((res) => {
+        prefetchRunning--;
+        const ok = !!(res && res.ok && res.page);
+        if (!ok && prefetched.get(key) === entry) prefetched.delete(key);
+        runPrefetchQueue();
+        return ok ? res : null;
+      });
+      prefetched.set(key, entry);
+      if (prefetched.size > PREFETCH_KEEP) prefetched.delete(prefetched.keys().next().value);
+    }
+  }
+
+  // Each prefetched page is handed out once: opening it fills in the rest and caches it.
+  function takePrefetched(key) {
+    const entry = prefetched.get(key);
+    prefetched.delete(key);
+    return entry && Date.now() - entry.at < PAGE_CACHE_TTL_MS[key.split(':')[0]] ? entry.promise : null;
+  }
+
+  function prefetchOnHover(el, item) {
+    if (!item.id || !RECENT_PAGE_KINDS.has(item.kind)) return;
+    let timer = 0;
+    el.addEventListener('mouseenter', () => {
+      timer = setTimeout(() => {
+        prefetchQueue.push({ kind: item.kind, id: item.id, card: el });
+        runPrefetchQueue();
+      }, PREFETCH_DWELL_MS);
+    });
+    el.addEventListener('mouseleave', () => clearTimeout(timer));
   }
 
   let cacheEpoch = 0;
 
   function invalidatePageCache(prefix) {
     cacheEpoch++;
+    for (const page of [...keptPages.keys()]) {
+      if (!prefix || prefix.startsWith(`${page.kind}:`)) dropKeptPage(page);
+    }
     if (!prefix) {
       pageCache.clear();
+      prefetched.clear();
       try {
         const toRemove = [];
         for (let i = 0; i < localStorage.length; i++) {
@@ -114,8 +221,10 @@ export function createLibraryViews(deps) {
       }
       return;
     }
-    for (const k of [...pageCache.keys()]) {
-      if (k === prefix || k.startsWith(prefix)) pageCache.delete(k);
+    for (const cache of [pageCache, prefetched]) {
+      for (const k of [...cache.keys()]) {
+        if (k.startsWith(prefix)) cache.delete(k);
+      }
     }
     try {
       const toRemove = [];
@@ -229,6 +338,7 @@ export function createLibraryViews(deps) {
       badge.className = 'kind-badge';
       badge.textContent = KIND_LABELS[item.kind] || item.kind;
       btn.appendChild(badge);
+      prefetchOnHover(btn, item);
     } else if (item.duration) {
       const dur = document.createElement('span');
       dur.className = 'r-duration';
@@ -301,6 +411,7 @@ export function createLibraryViews(deps) {
     btn.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); openItem(item); }
     });
+    prefetchOnHover(btn, item);
     return btn;
   }
 
@@ -357,11 +468,59 @@ export function createLibraryViews(deps) {
     return head;
   }
 
+  function dropKeptPage(page) {
+    const kept = keptPages.get(page);
+    if (!kept) return;
+    kept.observers.forEach((obs) => obs.disconnect());
+    keptPages.delete(page);
+  }
+
+  function keepDrawnPage() {
+    const page = drawnPage;
+    drawnPage = null;
+    if (!page || !KEPT_PAGE_KINDS.has(page.kind)) return;
+    if (page.kind === 'home' && !homeDrawn) return;
+    if (page.kind === 'library' && !els.libraryChips.querySelector('.chip.active[data-kind="all"]')) return;
+    dropKeptPage(page);
+    const nodes = document.createDocumentFragment();
+    for (const el of [...els.pageSections.children]) {
+      if (el === els.pageHero || el === els.homeExtras || el.classList.contains('home-more-sentinel')) continue;
+      el.classList.add('kept');
+      nodes.appendChild(el);
+    }
+    keptPages.set(page, {
+      nodes,
+      observers: chunkObservers,
+      growRows,
+      more: { seen: homeSeenSectionKeys, hasMore: homeHasMore, appended: homeMoreAppended }
+    });
+    chunkObservers = [];
+    if (keptPages.size > KEPT_PAGES) dropKeptPage(keptPages.keys().next().value);
+  }
+
+  // Puts a kept page back. False when there is none.
+  function showKeptPage(page) {
+    const kept = keptPages.get(page);
+    if (!kept) return false;
+    keptPages.delete(page);
+    clearChunkObservers();
+    chunkObservers = kept.observers;
+    growRows = kept.growRows;
+    els.pageSections.textContent = '';
+    els.pageSections.appendChild(kept.nodes);
+    // Tracks that arrived while the page was away.
+    if (page.kind === 'playlist' && growRows) growRows();
+    syncCurrentHighlight();
+    return kept;
+  }
+
   function clearChunkObservers() {
     for (const obs of chunkObservers) obs.disconnect();
     chunkObservers = [];
   }
 
+  // Renders what was added to the last song list after it was drawn.
+  let growRows = null;
   function renderChunked(parent, items, makeEl, initialCount = 36, chunkSize = 40) {
     if (!items || !items.length) return;
     const firstEnd = Math.min(items.length, initialCount);
@@ -370,36 +529,49 @@ export function createLibraryViews(deps) {
       frag.appendChild(makeEl(items[i], i));
     }
     parent.appendChild(frag);
-    if (firstEnd >= items.length) return;
 
     let offset = firstEnd;
-    const sentinel = document.createElement('div');
-    sentinel.className = 'chunk-sentinel';
-    sentinel.style.height = '1px';
-    parent.appendChild(sentinel);
+    let waiting = false;
+    const watch = () => {
+      if (waiting || offset >= items.length) return;
+      waiting = true;
+      const sentinel = document.createElement('div');
+      sentinel.className = 'chunk-sentinel';
+      sentinel.style.height = '1px';
+      // Scroll anchoring to the sentinel would keep it in view, and the list stuck.
+      sentinel.style.overflowAnchor = 'none';
+      parent.appendChild(sentinel);
 
-    const obs = new IntersectionObserver((entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return;
-      if (!parent.isConnected) {
-        obs.disconnect();
-        return;
-      }
-      const nextEnd = Math.min(items.length, offset + chunkSize);
-      const batch = document.createDocumentFragment();
-      for (let i = offset; i < nextEnd; i++) {
-        batch.appendChild(makeEl(items[i], i));
-      }
-      offset = nextEnd;
-      parent.insertBefore(batch, sentinel);
-      if (offset >= items.length) {
-        sentinel.remove();
-        obs.disconnect();
-      }
-    }, { root: els.pageSections, rootMargin: '600px' });
-    obs.observe(sentinel);
-    chunkObservers.push(obs);
+      const obs = new IntersectionObserver((entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        if (!parent.isConnected) {
+          obs.disconnect();
+          return;
+        }
+        const nextEnd = Math.min(items.length, offset + chunkSize);
+        const batch = document.createDocumentFragment();
+        for (let i = offset; i < nextEnd; i++) {
+          batch.appendChild(makeEl(items[i], i));
+        }
+        offset = nextEnd;
+        parent.insertBefore(batch, sentinel);
+        if (offset >= items.length) {
+          sentinel.remove();
+          obs.disconnect();
+          waiting = false;
+        } else {
+          // Only a change is reported, so ask again in case it is still in view.
+          obs.unobserve(sentinel);
+          obs.observe(sentinel);
+        }
+      }, { root: els.pageSections, rootMargin: '600px' });
+      obs.observe(sentinel);
+      chunkObservers.push(obs);
+    };
+    watch();
+    // Call again after adding to `items` to have the new ones rendered too.
+    return watch;
   }
-
   function renderSections(container, sections, opts = {}) {
     const numbered = !!opts.numbered;
     const cards = !!opts.cards;
@@ -438,11 +610,39 @@ export function createLibraryViews(deps) {
         const list = document.createElement('div');
         list.className = 'section-items' + (opts.twoCol ? ' two-col' : '');
         const rows = cards ? songItems : sec.items;
-        renderChunked(list, rows, (item, i) => makeRow(item, numbered ? i : undefined, opts));
+        growRows = renderChunked(list, rows, (item, i) => makeRow(item, numbered ? i : undefined, opts)) || null;
         block.appendChild(list);
       }
       container.appendChild(block);
     }
+  }
+
+  // Home: draws what fills the screen now, and each further section in its
+  // own task after the paint, so switching to Home does not wait for all of them.
+  function renderHomeSections(sections, onDone) {
+    const token = ++homeRenderToken;
+    const opts = { cards: true, twoCol: true, grid: true };
+    let count = sections.length;
+    if (!hasSavedPageScroll()) {
+      const FIRST_SCREEN_ITEMS = 36;
+      let items = 0;
+      count = 0;
+      while (count < sections.length && items < FIRST_SCREEN_ITEMS) {
+        items += (sections[count++].items || []).length;
+      }
+    }
+    renderSections(els.pageSections, sections.slice(0, count), opts);
+    if (count >= sections.length) {
+      onDone();
+      return;
+    }
+    const next = () => {
+      if (token !== homeRenderToken) return;
+      renderSections(els.pageSections, [sections[count++]], { ...opts, append: true });
+      if (count < sections.length) setTimeout(next, 0);
+      else onDone();
+    };
+    requestAnimationFrame(() => setTimeout(next, 0));
   }
 
   function homeSecKey(sec) {
@@ -458,11 +658,13 @@ export function createLibraryViews(deps) {
     homeHasMore = false;
   }
 
-  function setupHomeMore(page) {
+  function setupHomeMore(page, more = null) {
     stopHomeMore();
+    homeDrawn = true;
     const setupNavSeq = getNavSeq();
-    homeSeenSectionKeys = new Set((page.sections || []).map(homeSecKey));
-    homeHasMore = !!page.hasMore;
+    homeSeenSectionKeys = more ? more.seen : new Set((page.sections || []).map(homeSecKey));
+    homeHasMore = more ? more.hasMore : !!page.hasMore;
+    homeMoreAppended = !!(more && more.appended);
     if (!homeHasMore) return;
     const sentinel = document.createElement('div');
     sentinel.className = 'home-more-sentinel';
@@ -495,8 +697,12 @@ export function createLibraryViews(deps) {
         if (setupNavSeq === getNavSeq()) homeMoreLoading = false;
       }
       if (setupNavSeq !== getNavSeq()) return;
-      if (homeHasMore) els.pageSections.appendChild(sentinel);
-      else sentinel.remove();
+      if (homeHasMore) {
+        els.pageSections.appendChild(sentinel);
+        // Ask again even if the new shelves were too short to push it out of range.
+        homeMoreObserver.unobserve(sentinel);
+        homeMoreObserver.observe(sentinel);
+      } else sentinel.remove();
     }, { root: els.pageSections, rootMargin: '800px' });
     homeMoreObserver.observe(sentinel);
   }
@@ -540,7 +746,47 @@ export function createLibraryViews(deps) {
     if (restore) restorePageScroll();
   }
 
+  // Shows what the clicked item already told us while the page is loading.
+  function showPreview(kind, item) {
+    if (!RECENT_PAGE_KINDS.has(kind) || !item || !item.title) return;
+    els.pageTitle.textContent = item.title;
+    els.pageHero.classList.toggle('artist-hero', kind === 'artist');
+    // An artist's picture fills the width of the window, where a list thumbnail is only a blur.
+    if (!item.thumbnail || kind === 'artist') return;
+    els.pageThumb.src = item.thumbnail;
+    els.pageThumb.style.display = '';
+    els.pageThumb.style.borderRadius = '16px';
+    previewThumb = item.thumbnail;
+  }
+
+  // Replaces the preview's picture only once the page's own one can be drawn.
+  let previewThumb = '';
+  function setPageThumb(url) {
+    const replacing = previewThumb && els.pageThumb.getAttribute('src') === previewThumb;
+    previewThumb = '';
+    if (!replacing) {
+      els.pageThumb.src = url;
+      return;
+    }
+    const seq = getNavSeq();
+    const next = new Image();
+    next.src = url;
+    next.decode().catch(() => {}).then(() => {
+      if (seq === getNavSeq()) els.pageThumb.src = url;
+    });
+  }
+
   function renderPage(page) {
+    if (drawnPage !== page) drawnPage = null;
+    homeDrawn = false;
+    const kept = showKeptPage(page);
+    renderPageContent(page, kept);
+    drawnPage = page;
+  }
+
+  let quickPicksPage = null;
+  function renderPageContent(page, kept) {
+    if (els.pageView) els.pageView.dataset.kind = page.kind || '';
     setNav(page.kind === 'home' ? 'home' : page.kind === 'library' ? 'library' : page.kind === 'history' ? 'history' : page.kind === 'stats' ? 'stats' : page.kind === 'settings' ? 'settings' : '');
     els.pageHero.classList.toggle('artist-hero', page.kind === 'artist');
     els.pageHero.classList.toggle('root-hero', ['home', 'library', 'history', 'stats', 'settings'].includes(page.kind));
@@ -551,7 +797,7 @@ export function createLibraryViews(deps) {
     els.pageDescription.textContent = desc;
     els.pageDescription.hidden = !desc;
     if (page.thumbnail) {
-      els.pageThumb.src = hiResThumb(page.thumbnail, 1600);
+      setPageThumb(hiResThumb(page.thumbnail, 1600));
       els.pageThumb.style.display = '';
       els.pageThumb.style.borderRadius = page.kind === 'artist' ? '' : '16px';
     } else {
@@ -598,8 +844,11 @@ export function createLibraryViews(deps) {
       const picks = page.quickPicks && page.quickPicks.length
         ? page.quickPicks
         : (page.sections || []).flatMap((s) => s.items || []).filter((i) => i.kind === 'song' || i.kind === 'video').slice(0, 6);
-      els.quickPicks.textContent = '';
-      picks.forEach((item, i) => {
+      const samePicks = kept && quickPicksPage === page;
+      quickPicksPage = page;
+      els.homeExtras.classList.toggle('kept', !!samePicks);
+      if (!samePicks) els.quickPicks.textContent = '';
+      if (!samePicks) picks.forEach((item, i) => {
         const tile = document.createElement('button');
         tile.type = 'button';
         tile.className = 'quick-tile';
@@ -646,9 +895,10 @@ export function createLibraryViews(deps) {
         const overlap = secItems.filter((i) => pickIds.has(i.id)).length;
         if (secItems.length && overlap >= Math.max(3, secItems.length / 2)) sections.splice(firstSongsIdx, 1);
       }
-      renderSections(els.pageSections, sections, { cards: true, twoCol: true, grid: true });
+      stopHomeMore();
+      if (kept) setupHomeMore(page, kept.more);
+      else renderHomeSections(sections, () => setupHomeMore(page));
       els.pageSections.prepend(els.homeExtras);
-      setupHomeMore(page);
       restorePageScroll();
       return;
     }
@@ -664,11 +914,12 @@ export function createLibraryViews(deps) {
       els.libraryChips.querySelectorAll('.chip[data-kind]').forEach((c) => {
         c.classList.toggle('active', c.dataset.kind === 'all');
       });
-      renderLibraryFilter('all', true);
+      if (kept) restorePageScroll();
+      else renderLibraryFilter('all', true);
       return;
     }
     if (page.kind === 'history') {
-      renderSections(els.pageSections, page.sections, {
+      if (!kept) renderSections(els.pageSections, page.sections, {
         onDeleteItem: async (item, rowEl) => {
           rowEl.remove();
           const res = await window.lunar.deleteHistoryItem(item.id).catch((err) => ({ ok: false, error: err.message }));
@@ -686,8 +937,26 @@ export function createLibraryViews(deps) {
       return;
     }
     const numbered = page.kind === 'album' || page.kind === 'playlist';
-    renderSections(els.pageSections, page.sections, { numbered, cards: page.kind === 'home' || page.kind === 'artist' });
+    if (!kept) renderSections(els.pageSections, page.sections, { numbered, cards: page.kind === 'home' || page.kind === 'artist' });
     restorePageScroll();
+  }
+
+  // Adds the tracks after the first page to `res` itself, so the list on screen grows.
+  async function loadPlaylistRest(id, res) {
+    const { page } = res;
+    const { token, secs, subtitle } = page.more;
+    const { items } = page.sections[0];
+    delete page.more;
+    const rest = await window.lunar
+      .openPlaylistRest(id, token, items.map((i) => i.id), secs, subtitle)
+      .catch(() => null);
+    if (rest && rest.ok) {
+      items.push(...rest.items);
+      page.subtitle = rest.subtitle;
+    }
+    // Keep what there is on screen, but don't save half a playlist.
+    if (!rest || !rest.ok || !rest.complete) res.incomplete = true;
+    return res;
   }
 
   async function openPage(title, factory, opts = {}) {
@@ -711,18 +980,21 @@ export function createLibraryViews(deps) {
     els.pageSaveBtn.hidden = true;
     els.libraryChips.hidden = true;
     els.homeExtras.hidden = true;
+    previewThumb = '';
+    keepDrawnPage();
     stopHomeMore();
+    homeRenderToken++;
     clearChunkObservers();
     els.pageSections.textContent = '';
     els.pageStatus.textContent = '';
     els.pageHero.classList.remove('artist-hero');
-    els.pageHero.classList.remove('root-hero');
+    els.pageHero.classList.toggle('root-hero', ['home', 'library', 'history', 'stats', 'settings'].includes(kind));
 
     let entry = null;
     if (cacheable && !opts.force) {
       entry = pageCache.get(cacheKey) || null;
       if (!entry && PERSIST_CACHE_KINDS.has(kind)) {
-        entry = loadPersistedCache(cacheKey);
+        entry = loadPersistedCache(kind, cacheKey);
         if (entry) pageCache.set(cacheKey, entry);
       }
       if (!entry && kind === 'home' && typeof window.lunar.getHomeCached === 'function') {
@@ -734,20 +1006,36 @@ export function createLibraryViews(deps) {
           persistCacheEntry(kind, cacheKey, entry);
         }
       }
-      if (entry && entry.res && Date.now() - entry.at > PAGE_CACHE_MAX_AGE_MS) {
+      if (entry && entry.res && Date.now() - entry.at > cacheMaxAge(kind)) {
         pageCache.delete(cacheKey);
         entry = null;
       }
     }
 
-    const startFetch = () => {
+    // `onFirst` gets a playlist's first page while the rest is still loading.
+    const startFetch = (onFirst) => {
       const existing = cacheable ? pageCache.get(cacheKey) : null;
-      if (existing && existing.promise && !opts.force) return existing.promise;
+      if (existing && existing.promise && !opts.force) {
+        const { first } = existing.promise;
+        if (onFirst && first) {
+          if (first.res) onFirst(first.res);
+          else first.waiting.push(onFirst);
+        }
+        return existing.promise;
+      }
+      const first = { res: null, waiting: onFirst ? [onFirst] : [] };
       const startEpoch = cacheEpoch;
-      const promise = factory()
+      const early = RECENT_PAGE_KINDS.has(kind) && !opts.force ? takePrefetched(cacheKey) : null;
+      const promise = (early ? early.then((res) => res || factory()) : factory())
         .catch((err) => ({ ok: false, error: (err && err.message) || '不明なエラー' }))
         .then((res) => {
-          if (cacheable && res && res.ok && cacheEpoch === startEpoch) {
+          if (!res || !res.ok || !res.page || !res.page.more) return res;
+          first.res = res;
+          first.waiting.forEach((fn) => fn(res));
+          return loadPlaylistRest(opts.id || '', res);
+        })
+        .then((res) => {
+          if (cacheable && res && res.ok && !res.incomplete && cacheEpoch === startEpoch) {
             const nextEntry = { at: Date.now(), res, promise: null };
             pageCache.set(cacheKey, nextEntry);
             persistCacheEntry(kind, cacheKey, nextEntry);
@@ -757,6 +1045,7 @@ export function createLibraryViews(deps) {
           }
           return res;
         });
+      promise.first = first;
       if (cacheable) {
         if (existing) existing.promise = promise;
         else pageCache.set(cacheKey, { at: 0, res: null, promise });
@@ -804,8 +1093,11 @@ export function createLibraryViews(deps) {
 
       if (Date.now() - entry.at >= ttlMs) {
         startFetch().then((res) => {
-          if (!res || !res.ok) return;
+          if (!res || !res.ok || res.incomplete) return;
           if (seq !== getNavSeq()) return;
+          // Never swap a page away from where the user has scrolled to: the fresh
+          // one is cached and shown on the next visit.
+          if (STALE_KINDS.has(kind) && els.pageSections.scrollTop > 8) return;
           if (isOverlayOpen()) return;
           if (kind === 'home' && homeMoreAppended) return;
           const freshJson = (() => {
@@ -821,7 +1113,13 @@ export function createLibraryViews(deps) {
     }
 
     renderSkeletons(els.pageSections, 6);
-    const res = await startFetch();
+    showPreview(kind, opts.preview);
+    let shown = null;
+    const res = await startFetch((firstPage) => {
+      if (shown || seq !== getNavSeq()) return;
+      shown = firstPage;
+      renderPage(firstPage.page);
+    });
     if (opts.afterSplash && typeof waitForSplash === 'function') {
       await waitForSplash();
       await new Promise((r) => requestAnimationFrame(r));
@@ -832,17 +1130,27 @@ export function createLibraryViews(deps) {
       return;
     }
     els.pageStatus.textContent = '';
+    if (shown === res) {
+      // Already on screen: only the later tracks and the totals are new.
+      els.pageSubtitle.textContent = res.page.subtitle || '';
+      if (growRows) growRows();
+      return;
+    }
     renderPage(res.page);
   }
 
+  const SEARCH_GROUPS = [
+    ['songs', '曲'], ['videos', 'ビデオ'], ['albums', 'アルバム'],
+    ['artists', 'アーティスト'], ['playlists', 'プレイリスト']
+  ];
+  // The list that shows each group, and how many of the group's items are in it.
+  const searchGroupEls = new Map();
+
   function renderSearchAll(data) {
     els.searchList.textContent = '';
-    const groups = [
-      ['songs', '曲'], ['videos', 'ビデオ'], ['albums', 'アルバム'],
-      ['artists', 'アーティスト'], ['playlists', 'プレイリスト']
-    ];
+    searchGroupEls.clear();
     let total = 0;
-    for (const [key, label] of groups) {
+    for (const [key, label] of SEARCH_GROUPS) {
       const items = (data.groups && data.groups[key]) || [];
       total += items.length;
       if (!items.length) continue;
@@ -851,6 +1159,7 @@ export function createLibraryViews(deps) {
       if (key === 'albums' || key === 'playlists') {
         const car = makeCarousel(items);
         block.append(sectionHead(label, car), car);
+        searchGroupEls.set(key, { el: car, count: items.length });
       } else {
         const h = document.createElement('h3');
         h.className = 'section-title';
@@ -859,14 +1168,46 @@ export function createLibraryViews(deps) {
         list.className = 'section-items';
         items.forEach((item) => list.appendChild(makeRow(item)));
         block.append(h, list);
+        searchGroupEls.set(key, { el: list, count: items.length });
       }
       els.searchList.appendChild(block);
     }
     return total;
   }
 
-  async function doSearch(q, filter) {
+  // Adds what the full result has beyond the first pages, one group per frame.
+  async function growSearch(data, isCurrent) {
+    let total = 0;
+    for (const [key] of SEARCH_GROUPS) {
+      const items = (data.groups && data.groups[key]) || [];
+      total += items.length;
+      const shown = searchGroupEls.get(key);
+      if (!shown || items.length <= shown.count) continue;
+      const frag = document.createDocumentFragment();
+      for (const item of items.slice(shown.count)) {
+        frag.appendChild(shown.el.classList.contains('card-carousel') ? makeCard(item) : makeRow(item));
+      }
+      shown.count = items.length;
+      shown.el.appendChild(frag);
+      await new Promise((r) => requestAnimationFrame(r));
+      if (!isCurrent()) return;
+    }
+    els.searchStatus.textContent = `${total}件`;
+  }
+
+  let shownSearch = '';
+
+  async function doSearch(q, filter, opts = {}) {
     const seq = nextNavSeq();
+    const searchKey = `${filter}:${q}`;
+    if (opts.back && shownSearch === searchKey) {
+      // Still in the page from before.
+      setLastQuery(q);
+      setCurrentFilter(filter);
+      els.searchList.scrollTop = getSavedSearchScroll();
+      return;
+    }
+    shownSearch = '';
     setLastQuery(q);
     setCurrentFilter(filter);
     const currentNav = getCurrentNav();
@@ -881,17 +1222,23 @@ export function createLibraryViews(deps) {
     if (!res || !res.ok) {
       els.searchList.textContent = '';
       els.searchStatus.textContent = '';
-      els.searchList.appendChild(renderEmptyCard(
+      renderEmptyCard(
+        els.searchList,
         '検索に失敗しました',
         (res && res.error) || '不明なエラー',
-        '再試行',
-        () => doSearch(q, filter)
-      ));
+        [{ label: '再試行', primary: true, onClick: () => doSearch(q, filter) }]
+      );
       return;
     }
     const total = renderSearchAll(res.data);
     els.searchStatus.textContent = total ? `${total}件` : '結果が見つかりませんでした';
     if (q === getSavedSearchQuery() && getSavedSearchScroll()) els.searchList.scrollTop = getSavedSearchScroll();
+    shownSearch = searchKey;
+    if (!res.more) return;
+    const full = await window.lunar.searchAllRest(q, filter).catch(() => null);
+    // Also when another page is open by now: this one is kept for the way back.
+    const isCurrent = () => shownSearch === searchKey;
+    if (full && full.ok && isCurrent()) await growSearch(full.data, isCurrent);
   }
 
   function hideSuggestions() {
@@ -1046,7 +1393,10 @@ export function createLibraryViews(deps) {
       }
       try {
         if (!(currentSettings && currentSettings.showRecentPlays === false)) {
-          const h = await window.lunar.getHistory();
+          let h = null;
+          const cached = pageCache.get('history:') || loadPersistedCache('history', 'history:');
+          if (cached && cached.res && cached.res.ok && Date.now() - cached.at < PAGE_CACHE_TTL_MS.history) h = cached.res;
+          if (!h) h = await window.lunar.getHistory();
           if (seq !== suggestSeq || document.activeElement !== els.searchInput) return;
           const items = ((h.page && h.page.sections && h.page.sections[0] && h.page.sections[0].items) || []).slice(0, 5);
           if (items.length) {

@@ -1,18 +1,27 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE};
+use reqwest::header::{HeaderMap, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use symphonia::core::io::MediaSource;
 use tokio::sync::Notify;
 
 pub const CHUNK_SIZE: u64 = 512 * 1024; // 512 KiB per cache block
 pub const STREAM_WINDOW_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB bounded Range request (bypasses googlevideo open-GET throttling)
+/// How much of the first chunk must have arrived before decoding starts.
+/// 64 KiB is about 3 s of audio, so playback need not wait for the whole chunk.
+pub const INITIAL_READY_BYTES: u64 = 64 * 1024;
+/// How long a download outlives a lost connection.
+pub const OUTAGE_PATIENCE: Duration = Duration::from_secs(600);
+/// Pause between attempts while the connection is gone.
+pub const OUTAGE_RETRY: Duration = Duration::from_secs(2);
 pub const MAX_IN_MEMORY_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB cap for in-memory chunk buffers
 
 pub struct CacheState {
     pub chunks: BTreeMap<u64, Vec<u8>>,
+    /// The chunk being received (index, bytes so far), readable before it completes.
+    pub partial: Option<(u64, Vec<u8>)>,
     pub total_len: Option<u64>,
     pub downloaded_bytes: u64,
     pub priority_chunk: Option<u64>,
@@ -21,12 +30,15 @@ pub struct CacheState {
     pub finished_all: bool,
     pub error: Option<String>,
     pub cancelled: bool,
+    /// The download is waiting for the connection to come back.
+    pub outage: bool,
 }
 
 impl CacheState {
     pub fn new(total_len: Option<u64>) -> Self {
         Self {
             chunks: BTreeMap::new(),
+            partial: None,
             total_len,
             downloaded_bytes: 0,
             priority_chunk: None,
@@ -35,6 +47,7 @@ impl CacheState {
             finished_all: false,
             error: None,
             cancelled: false,
+            outage: false,
         }
     }
 }
@@ -60,11 +73,16 @@ impl ChunkedRangeCache {
         if let Ok(mut state) = lock.lock() {
             state.cancelled = true;
             state.chunks.clear();
+            state.partial = None;
             state.downloaded_bytes = 0;
             state.priority_chunk = None;
             cvar.notify_all();
         }
         self.notify.notify_one();
+    }
+
+    pub fn in_outage(&self) -> bool {
+        self.shared.0.lock().unwrap().outage
     }
 
     pub fn stats(&self) -> (u64, Option<u64>, Option<String>) {
@@ -100,7 +118,7 @@ impl ChunkedRangeCache {
         }
     }
 
-    /// Blocks until chunk 0 is available, or an error/cancellation occurs.
+    /// Blocks until enough of chunk 0 is available, or an error/cancellation occurs.
     pub fn wait_for_initial_chunk(&self) -> Result<(), String> {
         let (lock, cvar) = &*self.shared;
         let mut state = lock.lock().unwrap();
@@ -111,7 +129,9 @@ impl ChunkedRangeCache {
             if let Some(ref err) = state.error {
                 return Err(err.clone());
             }
-            if state.chunks.contains_key(&0) || state.finished_all {
+            let partial_ready = matches!(&state.partial,
+                Some((0, bytes)) if bytes.len() as u64 >= INITIAL_READY_BYTES);
+            if partial_ready || state.chunks.contains_key(&0) || state.finished_all {
                 return Ok(());
             }
             let (guard, _) = cvar
@@ -153,9 +173,26 @@ fn next_missing_chunk(state: &CacheState) -> Option<u64> {
     }
 }
 
+/// An HTTP client plus the headers its stream URL requires. The headers are sent
+/// per request so that one client (and its open connections) can serve many streams.
+#[derive(Clone)]
+pub struct StreamHttp {
+    pub client: reqwest::Client,
+    pub headers: HeaderMap,
+}
+
+impl From<reqwest::Client> for StreamHttp {
+    fn from(client: reqwest::Client) -> Self {
+        Self {
+            client,
+            headers: HeaderMap::new(),
+        }
+    }
+}
+
 pub struct RefreshedStream {
     pub url: String,
-    pub http: reqwest::Client,
+    pub http: StreamHttp,
     pub total_len: Option<u64>,
 }
 
@@ -200,13 +237,52 @@ fn insert_chunk_locked(state: &mut CacheState, chunk_idx: u64, chunk_vec: Vec<u8
     cvar.notify_all();
 }
 
+/// Waits before trying again during an outage that began at `since`. False once
+/// `patience` is used up. The caller checks for a cancelled download.
+async fn sit_out_outage(
+    shared: &(Mutex<CacheState>, Condvar),
+    notify: &Notify,
+    since: &mut Option<Instant>,
+    patience: Duration,
+) -> bool {
+    if since.get_or_insert_with(Instant::now).elapsed() >= patience {
+        return false;
+    }
+    shared.0.lock().unwrap().outage = true;
+    let pause = tokio::time::sleep(OUTAGE_RETRY.min(patience));
+    tokio::pin!(pause);
+    loop {
+        tokio::select! {
+            _ = &mut pause => return true,
+            // The reader asks for its chunk over and over; only cancelling ends the wait.
+            _ = notify.notified() => {
+                if shared.0.lock().unwrap().cancelled {
+                    return true;
+                }
+            }
+        }
+    }
+}
+
 pub async fn download_chunks_task(
-    mut http: reqwest::Client,
-    mut url: String,
+    http: StreamHttp,
+    url: String,
     shared: Arc<(Mutex<CacheState>, Condvar)>,
     notify: Arc<Notify>,
     refresher: Option<StreamRefreshFn>,
 ) {
+    download_chunks(http, url, shared, notify, refresher, OUTAGE_PATIENCE).await
+}
+
+async fn download_chunks(
+    mut http: StreamHttp,
+    mut url: String,
+    shared: Arc<(Mutex<CacheState>, Condvar)>,
+    notify: Arc<Notify>,
+    refresher: Option<StreamRefreshFn>,
+    patience: Duration,
+) {
+    let mut outage_since: Option<Instant> = None;
     let mut same_url_403_retries: u32 = 0;
     let mut refresh_count: u32 = 0;
     let mut transient_retries: u32 = 0;
@@ -255,7 +331,9 @@ pub async fn download_chunks_task(
         };
         let window_len = end - start + 1;
         let req = http
+            .client
             .get(&url)
+            .headers(http.headers.clone())
             .header(RANGE, format!("bytes={}-{}", start, end));
 
         let mut resp = match req.send().await {
@@ -268,6 +346,9 @@ pub async fn download_chunks_task(
                         _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
                         _ = notify.notified() => {}
                     }
+                    continue;
+                }
+                if sit_out_outage(&shared, &notify, &mut outage_since, patience).await {
                     continue;
                 }
                 let (lock, cvar) = &*shared;
@@ -413,6 +494,7 @@ pub async fn download_chunks_task(
         }
 
         same_url_403_retries = 0;
+        shared.0.lock().unwrap().outage = false;
 
         // If server ignored Range on a non-zero start and returned 200 OK,
         // stream from byte 0 (chunk 0) instead of overwriting chunk_idx.
@@ -421,8 +503,8 @@ pub async fn download_chunks_task(
         } else {
             chunk_idx
         };
-        let mut pending: Vec<u8> = Vec::with_capacity(CHUNK_SIZE as usize);
         let chunk_sz = CHUNK_SIZE as usize;
+        shared.0.lock().unwrap().partial = Some((cur_chunk_idx, Vec::with_capacity(chunk_sz)));
         let mut window_bytes_read: u64 = 0;
 
         loop {
@@ -448,17 +530,21 @@ pub async fn download_chunks_task(
             match next_piece {
                 Ok(Some(bytes)) => {
                     window_bytes_read += bytes.len() as u64;
+                    let (lock, cvar) = &*shared;
+                    let mut state = lock.lock().unwrap();
+                    if state.cancelled {
+                        break 'outer;
+                    }
+                    let mut pending = state.partial.take().map(|(_, b)| b).unwrap_or_default();
                     pending.extend_from_slice(&bytes);
                     while pending.len() >= chunk_sz {
-                        let tail = pending.split_off(chunk_sz);
+                        let mut tail = Vec::with_capacity(chunk_sz);
+                        tail.extend_from_slice(&pending[chunk_sz..]);
+                        pending.truncate(chunk_sz);
                         let full_chunk = std::mem::replace(&mut pending, tail);
-                        let (lock, cvar) = &*shared;
-                        let mut state = lock.lock().unwrap();
-                        if state.cancelled {
-                            break 'outer;
-                        }
                         insert_chunk_locked(&mut state, cur_chunk_idx, full_chunk, cvar);
                         transient_retries = 0;
+                        outage_since = None;
                         cur_chunk_idx += 1;
                         if let Some(prio) = state.priority_chunk {
                             if !state.chunks.contains_key(&prio)
@@ -468,14 +554,17 @@ pub async fn download_chunks_task(
                             }
                         }
                     }
+                    state.partial = Some((cur_chunk_idx, pending));
+                    cvar.notify_all();
                 }
                 Ok(None) => {
-                    let tail_len = pending.len() as u64;
                     let (lock, cvar) = &*shared;
                     let mut state = lock.lock().unwrap();
                     if state.cancelled {
                         break 'outer;
                     }
+                    let pending = state.partial.take().map(|(_, b)| b).unwrap_or_default();
+                    let tail_len = pending.len() as u64;
                     if !pending.is_empty() {
                         insert_chunk_locked(&mut state, cur_chunk_idx, pending, cvar);
                     }
@@ -508,6 +597,9 @@ pub async fn download_chunks_task(
                             _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
                             _ = notify.notified() => {}
                         }
+                        continue 'outer;
+                    }
+                    if sit_out_outage(&shared, &notify, &mut outage_since, patience).await {
                         continue 'outer;
                     }
                     let (lock, cvar) = &*shared;
@@ -574,6 +666,15 @@ impl Read for ChunkedMediaSource {
                 }
             } else if state.finished_all {
                 return Ok(0);
+            } else if let Some((_, bytes)) =
+                state.partial.as_ref().filter(|(idx, _)| *idx == chunk_idx)
+            {
+                if within < bytes.len() {
+                    let to_copy = (bytes.len() - within).min(buf.len());
+                    buf[..to_copy].copy_from_slice(&bytes[within..within + to_copy]);
+                    self.pos += to_copy as u64;
+                    return Ok(to_copy);
+                }
             }
 
             state.priority_chunk = Some(chunk_idx);
@@ -701,6 +802,31 @@ mod tests {
     }
 
     #[test]
+    fn chunked_source_reads_partial_chunk_then_waits_for_the_rest() {
+        let cache = ChunkedRangeCache::new(Some(6));
+        cache.shared.0.lock().unwrap().partial = Some((0, vec![1, 2, 3, 4]));
+        let mut src = ChunkedMediaSource::new(Arc::clone(&cache.shared), Arc::clone(&cache.notify));
+        let mut buf = [0u8; 8];
+        assert_eq!(src.read(&mut buf).unwrap(), 4);
+        assert_eq!(&buf[..4], &[1, 2, 3, 4]);
+
+        // At the end of what has arrived it must wait, not report end of file.
+        let shared = Arc::clone(&cache.shared);
+        let feeder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            let mut state = shared.0.lock().unwrap();
+            state.partial = None;
+            state.chunks.insert(0, vec![1, 2, 3, 4, 5, 6]);
+            state.finished_all = true;
+            shared.1.notify_all();
+        });
+        assert_eq!(src.read(&mut buf).unwrap(), 2);
+        assert_eq!(&buf[..2], &[5, 6]);
+        assert_eq!(src.read(&mut buf).unwrap(), 0);
+        feeder.join().unwrap();
+    }
+
+    #[test]
     fn next_missing_chunk_skips_evicted_chunks_behind_read_cursor() {
         let mut state = CacheState::new(Some(CHUNK_SIZE * 5));
         state.chunks.insert(2, vec![0; 4]);
@@ -811,6 +937,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn download_resumes_after_an_outage() {
+        let data: Vec<u8> = (0..2048u32).map(|i| (i % 251) as u8).collect();
+        let (_bad, good_url, _reqs, server) =
+            spawn_range_test_server(data.clone(), None, None).await;
+        // Nothing listens here, like a computer without a connection.
+        let dead_url = "http://127.0.0.1:1/x".to_string();
+        let cache = Arc::new(ChunkedRangeCache::new(Some(data.len() as u64)));
+
+        let mut since = None;
+        let short = Duration::from_millis(50);
+        assert!(sit_out_outage(&cache.shared, &cache.notify, &mut since, short).await);
+        assert!(cache.in_outage());
+        assert!(!sit_out_outage(&cache.shared, &cache.notify, &mut since, short).await);
+
+        download_chunks(
+            reqwest::Client::new().into(),
+            good_url,
+            Arc::clone(&cache.shared),
+            Arc::clone(&cache.notify),
+            None,
+            short,
+        )
+        .await;
+        assert!(!cache.in_outage());
+        assert_eq!(cache.assemble_complete_bytes(), Some(data));
+
+        // A cancelled download does not wait for the connection.
+        let gone = Arc::new(ChunkedRangeCache::new(None));
+        let task = tokio::spawn(download_chunks(
+            reqwest::Client::new().into(),
+            dead_url,
+            Arc::clone(&gone.shared),
+            Arc::clone(&gone.notify),
+            None,
+            Duration::from_secs(60),
+        ));
+        while !gone.in_outage() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(gone.stats().2.is_none());
+        gone.cancel();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("stops at once")
+            .unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn download_refreshes_stream_on_403_at_nonzero_offset() {
         let total = (CHUNK_SIZE as usize) + 1024;
         let data: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
@@ -825,13 +1000,13 @@ mod tests {
             refreshed_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(RefreshedStream {
                 url: good_cb.clone(),
-                http: reqwest::Client::new(),
+                http: reqwest::Client::new().into(),
                 total_len: Some(total as u64),
             })
         });
 
         download_chunks_task(
-            reqwest::Client::new(),
+            reqwest::Client::new().into(),
             bad_url,
             Arc::clone(&cache.shared),
             Arc::clone(&cache.notify),
@@ -859,13 +1034,13 @@ mod tests {
             refreshed_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(RefreshedStream {
                 url: good_cb.clone(),
-                http: reqwest::Client::new(),
+                http: reqwest::Client::new().into(),
                 total_len: Some(total as u64),
             })
         });
 
         download_chunks_task(
-            reqwest::Client::new(),
+            reqwest::Client::new().into(),
             bad_url,
             Arc::clone(&cache.shared),
             Arc::clone(&cache.notify),
@@ -888,7 +1063,7 @@ mod tests {
         let cache = Arc::new(ChunkedRangeCache::new(Some(total as u64)));
 
         download_chunks_task(
-            reqwest::Client::new(),
+            reqwest::Client::new().into(),
             good_url,
             Arc::clone(&cache.shared),
             Arc::clone(&cache.notify),
@@ -911,7 +1086,7 @@ mod tests {
         let cache = Arc::new(ChunkedRangeCache::new(Some(total as u64)));
 
         download_chunks_task(
-            reqwest::Client::new(),
+            reqwest::Client::new().into(),
             good_url,
             Arc::clone(&cache.shared),
             Arc::clone(&cache.notify),

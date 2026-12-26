@@ -1,4 +1,5 @@
 #![allow(unused_imports)]
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,7 +11,7 @@ use llm_core::{
 use llm_storage::AuthProvider;
 use llm_ytm::cookies::{
     bare_playlist_id, fetch_up_next_public, import_cookies_from_browser, AuthenticatedYtmClient,
-    CookieJar, NetscapeCookie,
+    CookieJar, NetscapeCookie, YtmPlaylistTrack,
 };
 use llm_ytm::download::{default_download_dir, resolve_download_dir};
 use serde_json::{json, Value};
@@ -31,35 +32,80 @@ pub async fn search_all(
 ) -> Result<Value, String> {
     let q = q.trim().to_string();
     let filter_str = filter.unwrap_or_else(|| "all".to_string());
-    let (f, canonical_filter) = match filter_str.as_str() {
+    let (f, _) = parse_search_filter(&filter_str);
+
+    // 5-minute in-memory cache, mirroring the predecessor's search cache.
+    let cache_key = search_cache_key(&q, &filter_str);
+    if let Some(cached) = state.search_cache_get(&cache_key) {
+        return Ok(cached);
+    }
+
+    // The first page of each category is shown at once; the rest is asked for after.
+    let (groups, more) = state.ytm.search_first(&q, f).await?;
+    let mut result = search_groups_json(&groups);
+    if more.is_empty() {
+        state.search_cache_put(cache_key, result.clone());
+        return Ok(result);
+    }
+    result["more"] = json!(true);
+    let task = {
+        let state = Arc::clone(state.inner());
+        let key = cache_key.clone();
+        let mut groups = groups;
+        state.rt.clone().spawn(async move {
+            state.ytm.search_more(&mut groups, more).await;
+            let full = search_groups_json(&groups);
+            state.search_cache_put(key, full.clone());
+            full
+        })
+    };
+    *state.search_rest.lock().unwrap() = Some((cache_key, task));
+    Ok(result)
+}
+
+/// Everything `search_all` found, once the pages it left out have arrived.
+#[tauri::command]
+pub async fn search_all_rest(
+    state: State<'_, Arc<TauriAppState>>,
+    q: String,
+    filter: String,
+) -> Result<Value, String> {
+    let key = search_cache_key(&q, &filter);
+    let task = state
+        .search_rest
+        .lock()
+        .unwrap()
+        .take_if(|(k, _)| *k == key);
+    if let Some((_, task)) = task {
+        if let Ok(full) = task.await {
+            return Ok(full);
+        }
+    }
+    Ok(state
+        .search_cache_get(&key)
+        .unwrap_or_else(|| json!({ "ok": false })))
+}
+
+fn parse_search_filter(filter: &str) -> (SearchFilter, &'static str) {
+    match filter {
         "song" | "songs" => (SearchFilter::Tracks, "songs"),
         "video" | "videos" => (SearchFilter::Videos, "videos"),
         "album" | "albums" => (SearchFilter::Albums, "albums"),
         "artist" | "artists" => (SearchFilter::Artists, "artists"),
         "playlist" | "playlists" => (SearchFilter::Playlists, "playlists"),
         _ => (SearchFilter::All, "all"),
-    };
-
-    // 5-minute in-memory cache, mirroring the predecessor's search cache.
-    let cache_key = format!("{}:{}", canonical_filter, q.to_lowercase());
-    if let Some(cached) = state.search_cache_get(&cache_key) {
-        return Ok(cached);
     }
-
-    let result = if f == SearchFilter::All {
-        search_all_groups_response(Arc::clone(state.inner()), &q).await
-    } else {
-        search_filtered_response(Arc::clone(state.inner()), &q, f).await
-    }?;
-    if result.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-        state.search_cache_put(cache_key, result.clone());
-    }
-    Ok(result)
 }
 
-/// "All" view: composed full result sets per category.
-async fn search_all_groups_response(state: Arc<TauriAppState>, q: &str) -> Result<Value, String> {
-    let g = state.ytm.search_all_groups(q).await?;
+fn search_cache_key(q: &str, filter: &str) -> String {
+    format!(
+        "{}:{}",
+        parse_search_filter(filter).1,
+        q.trim().to_lowercase()
+    )
+}
+
+fn search_groups_json(g: &llm_core::SearchGroups) -> Value {
     let videos = g
         .videos
         .iter()
@@ -71,7 +117,7 @@ async fn search_all_groups_response(state: Arc<TauriAppState>, q: &str) -> Resul
             v
         })
         .collect::<Vec<_>>();
-    Ok(json!({
+    json!({
         "ok": true,
         "data": {
             "groups": {
@@ -82,55 +128,7 @@ async fn search_all_groups_response(state: Arc<TauriAppState>, q: &str) -> Resul
                 "playlists": g.playlists.iter().map(playlist_to_js_item).collect::<Vec<_>>(),
             }
         }
-    }))
-}
-
-/// Filtered view: one category, first page + continuations.
-async fn search_filtered_response(
-    state: Arc<TauriAppState>,
-    q: &str,
-    f: SearchFilter,
-) -> Result<Value, String> {
-    match state.ytm.search_filtered(q, f).await {
-        Ok(res) => {
-            let mut songs = Vec::new();
-            let mut videos = Vec::new();
-            let mut albums = Vec::new();
-            let mut artists = Vec::new();
-            let mut playlists = Vec::new();
-            for item in &res.items {
-                match item {
-                    SearchResultItem::Track(t) => {
-                        if f == SearchFilter::Videos {
-                            let mut v = track_to_js_item(t);
-                            if let Some(obj) = v.as_object_mut() {
-                                obj.insert("kind".to_string(), json!("video"));
-                            }
-                            videos.push(v);
-                        } else {
-                            songs.push(track_to_js_item(t));
-                        }
-                    }
-                    SearchResultItem::Album(a) => albums.push(album_to_js_item(a)),
-                    SearchResultItem::Artist(a) => artists.push(artist_to_js_item(a)),
-                    SearchResultItem::Playlist(p) => playlists.push(playlist_to_js_item(p)),
-                }
-            }
-            Ok(json!({
-                "ok": true,
-                "data": {
-                    "groups": {
-                        "songs": songs,
-                        "videos": videos,
-                        "albums": albums,
-                        "artists": artists,
-                        "playlists": playlists,
-                    }
-                }
-            }))
-        }
-        Err(e) => Ok(json!({ "ok": false, "error": e })),
-    }
+    })
 }
 
 #[tauri::command]
@@ -171,57 +169,11 @@ pub async fn get_home(state: State<'_, Arc<TauriAppState>>) -> Result<Value, Str
         g.auth_ytm.clone()
     };
 
-    if let Some(client) = auth_client {
-        let (feed_res, hist_res) =
-            tokio::join!(client.fetch_home_feed(None), client.fetch_history_tracks());
-        if let Ok((sections, cont)) = feed_res {
-            if !sections.is_empty() {
-                {
-                    let mut g = state.inner.lock().unwrap();
-                    g.home_continuation = cont.clone();
-                }
-                let mut quick_picks: Vec<Value> = hist_res
-                    .unwrap_or_default()
-                    .iter()
-                    .take(8)
-                    .map(track_to_js_item)
-                    .collect();
-                if quick_picks.is_empty() {
-                    for sec in &sections {
-                        if let Some(items) = sec.get("items").and_then(|x| x.as_array()) {
-                            for it in items {
-                                let k = it.get("kind").and_then(|x| x.as_str()).unwrap_or("");
-                                if k == "song" || k == "video" {
-                                    quick_picks.push(it.clone());
-                                    if quick_picks.len() >= 8 {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        if quick_picks.len() >= 8 {
-                            break;
-                        }
-                    }
-                }
-                let page = json!({
-                    "title": "ホーム",
-                    "subtitle": "",
-                    "thumbnail": "",
-                    "kind": "home",
-                    "quickPicks": quick_picks,
-                    "hasMore": cont.is_some(),
-                    "sections": sections
-                });
-                if let Some(ref cache) = state.home_cache_store {
-                    let _ = cache.save(&page, true);
-                }
-                return Ok(json!({
-                    "ok": true,
-                    "page": page
-                }));
-            }
+    if let Some(page) = personal_home_page(&state, auth_client.as_ref()).await {
+        if let Some(ref cache) = state.home_cache_store {
+            let _ = cache.save(&page, auth_client.is_some());
         }
+        return Ok(json!({ "ok": true, "page": page }));
     }
 
     match state.ytm.fetch_home_feed().await {
@@ -284,8 +236,91 @@ pub async fn get_home(state: State<'_, Arc<TauriAppState>>) -> Result<Value, Str
     }
 }
 
+fn account_name(state: &TauriAppState) -> String {
+    let g = state.inner.lock().unwrap();
+    g.auth_meta
+        .as_ref()
+        .and_then(|m| m.account_name.clone())
+        .unwrap_or_default()
+}
+
+/// The account's own feed when signed in, otherwise recommendations grown
+/// from the play history. `None` falls back to the plain charts.
+async fn personal_home_page(
+    state: &TauriAppState,
+    auth: Option<&AuthenticatedYtmClient>,
+) -> Option<Value> {
+    use crate::home_feed::{
+        build_guest_page, pick_seeds, split_quick_picks, with_straplines, RelatedShelves,
+    };
+    if let Some(client) = auth {
+        if let Ok((sections, cont)) = client.fetch_home_feed(None).await {
+            if !sections.is_empty() {
+                let has_more = cont.is_some();
+                state.inner.lock().unwrap().home_continuation = cont;
+                let (quick_picks, sections) =
+                    split_quick_picks(with_straplines(sections, &account_name(state)));
+                return Some(json!({
+                    "title": "ホーム", "subtitle": "", "thumbnail": "", "kind": "home",
+                    "quickPicks": quick_picks, "hasMore": has_more, "sections": sections
+                }));
+            }
+        }
+    }
+
+    let played = state
+        .sqlite_store
+        .as_ref()
+        .and_then(|db| db.recent_tracks(60).ok())
+        .unwrap_or_default();
+    let seeds = pick_seeds(&played);
+    let related = |i: usize| {
+        let seed = seeds.get(i).cloned();
+        async move {
+            let seed = seed?;
+            let shelves = state.ytm.fetch_related_shelves(&seed.id).await.ok()?;
+            Some(RelatedShelves { seed, shelves })
+        }
+    };
+    let (home, explore, r0, r1, r2) = tokio::join!(
+        state.ytm.fetch_guest_home(None),
+        state.ytm.fetch_guest_explore(),
+        related(0),
+        related(1),
+        related(2)
+    );
+    let (home, cont) = home.unwrap_or_default();
+    let explore = explore.unwrap_or_default();
+    let related: Vec<_> = [r0, r1, r2].into_iter().flatten().collect();
+    if home.is_empty() && explore.is_empty() && related.is_empty() {
+        return None;
+    }
+    let page = build_guest_page(&played, related, home, explore, cont.is_some());
+    state.inner.lock().unwrap().home_guest_continuation = cont;
+    Some(page)
+}
+
 #[tauri::command]
 pub async fn get_home_more(state: State<'_, Arc<TauriAppState>>) -> Result<Value, String> {
+    let guest = {
+        let mut g = state.inner.lock().unwrap();
+        let next = g.home_guest_continuation.take();
+        next.filter(|_| g.home_continuation.is_none())
+    };
+    if let Some(next) = guest {
+        return Ok(match state.ytm.fetch_guest_home(Some(&next)).await {
+            Ok((sections, next)) => {
+                let has_more = next.is_some();
+                state.inner.lock().unwrap().home_guest_continuation = next;
+                json!({
+                    "ok": true,
+                    "sections": crate::home_feed::with_straplines(sections, ""),
+                    "hasMore": has_more
+                })
+            }
+            Err(e) => json!({ "ok": false, "error": e }),
+        });
+    }
     let (auth_client, token) = {
         let mut g = state.inner.lock().unwrap();
         (g.auth_ytm.clone(), g.home_continuation.take())
@@ -297,6 +332,7 @@ pub async fn get_home_more(state: State<'_, Arc<TauriAppState>>) -> Result<Value
         Ok((sections, next_cont)) => {
             let has_more = next_cont.is_some();
             state.inner.lock().unwrap().home_continuation = next_cont;
+            let sections = crate::home_feed::with_straplines(sections, &account_name(&state));
             Ok(json!({ "ok": true, "sections": sections, "hasMore": has_more }))
         }
         Err(e) => Ok(json!({ "ok": false, "error": e })),
@@ -308,7 +344,11 @@ pub async fn open_artist(
     state: State<'_, Arc<TauriAppState>>,
     id: String,
 ) -> Result<Value, String> {
-    match state.ytm.fetch_artist_detail(&id).await {
+    let detail = match state.ytm.fetch_artist_once(&id).await {
+        Ok(a) => Ok(a),
+        Err(_) => state.ytm.fetch_artist_detail(&id).await,
+    };
+    match detail {
         Ok(a) => {
             let mut sections = Vec::new();
             if !a.tracks.is_empty() {
@@ -385,6 +425,77 @@ pub async fn open_album(state: State<'_, Arc<TauriAppState>>, id: String) -> Res
     }
 }
 
+fn playlist_items(tracks: &[YtmPlaylistTrack], bare_id: &str) -> Vec<Value> {
+    tracks
+        .iter()
+        .map(|pt| {
+            let mut v = track_to_js_item(&pt.track);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("playlistId".into(), json!(bare_id));
+            }
+            v
+        })
+        .collect()
+}
+
+fn playlist_secs(tracks: &[YtmPlaylistTrack]) -> u64 {
+    tracks.iter().filter_map(|t| t.track.duration_secs).sum()
+}
+
+fn playlist_subtitle(base: &str, count: usize, total_secs: u64) -> String {
+    let mut parts = Vec::new();
+    if !base.is_empty() {
+        parts.push(base.to_string());
+    }
+    parts.push(format!("{count}曲"));
+    if total_secs > 0 {
+        parts.push(fmt_duration(Some(total_secs)));
+    }
+    parts.join(" • ")
+}
+
+/// The tracks after the first page of [`open_playlist`]. `seen` is the ids it had;
+/// `secs` and `subtitle` come from its `more`.
+#[tauri::command]
+pub async fn open_playlist_rest(
+    state: State<'_, Arc<TauriAppState>>,
+    id: String,
+    token: String,
+    seen: Vec<String>,
+    secs: u64,
+    subtitle: String,
+) -> Result<Value, String> {
+    let client = state.inner.lock().unwrap().auth_ytm.clone();
+    let Some(client) = client else {
+        return Ok(json!({ "ok": false }));
+    };
+    let mut seen: HashSet<String> = seen.into_iter().collect();
+    let shown = seen.len();
+    let (tracks, complete) = client.fetch_playlist_rest(token, &mut seen).await;
+    let items = playlist_items(&tracks, bare_playlist_id(&id));
+    let subtitle = playlist_subtitle(
+        &subtitle,
+        shown + items.len(),
+        secs + playlist_secs(&tracks),
+    );
+    Ok(json!({ "ok": true, "complete": complete, "items": items, "subtitle": subtitle }))
+}
+
+/// A page ahead of the tap: `open_playlist`, `open_album` or `open_artist`.
+#[tauri::command]
+pub async fn prefetch_page(
+    state: State<'_, Arc<TauriAppState>>,
+    kind: String,
+    id: String,
+) -> Result<Value, String> {
+    match kind.as_str() {
+        "playlist" => open_playlist(state, id).await,
+        "album" => open_album(state, id).await,
+        "artist" => open_artist(state, id).await,
+        _ => Ok(json!({ "ok": false })),
+    }
+}
+
 #[tauri::command]
 pub async fn open_playlist(
     state: State<'_, Arc<TauriAppState>>,
@@ -395,48 +506,37 @@ pub async fn open_playlist(
     let bare = bare_playlist_id(&id).to_string();
 
     if let Some(client) = auth_client {
-        if let Ok(p) = client.fetch_playlist_page(&id).await {
-            let items: Vec<Value> = p
-                .tracks
-                .iter()
-                .map(|pt| {
-                    let mut v = track_to_js_item(&pt.track);
-                    if let Some(obj) = v.as_object_mut() {
-                        obj.insert("playlistId".into(), json!(bare));
-                    }
-                    v
-                })
-                .collect();
-            let total_secs: u64 = p
-                .tracks
-                .iter()
-                .filter_map(|pt| pt.track.duration_secs)
-                .sum();
-            let mut sub_parts = Vec::new();
-            if !p.subtitle.is_empty() {
-                sub_parts.push(p.subtitle);
-            }
-            sub_parts.push(format!("{}曲", items.len()));
-            if total_secs > 0 {
-                sub_parts.push(fmt_duration(Some(total_secs)));
-            }
+        // The first page is shown at once; the rest is asked for afterwards.
+        if let Ok((p, more)) = client.fetch_playlist_start(&id).await {
+            let items = playlist_items(&p.tracks, &bare);
+            let total_secs = playlist_secs(&p.tracks);
             let play_all = items.first().cloned();
-            return Ok(json!({
-                "ok": true,
-                "page": {
-                    "title": p.title,
-                    "subtitle": sub_parts.join(" • "),
-                    "description": p.description,
-                    "thumbnail": p.thumbnail,
-                    "kind": "playlist",
-                    "owned": p.owned,
-                    "playAll": play_all,
-                    "sections": [{
-                        "title": "収録曲",
-                        "items": items
-                    }]
-                }
-            }));
+            let subtitle = if more.is_some() {
+                p.subtitle.clone()
+            } else {
+                playlist_subtitle(&p.subtitle, items.len(), total_secs)
+            };
+            let mut page = json!({
+                "title": p.title,
+                "subtitle": subtitle,
+                "description": p.description,
+                "thumbnail": p.thumbnail,
+                "kind": "playlist",
+                "owned": p.owned,
+                "playAll": play_all,
+                "sections": [{
+                    "title": "収録曲",
+                    "items": items
+                }]
+            });
+            if let Some(token) = more {
+                page["more"] = json!({
+                    "token": token,
+                    "secs": total_secs,
+                    "subtitle": p.subtitle,
+                });
+            }
+            return Ok(json!({ "ok": true, "page": page }));
         }
     }
 
@@ -492,32 +592,93 @@ pub async fn get_lyrics(
     artist: String,
     duration: f64,
 ) -> Result<Value, String> {
+    Ok(lyrics_for(state.inner(), &id, &title, &artist, duration).await)
+}
+
+pub(crate) async fn lyrics_for(
+    state: &Arc<TauriAppState>,
+    id: &str,
+    title: &str,
+    artist: &str,
+    duration: f64,
+) -> Value {
+    let fetch = fetch_lyrics_json(state, id, title, artist, duration);
+    match &state.lyrics_cache {
+        Some(cache) => cache.get_or_fetch(id, fetch).await,
+        None => fetch.await,
+    }
+}
+
+fn lyrics_json(data: &llm_core::LyricsData) -> Value {
+    if data.synced.is_empty() {
+        return json!({ "ok": true, "lines": data.plain, "source": data.source });
+    }
+    let synced: Vec<Value> = data
+        .synced
+        .iter()
+        .map(|l| json!({ "t": l.time_secs, "text": l.text }))
+        .collect();
+    json!({
+        "ok": true,
+        "synced": synced,
+        "lines": data.synced.iter().map(|l| l.text.clone()).collect::<Vec<_>>(),
+        "source": data.source,
+    })
+}
+
+/// Lyrics to choose from. With an empty `query` the song's own name is searched for.
+#[tauri::command]
+pub async fn search_lyrics(
+    state: State<'_, Arc<TauriAppState>>,
+    query: String,
+    title: String,
+    artist: String,
+) -> Result<Value, String> {
+    let (query, found) = state.ytm.search_lyrics(&query, &title, &artist).await;
+    Ok(match found {
+        Ok(matches) => json!({
+            "ok": true,
+            "query": query,
+            "items": matches.iter().map(|m| json!({
+                "title": m.title,
+                "artist": m.artist,
+                "duration": m.duration_secs,
+                "lyrics": lyrics_json(&m.data),
+            })).collect::<Vec<_>>(),
+        }),
+        Err(e) => json!({ "ok": false, "query": query, "error": e }),
+    })
+}
+
+/// Keeps the lyrics the user chose for a song.
+#[tauri::command]
+pub async fn pick_lyrics(
+    state: State<'_, Arc<TauriAppState>>,
+    id: String,
+    lyrics: Value,
+) -> Result<(), String> {
+    match &state.lyrics_cache {
+        Some(cache) => cache.pick(&id, &lyrics),
+        None => Err("この端末では歌詞を保存できません".to_string()),
+    }
+}
+
+async fn fetch_lyrics_json(
+    state: &Arc<TauriAppState>,
+    id: &str,
+    title: &str,
+    artist: &str,
+    duration: f64,
+) -> Value {
     let dur = if duration > 0.0 {
         Some(duration.round() as u64)
     } else {
         None
     };
-    match state.ytm.fetch_lyrics(&id, &title, &artist, dur).await {
-        Ok(data) if !data.synced.is_empty() => {
-            let synced: Vec<Value> = data
-                .synced
-                .iter()
-                .map(|l| json!({ "t": l.time_secs, "text": l.text }))
-                .collect();
-            Ok(json!({
-                "ok": true,
-                "synced": synced,
-                "lines": data.synced.iter().map(|l| l.text.clone()).collect::<Vec<_>>(),
-                "source": data.source,
-            }))
-        }
-        Ok(data) if !data.plain.is_empty() => Ok(json!({
-            "ok": true,
-            "lines": data.plain,
-            "source": data.source,
-        })),
-        Ok(_) => Ok(json!({ "ok": false, "error": "歌詞が見つかりませんでした" })),
-        Err(e) => Ok(json!({ "ok": false, "error": e })),
+    match state.ytm.fetch_lyrics(id, title, artist, dur).await {
+        Ok(data) if !data.synced.is_empty() || !data.plain.is_empty() => lyrics_json(&data),
+        Ok(_) => json!({ "ok": false, "error": "歌詞が見つかりませんでした" }),
+        Err(e) => json!({ "ok": false, "error": e }),
     }
 }
 
@@ -536,19 +697,22 @@ pub async fn get_library(state: State<'_, Arc<TauriAppState>>) -> Result<Value, 
         }));
     };
     match client.fetch_library_landing().await {
-        Ok((items, account_name)) => Ok(json!({
-            "ok": true,
-            "page": {
-                "title": "ライブラリ",
-                "subtitle": account_name.unwrap_or_else(|| "認証済み".to_string()),
-                "thumbnail": "",
-                "kind": "library",
-                "sections": [{
-                    "title": "",
-                    "items": items
-                }]
-            }
-        })),
+        Ok((items, account_name)) => {
+            let resp = json!({
+                "ok": true,
+                "page": {
+                    "title": "ライブラリ",
+                    "subtitle": account_name.unwrap_or_else(|| "認証済み".to_string()),
+                    "thumbnail": "",
+                    "kind": "library",
+                    "sections": [{
+                        "title": "",
+                        "items": items
+                    }]
+                }
+            });
+            Ok(resp)
+        }
         Err(e) => Ok(json!({ "ok": false, "error": e })),
     }
 }
@@ -588,7 +752,7 @@ pub async fn get_history(state: State<'_, Arc<TauriAppState>>) -> Result<Value, 
                     "items": js_items
                 })]
             };
-            Ok(json!({
+            let resp = json!({
                 "ok": true,
                 "page": {
                     "title": "履歴",
@@ -597,7 +761,8 @@ pub async fn get_history(state: State<'_, Arc<TauriAppState>>) -> Result<Value, 
                     "kind": "history",
                     "sections": sections
                 }
-            }))
+            });
+            Ok(resp)
         }
         Err(e) => Ok(json!({
             "ok": false,

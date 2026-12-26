@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod home_feed;
+mod lyrics_cache;
 #[cfg(target_os = "linux")]
 mod mpris;
 #[cfg(target_os = "windows")]
@@ -43,6 +45,8 @@ type PlayerStateSig = (
     u32,
     u32,
     i32,
+    bool,
+    bool,
 );
 
 /// Process start instant for opt-in startup tracing (`LLM_STARTUP_TRACE=1`).
@@ -98,6 +102,11 @@ fn main() {
         .ok()
         .map(Arc::new);
     let ytm = YtmClient::new().expect("Failed to initialize RustyPipe client");
+    let cache_dir = dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("lunar-light-music");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    ytm.keep_visitor(&rt_handle, cache_dir.join("visitor_id"));
     startup_trace("YtmClient (RustyPipe) built");
     let resolver = Arc::new(YtDlpResolver::with_cookies(None));
     let engine = match audio_cache {
@@ -155,6 +164,9 @@ fn main() {
         discord_status,
         mpris_task: Mutex::new(None),
         search_cache: Mutex::new(Vec::new()),
+        search_rest: Mutex::new(None),
+        lyrics_cache: Some(lyrics_cache::LyricsCache::new(cache_dir.join("lyrics"))),
+        loop_thread: OnceLock::new(),
         inner: Mutex::new(InnerState {
             settings: initial_settings.clone(),
             queue: QueueState::new(),
@@ -169,6 +181,7 @@ fn main() {
             sleep_track_end: false,
             mini_mode: false,
             home_continuation: None,
+            home_guest_continuation: None,
             settings_dirty_at: None,
             radio_seq: 0,
             queue_playlist_id: None,
@@ -288,6 +301,7 @@ fn main() {
             commands::player_like,
             commands::player_play_video,
             commands::search_all,
+            commands::search_all_rest,
             commands::search_suggestions,
             commands::get_home,
             commands::get_home_cached,
@@ -295,7 +309,11 @@ fn main() {
             commands::open_artist,
             commands::open_album,
             commands::open_playlist,
+            commands::open_playlist_rest,
+            commands::prefetch_page,
             commands::get_lyrics,
+            commands::search_lyrics,
+            commands::pick_lyrics,
             commands::get_library,
             commands::get_history,
             commands::stats_get,
@@ -428,7 +446,8 @@ fn main() {
                         g.auth_ytm = auth_ytm;
                     }
                 }
-                let _ = auth_state.auth_ready.send(true);
+                // `send` changes nothing while no one is subscribed, which made every wait time out.
+                auth_state.auth_ready.send_replace(true);
                 let _ = auth_handle.emit_to("main", "auth-ready", true);
 
                 // Restore last playback session (paused at saved position) after cookies are ready.
@@ -445,7 +464,9 @@ fn main() {
                 } else {
                     None
                 };
-                if let Some(saved) = saved_opt {
+                // A song picked while this was waiting must not be replaced by the old one.
+                let already_playing = auth_state.engine.snapshot().current_track.is_some();
+                if let Some(saved) = saved_opt.filter(|_| !already_playing) {
                     let target_pos = if saved.position_secs > 2.0 {
                         if saved.duration_secs > 2.0 {
                             saved.position_secs.min((saved.duration_secs - 2.0).max(0.0))
@@ -520,6 +541,9 @@ fn main() {
                 let mut last_tick = Instant::now();
                 let mut stats_tracker = stats_session::ListenSessionTracker::new();
                 let mut ytm_history = llm_ytm::cookies::YtmHistorySyncer::new();
+                let mut lyrics_ahead = lyrics_cache::LyricsAhead::default();
+                let mut loading_since: Option<Instant> = None;
+                let _ = state_arc.loop_thread.set(std::thread::current());
                 #[cfg(target_os = "windows")]
                 let mut smtc_ctrl = smtc::SmtcController::init(&app_handle, Arc::clone(&state_arc));
 
@@ -658,6 +682,14 @@ fn main() {
                             Arc::new(|| {}),
                         );
                     }
+
+                    lyrics_ahead.tick(
+                        &state_arc,
+                        snap.current_track.as_ref(),
+                        is_playing,
+                        snap.position_secs,
+                        snap.duration_secs,
+                    );
 
                     state_arc.lastfm.lock().unwrap().on_tick(
                         &state_arc.rt,
@@ -844,10 +876,14 @@ fn main() {
                         (snap.volume * 100.0).round() as u32,
                         queue_sig.4,
                         queue_sig.5,
+                        snap.waiting_for_network,
+                        // Coming back to the window must show the current state at once.
+                        ui_hidden,
                     );
                     let state_sig_changed = last_emitted_sig.as_ref() != Some(&state_sig);
                     let state_interval = if ui_hidden {
-                        Duration::from_millis(2000)
+                        // Nobody sees it; changes and the return to the window are sent anyway.
+                        Duration::from_secs(60)
                     } else if is_playing {
                         Duration::from_millis(500)
                     } else {
@@ -867,7 +903,7 @@ fn main() {
                             let _ = app_handle.emit_to(
                                 "main",
                                 "visualizer-levels",
-                                serde_json::json!({ "bands": bands.to_vec(), "bass": bass }),
+                                visualizer_payload(&bands, bass),
                             );
                         }
                     }
@@ -879,7 +915,11 @@ fn main() {
                     } else {
                         100
                     };
-                    std::thread::sleep(Duration::from_millis(sleep_ms));
+                    let loading = snap.status == PlaybackStatus::Loading;
+                    loading_since = loading.then(|| loading_since.unwrap_or(now));
+                    let stuck = loading_since.is_some_and(|t| t.elapsed() > Duration::from_secs(5));
+                    let sleep_ms = if stuck { sleep_ms } else { poll_ms(sleep_ms, &snap) };
+                    std::thread::park_timeout(Duration::from_millis(sleep_ms));
                 }
             });
 
@@ -896,4 +936,54 @@ fn main() {
                 startup_trace("event loop ready (window mapped)");
             }
         });
+}
+
+/// Rounded to four decimals: full `f32` text is three times as long, and this is
+/// serialized, sent to the WebView and parsed 30 times a second.
+fn visualizer_payload(bands: &[f32], bass: f32) -> serde_json::Value {
+    let round = |v: f32| (f64::from(v) * 1e4).round() / 1e4;
+    let bands: Vec<f64> = bands.iter().map(|&v| round(v)).collect();
+    serde_json::json!({ "bands": bands, "bass": round(bass) })
+}
+
+/// Shortens the coordinator's sleep where its delay is felt: while a track loads,
+/// and around the end of a track, which this loop has to notice to start the next.
+fn poll_ms(default_ms: u64, snap: &llm_core::PlaybackSnapshot) -> u64 {
+    const FAST_MS: u64 = 16;
+    match snap.status {
+        PlaybackStatus::Loading => FAST_MS.min(default_ms),
+        PlaybackStatus::Playing if snap.duration_secs > 0.0 => {
+            let left_ms = ((snap.duration_secs - snap.position_secs) * 1000.0)
+                .round()
+                .max(0.0) as u64;
+            default_ms.min(left_ms.max(FAST_MS))
+        }
+        _ => default_ms,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visualizer_payload_is_compact() {
+        let v = visualizer_payload(&[0.123_456_79, 1.0], 0.333_333_34);
+        assert_eq!(v.to_string(), r#"{"bands":[0.1235,1.0],"bass":0.3333}"#);
+    }
+
+    #[test]
+    fn poll_speeds_up_only_while_loading_and_near_the_end() {
+        let snap = |status, position_secs| llm_core::PlaybackSnapshot {
+            status,
+            position_secs,
+            duration_secs: 200.0,
+            ..Default::default()
+        };
+        assert_eq!(poll_ms(100, &snap(PlaybackStatus::Loading, 0.0)), 16);
+        assert_eq!(poll_ms(250, &snap(PlaybackStatus::Playing, 50.0)), 250);
+        assert_eq!(poll_ms(250, &snap(PlaybackStatus::Playing, 199.9)), 100);
+        assert_eq!(poll_ms(250, &snap(PlaybackStatus::Playing, 200.5)), 16);
+        assert_eq!(poll_ms(100, &snap(PlaybackStatus::Paused, 199.9)), 100);
+    }
 }

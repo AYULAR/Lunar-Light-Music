@@ -50,17 +50,23 @@
     playVideo: (id, playlistId, meta) =>
       invoke('player_play_video', { id, playlistId: playlistId || '', meta: meta || null }),
 
+    searchAllRest: (q, filter) => invoke('search_all_rest', { q, filter }),
     searchAll: (q, filter) => invoke('search_all', { q, filter: filter || 'all' }),
     searchSuggestions: (q) => invoke('search_suggestions', { q }),
     openArtist: (id) => invoke('open_artist', { id }),
     openAlbum: (id) => invoke('open_album', { id }),
     openPlaylist: (id) => invoke('open_playlist', { id }),
+    prefetchPage: (kind, id) => invoke('prefetch_page', { kind, id }),
+    openPlaylistRest: (id, token, seen, secs, subtitle) => invoke('open_playlist_rest', { id, token, seen, secs, subtitle }),
     getHome: () => invoke('get_home'),
     getHomeCached: () => invoke('get_home_cached'),
     getHomeMore: () => invoke('get_home_more'),
     getQueue: (id) => invoke('get_queue', { id: id || '' }),
     getLyrics: (id, title, artist, duration) =>
       invoke('get_lyrics', { id, title: title || '', artist: artist || '', duration: duration || 0 }),
+    searchLyrics: (query, title, artist) =>
+      invoke('search_lyrics', { query: query || '', title: title || '', artist: artist || '' }),
+    pickLyrics: (id, lyrics) => invoke('pick_lyrics', { id, lyrics }),
     getLibrary: () => invoke('get_library'),
     getHistory: () => invoke('get_history'),
     getStats: (range) => invoke('stats_get', { range: range || '30d' }),

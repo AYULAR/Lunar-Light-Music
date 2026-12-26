@@ -1,3 +1,4 @@
+import { createLyricsSearch } from './lyrics-search.js';
 import { fmt, computeLyricsActiveIndex, fmtOffsetSec } from './utils.js';
 
 /**
@@ -99,6 +100,29 @@ export function createLyricsPanel(deps) {
     }
   }
 
+  const search = createLyricsSearch({
+    els,
+    getPlaybackInfo,
+    onPicked: (id) => {
+      if (id === getPlaybackInfo().videoId) resetTrack();
+      open(true);
+    },
+    onBack: () => open(true),
+    showToast
+  });
+
+  function makeSearchBtn() {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'lyrics-btn';
+    btn.textContent = '歌詞を検索';
+    btn.addEventListener('click', () => {
+      nextPanelSeq();
+      search.open();
+    });
+    return btn;
+  }
+
   function renderLines(lines, syncedEntries = null) {
     const info = getPlaybackInfo();
     els.sidePanelBody.textContent = '';
@@ -179,6 +203,7 @@ export function createLyricsPanel(deps) {
         }
       });
       bar.append(badge, offsetControls, syncBtn, makeCopyBtn());
+      bar.append(makeSearchBtn());
       els.sidePanelBody.appendChild(bar);
 
       for (const entry of syncedEntries) {
@@ -199,6 +224,7 @@ export function createLyricsPanel(deps) {
     } else {
       badge.textContent = 'テキスト歌詞';
       bar.append(badge, makeCopyBtn());
+      bar.append(makeSearchBtn());
       els.sidePanelBody.appendChild(bar);
       for (const line of lines) {
         const p = document.createElement('div');
@@ -211,6 +237,9 @@ export function createLyricsPanel(deps) {
 
   async function open(forceOpen) {
     if (!forceOpen && getPanelType() === 'lyrics') { closeSidePanel(); return; }
+    // The next song started while the user is still looking for this one's lyrics.
+    if (getPanelType() === 'lyrics' && search.isOpen()) return;
+    search.close();
     const seq = nextPanelSeq();
     openSidePanelShell('lyrics', 'Lyrics');
     const info = getPlaybackInfo();
@@ -227,9 +256,14 @@ export function createLyricsPanel(deps) {
       updateActive(true);
       return;
     }
-    renderSkeleton();
+    // They are usually stored already: then nothing else is shown first.
+    els.sidePanelBody.textContent = '';
+    const skeletonTimer = setTimeout(() => {
+      if (seq === getPanelSeq() && getPanelType() === 'lyrics') renderSkeleton();
+    }, 120);
     const res = await window.lunar.getLyrics(info.videoId, info.title, info.artist, info.durationSec)
       .catch((err) => ({ ok: false, error: (err && err.message) || '不明なエラー' }));
+    clearTimeout(skeletonTimer);
     if (seq !== getPanelSeq() || getPanelType() !== 'lyrics') return;
     if (!res || !res.ok) {
       els.sidePanelStatus.textContent = `歌詞の取得に失敗しました: ${(res && res.error) || '不明なエラー'}`;
@@ -243,6 +277,7 @@ export function createLyricsPanel(deps) {
       retryBtn.textContent = '再試行';
       retryBtn.addEventListener('click', () => open(true));
       retryWrap.appendChild(retryBtn);
+      retryWrap.appendChild(makeSearchBtn());
       els.sidePanelBody.appendChild(retryWrap);
       return;
     }
