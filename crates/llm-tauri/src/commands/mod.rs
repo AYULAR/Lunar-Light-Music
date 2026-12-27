@@ -31,6 +31,7 @@ pub(super) fn save_settings_and_apply(state: &TauriAppState) {
         let s = &g.settings;
         state.engine.set_volume(s.volume);
         state.engine.apply_dsp_settings(s.dsp_settings());
+        state.engine.set_fade_in(s.fade_in_sec);
         state.engine.set_preferred_codec(s.preferred_codec);
     }
     if let Some(ref store) = state.settings_store {

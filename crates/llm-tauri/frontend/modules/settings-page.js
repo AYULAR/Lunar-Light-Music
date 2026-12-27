@@ -144,6 +144,7 @@ export function renderSettingsPage(deps) {
       onChange(nv);
     });
     r.appendChild(b);
+    return b;
   };
   const slider = (parent, label, min, max, step, val, fmtFn, onInput) => {
     const r = row(parent, label);
@@ -176,9 +177,7 @@ export function renderSettingsPage(deps) {
   };
 
   const audio = group('オーディオ');
-  const eqToggleInp = audio.appendChild(document.createDocumentFragment());
-  void eqToggleInp;
-  toggle(audio, 'イコライザー', st.eqEnabled, (v) => {
+  const eqToggle = toggle(audio, 'イコライザー', st.eqEnabled, (v) => {
     st.eqEnabled = v;
     saveSettingsPatch({ eqEnabled: v });
     syncEqPresetChips();
@@ -210,8 +209,8 @@ export function renderSettingsPage(deps) {
         ref.inp.value = String(gains[i]);
         ref.valEl.textContent = ref.fmtFn(gains[i]);
       });
-      const eqSwitch = eqPresetRow.previousElementSibling && eqPresetRow.previousElementSibling.querySelector('input[type="checkbox"]');
-      if (eqSwitch) eqSwitch.checked = true;
+      eqToggle.classList.add('active');
+      eqToggle.textContent = '有効';
       syncEqPresetChips();
     });
     eqPresetChips.push({ btn: b, presetGains: gains });

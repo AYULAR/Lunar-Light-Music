@@ -96,6 +96,10 @@ struct ActiveSession {
 
 struct SharedControl {
     mixer_available: AtomicBool,
+    /// Output format after a recovery that changed it, until the engine adopts it.
+    new_format: Mutex<Option<(u32, usize)>>,
+    /// Seconds over which a track fades in when it starts, as `f32` bits.
+    fade_in_bits: AtomicU32,
     volume_bits: AtomicU32,
     muted: AtomicBool,
     dsp_gen: AtomicU64,
@@ -114,6 +118,8 @@ impl SharedControl {
             // Provisional until the mixer owner reports its init result in
             // `AudioEngine::create`; the engine is not exposed before then.
             mixer_available: AtomicBool::new(true),
+            new_format: Mutex::new(None),
+            fade_in_bits: AtomicU32::new(0),
             volume_bits: AtomicU32::new(volume.to_bits()),
             muted: AtomicBool::new(false),
             dsp_gen: AtomicU64::new(1),
@@ -147,11 +153,39 @@ enum MixerCommand {
 struct MixerDeckSlot {
     cons: HeapCons<f32>,
     metrics: Arc<DeckMetrics>,
+    fade_in_frames: u64,
+    faded_frames: u64,
+}
+
+impl MixerDeckSlot {
+    fn new(cons: HeapCons<f32>, metrics: Arc<DeckMetrics>, fade_in_frames: u64) -> Self {
+        Self {
+            cons,
+            metrics,
+            fade_in_frames,
+            faded_frames: 0,
+        }
+    }
+
+    /// The gain of the next frame while the track fades in.
+    fn fade_in_gain(&mut self) -> f32 {
+        if self.faded_frames >= self.fade_in_frames {
+            return 1.0;
+        }
+        self.faded_frames += 1;
+        equal_power_gains(self.faded_frames as f32 / self.fade_in_frames as f32).1
+    }
 }
 
 struct CrossfadeProgress {
     total_frames: u64,
     elapsed_frames: u64,
+}
+
+impl CrossfadeProgress {
+    fn progress(&self) -> f32 {
+        (self.elapsed_frames as f32 / self.total_frames.max(1) as f32).clamp(0.0, 1.0)
+    }
 }
 
 struct EngineState {
@@ -319,28 +353,61 @@ impl AudioEngine {
         let (new_rate, new_ch) = reply_rx
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| "Timed out switching audio output device".to_string())??;
-        let old_rate = self.out_rate.swap(new_rate, Ordering::Relaxed);
-        let old_ch = self.out_channels.swap(new_ch, Ordering::Relaxed);
-        if old_rate != new_rate || old_ch != new_ch {
-            let snap = self.snapshot();
-            if let Some(track) = snap.current_track {
-                if matches!(
-                    snap.status,
-                    PlaybackStatus::Playing | PlaybackStatus::Paused
-                ) {
-                    let was_paused = snap.status == PlaybackStatus::Paused;
-                    let pos = snap.position_secs;
-                    self.start_track_internal(track, 0);
-                    if was_paused {
-                        self.set_paused(true);
-                    }
-                    if pos > 0.5 {
-                        self.seek(pos);
-                    }
-                }
-            }
+        if new_rate != self.out_rate.load(Ordering::Relaxed)
+            || new_ch != self.out_channels.load(Ordering::Relaxed)
+        {
+            self.adopt_output_format(new_rate, new_ch);
         }
         Ok(())
+    }
+
+    /// Restarts the current track if the output came back in another format.
+    /// Called regularly by whoever drives the engine.
+    pub fn sync_output(&self) {
+        let new_format = self.shared.new_format.lock().unwrap().take();
+        if let Some((rate, channels)) = new_format {
+            self.adopt_output_format(rate, channels);
+        }
+    }
+
+    fn adopt_output_format(&self, rate: u32, channels: usize) {
+        // Read with the old rate, which is what the position was counted in.
+        let snap = self.snapshot();
+        let was_paused = self.is_paused_intent();
+        self.out_rate.store(rate, Ordering::Relaxed);
+        self.out_channels.store(channels, Ordering::Relaxed);
+        let Some(track) = snap.current_track else {
+            return;
+        };
+        if matches!(
+            snap.status,
+            PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Loading
+        ) {
+            self.start_track_internal(track, 0);
+            if was_paused {
+                self.set_paused(true);
+            }
+            if snap.position_secs > 0.5 {
+                self.seek(snap.position_secs);
+            }
+        }
+    }
+
+    /// False while there is no audio device to play on.
+    pub fn output_available(&self) -> bool {
+        self.shared.mixer_available.load(Ordering::Relaxed)
+    }
+
+    /// Fades every track in over `secs` when it starts. 0 starts at full volume.
+    pub fn set_fade_in(&self, secs: f32) {
+        let secs = if secs.is_finite() {
+            secs.clamp(0.0, 10.0)
+        } else {
+            0.0
+        };
+        self.shared
+            .fade_in_bits
+            .store(secs.to_bits(), Ordering::Relaxed);
     }
 
     fn drain_recycled(&self) {
@@ -1044,12 +1111,19 @@ impl AudioEngine {
 
     pub fn play_or_pause(&self) {
         let mut st = self.state.lock().unwrap();
+        if st.status == PlaybackStatus::Ended {
+            // Nothing is left to continue; the track has to be started again.
+            return;
+        }
         let Some(ref sess) = st.session else {
             return;
         };
         let was_paused = sess.metrics.paused.load(Ordering::Relaxed);
         let now_paused = !was_paused;
         sess.metrics.paused.store(now_paused, Ordering::Relaxed);
+        if let Some(ref out) = st.outgoing_session {
+            out.metrics.paused.store(now_paused, Ordering::Relaxed);
+        }
         if !matches!(
             st.status,
             PlaybackStatus::Loading | PlaybackStatus::Error(_)
@@ -1064,10 +1138,16 @@ impl AudioEngine {
 
     pub fn set_paused(&self, paused: bool) {
         let mut st = self.state.lock().unwrap();
+        if st.status == PlaybackStatus::Ended {
+            return;
+        }
         let Some(ref sess) = st.session else {
             return;
         };
         sess.metrics.paused.store(paused, Ordering::Relaxed);
+        if let Some(ref out) = st.outgoing_session {
+            out.metrics.paused.store(paused, Ordering::Relaxed);
+        }
         if !matches!(
             st.status,
             PlaybackStatus::Loading | PlaybackStatus::Error(_)
@@ -1133,7 +1213,15 @@ impl AudioEngine {
     }
 
     pub fn snapshot(&self) -> PlaybackSnapshot {
-        let st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap();
+        // The mixer is done with a track that has faded out.
+        if st
+            .outgoing_session
+            .as_ref()
+            .is_some_and(|s| s.metrics.quit.load(Ordering::Relaxed))
+        {
+            Self::stop_session_locked(st.outgoing_session.take());
+        }
         let track_dur = st
             .current_track
             .as_ref()
@@ -1250,6 +1338,7 @@ struct MixerCallbackState {
     dsp: MasterDspChain,
     last_dsp_gen: u64,
     channels: usize,
+    out_rate: u32,
     pause_gain: f32,
     pause_fade_step: f32,
     was_fully_paused: bool,
@@ -1277,7 +1366,7 @@ impl MixerCallbackState {
                         let prev_out = self.outgoing.take();
                         self.recycle_slot(prev_out);
                         self.outgoing = self.active.take();
-                        self.active = Some(MixerDeckSlot { cons, metrics });
+                        self.active = Some(MixerDeckSlot::new(cons, metrics, 0));
                         self.xfade = Some(CrossfadeProgress {
                             total_frames: crossfade_frames,
                             elapsed_frames: 0,
@@ -1288,23 +1377,28 @@ impl MixerCallbackState {
                         let prev_act = self.active.take();
                         self.recycle_slot(prev_act);
                         self.xfade = None;
-                        self.active = Some(MixerDeckSlot { cons, metrics });
+                        let fade_in =
+                            f32::from_bits(self.shared.fade_in_bits.load(Ordering::Relaxed));
+                        let frames = (fade_in * self.out_rate as f32) as u64;
+                        self.active = Some(MixerDeckSlot::new(cons, metrics, frames));
                         self.dsp.reset_state();
                         self.pause_gain = 0.0;
                         self.was_fully_paused = true;
                     }
                 }
-                MixerCommand::StopAll => {
-                    let prev_out = self.outgoing.take();
-                    self.recycle_slot(prev_out);
-                    let prev_act = self.active.take();
-                    self.recycle_slot(prev_act);
-                    self.xfade = None;
-                    self.pause_gain = 0.0;
-                    self.was_fully_paused = true;
-                }
+                MixerCommand::StopAll => self.drop_decks(),
             }
         }
+    }
+
+    fn drop_decks(&mut self) {
+        let prev_out = self.outgoing.take();
+        self.recycle_slot(prev_out);
+        let prev_act = self.active.take();
+        self.recycle_slot(prev_act);
+        self.xfade = None;
+        self.pause_gain = 0.0;
+        self.was_fully_paused = true;
     }
 
     fn sync_dsp_if_needed(&mut self) {
@@ -1358,9 +1452,18 @@ impl MixerCallbackState {
             .is_none_or(|a| a.metrics.paused.load(Ordering::Relaxed));
 
         // Handle clean micro-fade-out & freeze DSP state while paused (no crackle on resume).
-        if active_ready && active_paused && self.outgoing.is_none() {
+        if active_ready && active_paused {
             if self.pause_gain > 0.0 {
-                let (act_l, act_r) = pop_deck_frame_force(self.active.as_mut(), self.channels);
+                let (mut act_l, mut act_r) =
+                    pop_deck_frame_force(self.active.as_mut(), self.channels);
+                // A crossfade holds still until playback goes on.
+                if let Some(ref xf) = self.xfade {
+                    let (out_gain, in_gain) = equal_power_gains(xf.progress());
+                    let (out_l, out_r) =
+                        pop_deck_frame_force(self.outgoing.as_mut(), self.channels);
+                    act_l = act_l * in_gain + out_l * out_gain;
+                    act_r = act_r * in_gain + out_r * out_gain;
+                }
                 self.pause_gain = (self.pause_gain - self.pause_fade_step).max(0.0);
                 let (dsp_l, dsp_r) = self
                     .dsp
@@ -1379,8 +1482,7 @@ impl MixerCallbackState {
 
         let (out_gain, in_gain) = if let Some(ref mut xf) = self.xfade {
             if active_ready {
-                let prog =
-                    (xf.elapsed_frames as f32 / xf.total_frames.max(1) as f32).clamp(0.0, 1.0);
+                let prog = xf.progress();
                 xf.elapsed_frames += 1;
                 equal_power_gains(prog)
             } else {
@@ -1397,7 +1499,9 @@ impl MixerCallbackState {
             }
             self.pause_gain = (self.pause_gain + self.pause_fade_step).min(1.0);
             let (l, r) = pop_deck_frame(self.active.as_mut(), self.channels);
-            (l * self.pause_gain, r * self.pause_gain)
+            let fade = self.active.as_mut().map_or(1.0, |a| a.fade_in_gain());
+            let gain = self.pause_gain * fade;
+            (l * gain, r * gain)
         } else {
             (0.0, 0.0)
         };
@@ -1412,6 +1516,7 @@ impl MixerCallbackState {
             }
         }
 
+        let out_gain = out_gain * self.pause_gain;
         let mixed_l = act_l * in_gain + out_l * out_gain;
         let mixed_r = act_r * in_gain + out_r * out_gain;
 
@@ -1589,6 +1694,7 @@ fn open_stream_on_device(
     {
         let mut mixer = mixer_arc.lock().unwrap();
         mixer.channels = out_channels;
+        mixer.out_rate = out_rate;
         mixer.dsp = MasterDspChain::new(out_rate);
         mixer.last_dsp_gen = 0;
         mixer.pause_fade_step = 1.0 / (out_rate as f32 * 0.010).max(64.0);
@@ -1624,6 +1730,10 @@ fn open_stream_on_device(
     Ok((stream, out_rate, out_channels))
 }
 
+/// Pause between attempts to get a lost output back, doubled up to the maximum.
+const OUTPUT_RETRY_FIRST: Duration = Duration::from_secs(2);
+const OUTPUT_RETRY_MAX: Duration = Duration::from_secs(32);
+
 fn run_mixer_owner(
     shared: Arc<SharedControl>,
     cmd_cons: HeapCons<MixerCommand>,
@@ -1650,6 +1760,7 @@ fn run_mixer_owner(
         dsp: MasterDspChain::new(48000),
         last_dsp_gen: 0,
         channels: 2,
+        out_rate: 48000,
         pause_gain: 0.0,
         pause_fade_step: 1.0 / (48000.0 * 0.010),
         was_fully_paused: true,
@@ -1658,6 +1769,8 @@ fn run_mixer_owner(
     }));
     let recover_pending = Arc::new(AtomicBool::new(false));
     let mut desired_device: Option<String> = None;
+    let mut format: Option<(u32, usize)> = None;
+    let mut retry_wait = OUTPUT_RETRY_FIRST;
 
     let mut active_stream = match open_stream_on_device(
         &host,
@@ -1667,6 +1780,7 @@ fn run_mixer_owner(
         &ctrl_tx,
     ) {
         Ok((stream, out_rate, out_channels)) => {
+            format = Some((out_rate, out_channels));
             shared.mixer_available.store(true, Ordering::Relaxed);
             let _ = init_tx.send(MixerInit {
                 sample_rate: out_rate,
@@ -1687,7 +1801,16 @@ fn run_mixer_owner(
         }
     };
 
-    while let Ok(msg) = ctrl_rx.recv() {
+    loop {
+        let msg = if active_stream.is_some() {
+            ctrl_rx.recv().ok()
+        } else {
+            match ctrl_rx.recv_timeout(retry_wait) {
+                Err(mpsc::RecvTimeoutError::Timeout) => Some(MixerOwnerControl::RecoverStream),
+                other => other.ok(),
+            }
+        };
+        let Some(msg) = msg else { break };
         match msg {
             MixerOwnerControl::SwitchDevice { name, reply } => {
                 desired_device = name;
@@ -1702,6 +1825,9 @@ fn run_mixer_owner(
                 ) {
                     Ok((stream, rate, ch)) => {
                         active_stream = Some(stream);
+                        format = Some((rate, ch));
+                        retry_wait = OUTPUT_RETRY_FIRST;
+                        *shared.new_format.lock().unwrap() = None;
                         shared.mixer_available.store(true, Ordering::Relaxed);
                         let _ = reply.send(Ok((rate, ch)));
                     }
@@ -1714,7 +1840,11 @@ fn run_mixer_owner(
             MixerOwnerControl::RecoverStream => {
                 drop(active_stream.take());
                 let mut recovered = false;
-                for attempt in 0..5 {
+                for attempt in 0..if retry_wait == OUTPUT_RETRY_FIRST {
+                    5
+                } else {
+                    1
+                } {
                     if attempt > 0 {
                         std::thread::sleep(Duration::from_millis(350));
                     }
@@ -1725,10 +1855,15 @@ fn run_mixer_owner(
                         &recover_pending,
                         &ctrl_tx,
                     ) {
-                        Ok((stream, _rate, _ch)) => {
+                        Ok((stream, rate, ch)) => {
                             active_stream = Some(stream);
                             shared.mixer_available.store(true, Ordering::Relaxed);
                             recovered = true;
+                            if format.replace((rate, ch)) != Some((rate, ch)) {
+                                // What was decoded for the old format would play wrong.
+                                mixer_arc.lock().unwrap().drop_decks();
+                                *shared.new_format.lock().unwrap() = Some((rate, ch));
+                            }
                             eprintln!("[llm] Audio output stream recovered");
                             break;
                         }
@@ -1741,8 +1876,11 @@ fn run_mixer_owner(
                         }
                     }
                 }
-                if !recovered {
+                if recovered {
+                    retry_wait = OUTPUT_RETRY_FIRST;
+                } else {
                     shared.mixer_available.store(false, Ordering::Relaxed);
+                    retry_wait = (retry_wait * 2).min(OUTPUT_RETRY_MAX);
                 }
                 recover_pending.store(false, Ordering::Release);
             }
