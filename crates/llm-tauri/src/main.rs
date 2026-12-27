@@ -367,6 +367,7 @@ fn main() {
             commands::updater_check,
             commands::updater_open_release,
             commands::license_text,
+            commands::third_party_licenses,
             commands::open_source_page,
             commands::updater_download_and_install,
             commands::updater_install,

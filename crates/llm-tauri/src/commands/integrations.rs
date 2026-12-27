@@ -73,6 +73,12 @@ pub fn license_text() -> &'static str {
     include_str!("../../../../LICENSE-GPL-3.0")
 }
 
+/// The licenses of everything else the app contains, written by `packaging/licenses.py`.
+#[tauri::command]
+pub fn third_party_licenses() -> &'static str {
+    include_str!("../../../../THIRD-PARTY-LICENSES.txt")
+}
+
 /// Opens the source of the running version.
 #[tauri::command(async)]
 pub fn open_source_page(app: AppHandle) -> Value {

@@ -97,7 +97,8 @@ export function renderSettingsPage(deps) {
     downloadUpdate,
     installUpdate,
     openReleasePage,
-    openLicenseModal,
+    openLicenseText,
+    openThirdPartyLicenses,
     openSourcePage,
     lastfmStartAuth,
     lastfmCompleteAuth,
@@ -1136,7 +1137,7 @@ export function renderSettingsPage(deps) {
   licenseActions.style.display = 'inline-flex';
   licenseActions.style.gap = '6px';
   licenseActions.style.flexWrap = 'wrap';
-  for (const [label, onClick] of [['全文を表示', openLicenseModal], ['ソースコードを開く', openSourcePage]]) {
+  for (const [label, onClick] of [['全文を表示', openLicenseText], ['使っている部品', openThirdPartyLicenses], ['ソースコードを開く', openSourcePage]]) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'chip';

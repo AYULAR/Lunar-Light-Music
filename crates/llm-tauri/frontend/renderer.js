@@ -1332,13 +1332,13 @@ function applyKeyBindings(bindings) {
   refreshShortcutTooltips();
 }
 
-async function openLicenseModal() {
-  openModal('GNU General Public License v3.0');
+async function openLicenseModal(title, load) {
+  openModal(title);
   const text = document.createElement('div');
   text.className = 'license-text';
   text.textContent = '読み込み中…';
   els.modalBody.appendChild(text);
-  text.textContent = await window.lunar.licenseText().catch((err) => `読み込みに失敗しました: ${err}`);
+  text.textContent = await load().catch((err) => `読み込みに失敗しました: ${err}`);
 }
 
 function openShortcutsModal() {
@@ -1672,7 +1672,8 @@ function renderSettingsPage() {
     downloadUpdate: () => window.lunar.downloadUpdate(),
     installUpdate: () => window.lunar.installUpdate(),
     openReleasePage: () => window.lunar.openReleasePage(),
-    openLicenseModal,
+    openLicenseText: () => openLicenseModal('GNU General Public License v3.0', window.lunar.licenseText),
+    openThirdPartyLicenses: () => openLicenseModal('使っている部品のライセンス', window.lunar.thirdPartyLicenses),
     openSourcePage: () => window.lunar.openSourcePage(),
     lastfmStartAuth: () => window.lunar.lastfmStartAuth(),
     lastfmCompleteAuth: () => window.lunar.lastfmCompleteAuth(),

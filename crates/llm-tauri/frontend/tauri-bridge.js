@@ -135,6 +135,7 @@
     installUpdate: () => invoke('updater_install'),
     openReleasePage: () => invoke('updater_open_release'),
     licenseText: () => invoke('license_text'),
+    thirdPartyLicenses: () => invoke('third_party_licenses'),
     openSourcePage: () => invoke('open_source_page'),
     onUpdateState: (cb) => listenEvent('updater-state', cb),
 

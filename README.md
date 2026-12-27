@@ -300,9 +300,9 @@ node --test tests/frontend/*.test.mjs            # フロントエンド ユニ�
 
 ## ライセンス / License
 
-自作のソースコードは [MIT License](./LICENSE) です。配布するアプリは GPL-3.0 の [rustypipe](https://code.thetadev.de/ThetaDev/rustypipe) を組み込んでいるため、アプリ全体を [GNU General Public License v3.0](./LICENSE-GPL-3.0) の条件で配布します。各リリースのソースコードは、同じ番号の[タグ](https://github.com/AYULAR/Lunar-Light-Music/tags)にあります。
+自作のソースコードは [MIT License](./LICENSE) です。配布するアプリは GPL-3.0 の [rustypipe](https://code.thetadev.de/ThetaDev/rustypipe) を組み込んでいるため、アプリ全体を [GNU General Public License v3.0](./LICENSE-GPL-3.0) の条件で配布します。各リリースのソースコードは、同じ番号の[タグ](https://github.com/AYULAR/Lunar-Light-Music/tags)にあります。ほかの部品のライセンスは [THIRD-PARTY-LICENSES.txt](./THIRD-PARTY-LICENSES.txt) にまとめています。
 
-Our own source code is under the [MIT License](./LICENSE). The distributed app includes [rustypipe](https://code.thetadev.de/ThetaDev/rustypipe) (GPL-3.0), so the app as a whole is distributed under the [GNU General Public License v3.0](./LICENSE-GPL-3.0). The source of each release is at the [tag](https://github.com/AYULAR/Lunar-Light-Music/tags) with the same number.
+Our own source code is under the [MIT License](./LICENSE). The distributed app includes [rustypipe](https://code.thetadev.de/ThetaDev/rustypipe) (GPL-3.0), so the app as a whole is distributed under the [GNU General Public License v3.0](./LICENSE-GPL-3.0). The source of each release is at the [tag](https://github.com/AYULAR/Lunar-Light-Music/tags) with the same number. The licenses of the other components are in [THIRD-PARTY-LICENSES.txt](./THIRD-PARTY-LICENSES.txt).
 
 ## 免責事項 / Disclaimer
 
