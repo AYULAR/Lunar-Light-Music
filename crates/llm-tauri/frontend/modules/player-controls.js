@@ -472,8 +472,8 @@ export function createPlayerControls(deps) {
     });
 
     els.abLoopBtn.addEventListener('click', () => onABLoopClicked());
-    els.pitchBtn.addEventListener('click', () => openPitchModal());
-    els.sleepBtn.addEventListener('click', openSleepModal);
+    els.pitchBtn.addEventListener('click', () => { togglePlayerMoreMenu(false); openPitchModal(); });
+    els.sleepBtn.addEventListener('click', () => { togglePlayerMoreMenu(false); openSleepModal(); });
 
     setInterval(() => {
       if (document.hidden) return;
