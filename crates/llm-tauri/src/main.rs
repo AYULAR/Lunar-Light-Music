@@ -366,6 +366,8 @@ fn main() {
             commands::updater_get_state,
             commands::updater_check,
             commands::updater_open_release,
+            commands::license_text,
+            commands::open_source_page,
             commands::updater_download_and_install,
             commands::updater_install,
             commands::lastfm_status,

@@ -1331,6 +1331,16 @@ function applyKeyBindings(bindings) {
   keyBindings = (bindings && typeof bindings === 'object') ? bindings : {};
   refreshShortcutTooltips();
 }
+
+async function openLicenseModal() {
+  openModal('GNU General Public License v3.0');
+  const text = document.createElement('div');
+  text.className = 'license-text';
+  text.textContent = '読み込み中…';
+  els.modalBody.appendChild(text);
+  text.textContent = await window.lunar.licenseText().catch((err) => `読み込みに失敗しました: ${err}`);
+}
+
 function openShortcutsModal() {
   openModal('キーボードショートカット');
   shortcutsModalOpen = true;
@@ -1662,6 +1672,8 @@ function renderSettingsPage() {
     downloadUpdate: () => window.lunar.downloadUpdate(),
     installUpdate: () => window.lunar.installUpdate(),
     openReleasePage: () => window.lunar.openReleasePage(),
+    openLicenseModal,
+    openSourcePage: () => window.lunar.openSourcePage(),
     lastfmStartAuth: () => window.lunar.lastfmStartAuth(),
     lastfmCompleteAuth: () => window.lunar.lastfmCompleteAuth(),
     lastfmDisconnect: () => window.lunar.lastfmDisconnect(),

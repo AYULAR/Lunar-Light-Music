@@ -134,6 +134,8 @@
     downloadUpdate: () => invoke('updater_download_and_install'),
     installUpdate: () => invoke('updater_install'),
     openReleasePage: () => invoke('updater_open_release'),
+    licenseText: () => invoke('license_text'),
+    openSourcePage: () => invoke('open_source_page'),
     onUpdateState: (cb) => listenEvent('updater-state', cb),
 
     lastfmStartAuth: () => invoke('lastfm_auth_start'),

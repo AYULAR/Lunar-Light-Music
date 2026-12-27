@@ -67,6 +67,23 @@ pub fn updater_open_release(app: AppHandle, state: State<'_, Arc<TauriAppState>>
     json!({ "ok": opened, "url": url })
 }
 
+/// The license the app is distributed under: it contains `rustypipe`, which is GPL-3.0.
+#[tauri::command]
+pub fn license_text() -> &'static str {
+    include_str!("../../../../LICENSE-GPL-3.0")
+}
+
+/// Opens the source of the running version.
+#[tauri::command(async)]
+pub fn open_source_page(app: AppHandle) -> Value {
+    use tauri_plugin_opener::OpenerExt;
+    let url = concat!(
+        "https://github.com/AYULAR/Lunar-Light-Music/tree/v",
+        env!("CARGO_PKG_VERSION")
+    );
+    json!({ "ok": app.opener().open_url(url, None::<&str>).is_ok() })
+}
+
 pub(crate) fn emit_updater_state(app: &AppHandle, state: &TauriAppState) {
     let u = state.updater.state();
     let sig = (

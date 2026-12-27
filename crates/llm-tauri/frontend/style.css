@@ -1008,6 +1008,7 @@ body:not(.playing) .q-eq i { transition: transform .4s ease-out; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .modal-head h3 { margin: 0; font-size: 17px; }
 .modal-body { display: flex; flex-direction: column; gap: 10px; }
+.license-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.6; color: var(--sub); user-select: text; }
 .modal-field label { display: block; font-size: 12.5px; color: var(--sub); margin-bottom: 5px; }
 .modal-field input[type="text"], .modal-field textarea, .modal-field select {
   width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 12px;

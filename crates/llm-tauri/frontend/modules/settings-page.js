@@ -97,6 +97,8 @@ export function renderSettingsPage(deps) {
     downloadUpdate,
     installUpdate,
     openReleasePage,
+    openLicenseModal,
+    openSourcePage,
     lastfmStartAuth,
     lastfmCompleteAuth,
     lastfmDisconnect,
@@ -1127,4 +1129,20 @@ export function renderSettingsPage(deps) {
     });
     wvRow.append(openWvBtn, syncWvBtn);
   }
+
+  const licenseGroup = group('ライセンス');
+  const licenseRow = row(licenseGroup, 'このアプリは GPL-3.0 で配布しています。自作のソースコードは MIT License です。');
+  const licenseActions = document.createElement('span');
+  licenseActions.style.display = 'inline-flex';
+  licenseActions.style.gap = '6px';
+  licenseActions.style.flexWrap = 'wrap';
+  for (const [label, onClick] of [['全文を表示', openLicenseModal], ['ソースコードを開く', openSourcePage]]) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'chip';
+    btn.textContent = label;
+    btn.addEventListener('click', () => { Promise.resolve(onClick()).catch(() => {}); });
+    licenseActions.appendChild(btn);
+  }
+  licenseRow.appendChild(licenseActions);
 }

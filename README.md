@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/AYULAR/Lunar-Light-Music/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/AYULAR/Lunar-Light-Music?style=flat-square"></a>
   <a href="https://github.com/AYULAR/Lunar-Light-Music/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/AYULAR/Lunar-Light-Music/ci.yml?branch=main&style=flat-square&label=CI"></a>
-  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
+  <img alt="License: GPL-3.0 (app) / MIT (source)" src="https://img.shields.io/badge/license-GPL--3.0%20%28app%29%20%2F%20MIT%20%28source%29-blue?style=flat-square">
   <img alt="Platforms: Windows / macOS / Linux" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square">
   <img alt="Built with Rust + Tauri" src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri-orange?style=flat-square">
 </p>
@@ -300,7 +300,9 @@ node --test tests/frontend/*.test.mjs            # フロントエンド ユニ�
 
 ## ライセンス / License
 
-[MIT License](./LICENSE)
+自作のソースコードは [MIT License](./LICENSE) です。配布するアプリは GPL-3.0 の [rustypipe](https://code.thetadev.de/ThetaDev/rustypipe) を組み込んでいるため、アプリ全体を [GNU General Public License v3.0](./LICENSE-GPL-3.0) の条件で配布します。各リリースのソースコードは、同じ番号の[タグ](https://github.com/AYULAR/Lunar-Light-Music/tags)にあります。
+
+Our own source code is under the [MIT License](./LICENSE). The distributed app includes [rustypipe](https://code.thetadev.de/ThetaDev/rustypipe) (GPL-3.0), so the app as a whole is distributed under the [GNU General Public License v3.0](./LICENSE-GPL-3.0). The source of each release is at the [tag](https://github.com/AYULAR/Lunar-Light-Music/tags) with the same number.
 
 ## 免責事項 / Disclaimer
 
