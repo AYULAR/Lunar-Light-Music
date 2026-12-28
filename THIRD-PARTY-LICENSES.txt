@@ -2,7 +2,7 @@ Third-party software in Lunar Light Music
 
 Programs shipped next to the app and run as separate programs:
 yt-dlp: source code under the Unlicense; the bundled executable contains GPL-3.0-or-later parts. https://github.com/yt-dlp/yt-dlp
-FFmpeg: built with GPL parts, under the GNU General Public License. https://ffmpeg.org/ (Windows build: https://www.gyan.dev/ffmpeg/builds/ , Linux: the Ubuntu 22.04 package, macOS: the Homebrew formula)
+FFmpeg: https://ffmpeg.org/ On Windows built with GPL parts, under the GNU General Public License (https://www.gyan.dev/ffmpeg/builds/). On Linux and macOS under the GNU Lesser General Public License 2.1 or later, with LAME (https://lame.sourceforge.io/ , LGPL); packaging/ffmpeg.sh of the app's source code names their source files and builds them
 
 The Linux AppImage also contains shared libraries from Ubuntu 22.04, such as GTK and WebKitGTK (mostly LGPL). Their source and license texts are at https://packages.ubuntu.com/
 

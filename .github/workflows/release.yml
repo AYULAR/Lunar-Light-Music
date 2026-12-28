@@ -76,11 +76,12 @@ jobs:
             libfontconfig1-dev \
             libxkbcommon-x11-0 \
             pkg-config \
-            ffmpeg
+            nasm \
+            zlib1g-dev
 
       - name: Install macOS dependencies
         if: matrix.os == 'macos-latest'
-        run: brew install opus pkg-config ffmpeg
+        run: brew install opus pkg-config
 
       - name: Name the version
         shell: bash
@@ -90,6 +91,19 @@ jobs:
             echo "The tag $GITHUB_REF_NAME does not fit version $VERSION"; exit 1
           fi
           echo "TAG=v$VERSION" >> "$GITHUB_ENV"
+
+      # The ffmpeg of apt and Homebrew does not start without their libraries.
+      - name: Look for the ffmpeg made before
+        if: runner.os != 'Windows'
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: crates/llm-desktop/resources/yt-dlp/ffmpeg
+          key: ffmpeg-${{ matrix.os }}-${{ hashFiles('packaging/ffmpeg.sh') }}
+
+      - name: Build ffmpeg
+        if: runner.os != 'Windows' && steps.ffmpeg.outputs.cache-hit != 'true'
+        run: packaging/ffmpeg.sh crates/llm-desktop/resources/yt-dlp/ffmpeg
 
       - name: Fetch bundled yt-dlp / ffmpeg
         shell: bash
@@ -114,14 +128,11 @@ jobs:
               "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/${{ matrix.yt_dlp_asset }}" \
               -o "crates/llm-desktop/resources/yt-dlp/${{ matrix.yt_dlp_name }}"
             verify_sha256 "crates/llm-desktop/resources/yt-dlp/${{ matrix.yt_dlp_name }}" "$YTDLP_LINUX_SHA256"
-            # ffmpeg for Linux/macOS comes from the build image (apt/brew), not a download.
-            cp "$(which ffmpeg)" crates/llm-desktop/resources/yt-dlp/ffmpeg
           else
             curl -L --fail --retry 5 --retry-delay 3 --retry-all-errors \
               "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/${{ matrix.yt_dlp_asset }}" \
               -o "crates/llm-desktop/resources/yt-dlp/${{ matrix.yt_dlp_name }}"
             verify_sha256 "crates/llm-desktop/resources/yt-dlp/${{ matrix.yt_dlp_name }}" "$YTDLP_MACOS_SHA256"
-            cp "$(brew --prefix ffmpeg)/bin/ffmpeg" crates/llm-desktop/resources/yt-dlp/ffmpeg
           fi
           chmod +x crates/llm-desktop/resources/yt-dlp/* || true
           ls -la crates/llm-desktop/resources/yt-dlp
