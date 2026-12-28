@@ -139,7 +139,8 @@ impl App {
         self.s().set_page_title("統計".into());
         let turn = self.pages.borrow().turn();
         let back = self.back.clone();
-        let r = range(&self.s().get_stat_range());
+        let key = self.s().get_stat_range();
+        let r = range(&key);
         self.back.rt.spawn_blocking(move || {
             let stats = back
                 .db
@@ -147,7 +148,7 @@ impl App {
                 .map(|d| d.query_stats(r))
                 .unwrap_or(Ok(Default::default()));
             on_ui(move |app| {
-                if app.pages.borrow().turn() != turn {
+                if app.pages.borrow().turn() != turn || app.s().get_stat_range() != key {
                     return;
                 }
                 app.s().set_page_loading(false);

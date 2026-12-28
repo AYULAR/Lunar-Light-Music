@@ -358,7 +358,11 @@ fn tmp_path_for(path: &Path) -> PathBuf {
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = tmp_path_for(path);
-    fs::write(&tmp, bytes).map_err(|e| format!("Failed to write {:?}: {}", tmp, e))?;
+    fs::write(&tmp, bytes).map_err(|e| {
+        // Half a file helps nobody, least of all on a full disk.
+        let _ = fs::remove_file(&tmp);
+        format!("Failed to write {:?}: {}", tmp, e)
+    })?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("Failed to rename {:?} -> {:?}: {}", tmp, path, e)

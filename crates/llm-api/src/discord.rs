@@ -257,6 +257,33 @@ impl DiscordRpcClient {
     }
 }
 
+/// Waits before another try. The player tells its state twice a second, which is no reason
+/// to try sooner; only being switched off or given another id is. False when the player is
+/// gone.
+#[cfg(unix)]
+async fn wait_to_retry(
+    rx: &mut watch::Receiver<DesiredPresence>,
+    secs: u64,
+    client_id: &str,
+) -> bool {
+    let end = tokio::time::sleep(Duration::from_secs(secs));
+    tokio::pin!(end);
+    loop {
+        tokio::select! {
+            _ = &mut end => return true,
+            res = rx.changed() => {
+                if res.is_err() {
+                    return false;
+                }
+                let now = rx.borrow_and_update();
+                if !now.enabled || now.client_id != client_id {
+                    return true;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 async fn discord_worker_loop(
     mut rx: watch::Receiver<DesiredPresence>,
@@ -283,11 +310,8 @@ async fn discord_worker_loop(
 
         let Some(mut stream) = connected else {
             set_status(&status, "Discord 未検出 (待機中)");
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(10)) => {}
-                res = rx.changed() => {
-                    if res.is_err() { break; }
-                }
+            if !wait_to_retry(&mut rx, 10, &desired.client_id).await {
+                break;
             }
             continue;
         };
@@ -295,54 +319,44 @@ async fn discord_worker_loop(
         let handshake = encode_discord_frame(0, &json!({ "v": 1, "client_id": desired.client_id }));
         if stream.write_all(&handshake).await.is_err() {
             set_status(&status, "ハンドシェイク失敗");
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                res = rx.changed() => {
-                    if res.is_err() { break; }
-                }
+            if !wait_to_retry(&mut rx, 5, &desired.client_id).await {
+                break;
             }
             continue;
         }
 
         // Read handshake response frame
         let mut head = [0u8; 8];
-        if tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut head))
-            .await
-            .is_err()
-        {
+        // An answer that breaks off is no connection either.
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut head)).await,
+            Ok(Ok(_))
+        ) {
             set_status(&status, "応答タイムアウト");
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                res = rx.changed() => {
-                    if res.is_err() { break; }
-                }
+            if !wait_to_retry(&mut rx, 5, &desired.client_id).await {
+                break;
             }
             continue;
         }
         let raw_len = i32::from_le_bytes([head[4], head[5], head[6], head[7]]);
         if !(0..=1_048_576).contains(&raw_len) {
             set_status(&status, "プロトコルエラー");
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                res = rx.changed() => {
-                    if res.is_err() { break; }
-                }
+            if !wait_to_retry(&mut rx, 5, &desired.client_id).await {
+                break;
             }
             continue;
         }
         let len = raw_len as usize;
         let mut payload = vec![0u8; len];
         if len > 0
-            && tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut payload))
-                .await
-                .is_err()
+            && !matches!(
+                tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut payload)).await,
+                Ok(Ok(_))
+            )
         {
             set_status(&status, "応答タイムアウト");
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                res = rx.changed() => {
-                    if res.is_err() { break; }
-                }
+            if !wait_to_retry(&mut rx, 5, &desired.client_id).await {
+                break;
             }
             continue;
         }
@@ -427,13 +441,9 @@ async fn discord_worker_loop(
         }
 
         reader_task.abort();
-        if rx.borrow().enabled {
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                res = rx.changed() => {
-                    if res.is_err() { break; }
-                }
-            }
+        let on = rx.borrow().enabled;
+        if on && !wait_to_retry(&mut rx, 5, &desired.client_id).await {
+            break;
         }
     }
 }

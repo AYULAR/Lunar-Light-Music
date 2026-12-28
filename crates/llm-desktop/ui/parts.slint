@@ -6,6 +6,8 @@ export struct Part { text: string, kind: string, id: string }
 
 export struct Item {
     id: string,
+    // Tells apart the entries of a playlist that are the same song.
+    place: string,
     kind: string,
     title: string,
     sub: string,
@@ -282,6 +284,8 @@ export global S {
     in property <length> menu-y;
     callback open-menu(Item, int, length, length);
     callback pick-menu(int);
+    // Takes a song out of the history page.
+    callback drop-played(Item);
     callback open-part(Part);
     in property <bool> next-open;
     in property <string> next-title;

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -173,7 +172,8 @@ impl LastfmController {
         Ok(json)
     }
 
-    /// Starts Last.fm desktop auth, opens browser, and stores pending token.
+    /// Starts Last.fm desktop auth and stores the pending token. `on_done` gets the page to
+    /// open in the browser.
     pub fn start_auth(
         &self,
         rt: &Handle,
@@ -217,18 +217,6 @@ impl LastfmController {
                         "https://www.last.fm/api/auth/?api_key={}&token={}",
                         key, token
                     );
-                    #[cfg(target_os = "linux")]
-                    let _ = Command::new("xdg-open").arg(&url).spawn();
-                    #[cfg(target_os = "macos")]
-                    let _ = Command::new("open").arg(&url).spawn();
-                    #[cfg(target_os = "windows")]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        let _ = Command::new("cmd")
-                            .args(["/C", "start", "", &url])
-                            .creation_flags(0x0800_0000)
-                            .spawn();
-                    }
                     *on_done.lock().unwrap() = Some(Ok(url));
                 }
                 Err(err) => {

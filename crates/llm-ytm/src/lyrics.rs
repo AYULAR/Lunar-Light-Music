@@ -258,8 +258,9 @@ pub(crate) async fn search_lrclib(
 }
 
 /// The timed lyrics from a search that fit this recording best, and whether they are for
-/// one of the same length; only the words when the lengths are far apart. A song is there many times over: the album's, the video's with
-/// its longer opening, live ones. Each has times of its own.
+/// one of the same length; only the words when the lengths are far apart. A song is there
+/// many times over: the album's, the video's with its longer opening, live ones. Each has
+/// times of its own.
 pub(crate) fn pick_recording(
     songs: &[LrcLibSong],
     title: &str,

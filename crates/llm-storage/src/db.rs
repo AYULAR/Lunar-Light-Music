@@ -91,6 +91,12 @@ impl SqliteStore {
                 liked_at INTEGER NOT NULL
             );
 
+            -- Songs taken out of the list of recent ones; the statistics keep their plays.
+            CREATE TABLE IF NOT EXISTS hidden_plays (
+                video_id TEXT PRIMARY KEY,
+                up_to_id INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS lyrics_cache (
                 video_id TEXT PRIMARY KEY,
                 synced_json TEXT NOT NULL,
@@ -443,6 +449,19 @@ impl SqliteStore {
         })
     }
 
+    /// Takes a song out of [`Self::recent_tracks`] until it is played again. Its plays stay
+    /// in the statistics.
+    pub fn hide_played(&self, video_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO hidden_plays (video_id, up_to_id)
+             SELECT video_id, MAX(id) FROM play_history WHERE video_id = ?1 GROUP BY video_id",
+            params![video_id],
+        )
+        .map_err(|e| format!("Failed to hide a play: {}", e))?;
+        Ok(())
+    }
+
     /// Tracks played most recently first, each once, with how often they were played.
     pub fn recent_tracks(&self, limit: usize) -> Result<Vec<PlayedTrack>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -453,6 +472,9 @@ impl SqliteStore {
                         COUNT(*), MAX(played_at)
                  FROM play_history
                  GROUP BY video_id
+                 HAVING MAX(id) > COALESCE(
+                     (SELECT up_to_id FROM hidden_plays h
+                      WHERE h.video_id = play_history.video_id), 0)
                  ORDER BY MAX(played_at) DESC, MAX(id) DESC
                  LIMIT ?1",
             )
@@ -480,7 +502,7 @@ impl SqliteStore {
     /// Clears all recorded play history.
     pub fn clear_stats(&self) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM play_history", [])
+        conn.execute_batch("DELETE FROM play_history; DELETE FROM hidden_plays;")
             .map_err(|e| format!("Failed to clear play_history: {}", e))?;
         Ok(())
     }
@@ -502,7 +524,7 @@ impl SqliteStore {
         .clamp(-60_000, 60_000)
     }
 
-    /// Persists the per-track lyrics timing offset in milliseconds (clamped to ±5000 ms).
+    /// Persists the per-track lyrics timing offset in milliseconds (clamped to ±1 minute).
     pub fn set_lyrics_offset_ms(&self, video_id: &str, offset_ms: i64) -> Result<(), String> {
         let clamped = offset_ms.clamp(-60_000, 60_000);
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -702,6 +724,40 @@ mod tests {
         let empty = store.query_stats(StatsRange::All).unwrap();
         assert_eq!(empty.total_plays, 0);
 
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_hidden_song_comes_back_when_it_is_played_again() {
+        let path = test_db_path("hidden");
+        let _ = fs::remove_file(&path);
+        let store = SqliteStore::with_path(path.clone()).unwrap();
+        let song = |id: &str| Track {
+            id: id.into(),
+            title: id.into(),
+            artists: vec!["Artist".into()],
+            artist_id: None,
+            album: None,
+            album_id: None,
+            duration_secs: None,
+            thumbnail_url: None,
+        };
+        let recent = || -> Vec<String> {
+            let all = store.recent_tracks(10).unwrap();
+            all.into_iter().map(|p| p.track.id).collect()
+        };
+        for id in ["a", "b", "a"] {
+            store.record_play(&song(id), 60).unwrap();
+        }
+        assert_eq!(recent(), ["a", "b"]);
+        store.hide_played("a").unwrap();
+        store.hide_played("never played").unwrap();
+        assert_eq!(recent(), ["b"]);
+        assert_eq!(store.query_stats(StatsRange::All).unwrap().total_plays, 3);
+        store.record_play(&song("a"), 60).unwrap();
+        assert_eq!(recent(), ["a", "b"]);
+        store.hide_played("a").unwrap();
+        assert_eq!(recent(), ["b"]);
         let _ = fs::remove_file(&path);
     }
 

@@ -20,6 +20,8 @@ pub const DEFAULT_CATEGORIES: [&str; 4] = ["music_offtopic", "sponsor", "intro",
 
 const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const CACHE_MAX_ENTRIES: usize = 200;
+/// How long to leave the server alone after it could not be asked.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// Computes the 4-hex-char SHA-256 prefix for SponsorBlock's hash-prefix lookup API.
 pub fn hash_prefix(video_id: &str) -> String {
@@ -255,21 +257,25 @@ impl SponsorBlockClient {
                 "https://sponsor.ajay.app/api/skipSegments/{}?categories={}",
                 prefix, encoded_cats
             );
-            let segments = match http
+            // Nothing at all is an answer too; no answer is asked for again later.
+            let answer = match http
                 .get(&url)
                 .header("Accept", "application/json")
                 .send()
                 .await
             {
-                Ok(resp) if resp.status().as_u16() == 404 => Vec::new(),
-                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                    Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                        Ok(json) => parse_hash_prefix_response(&json, &video_id, &cats),
-                        Err(_) => Vec::new(),
-                    },
-                    Err(_) => Vec::new(),
-                },
-                _ => Vec::new(),
+                Ok(resp) if resp.status().as_u16() == 404 => Some(Vec::new()),
+                Ok(resp) if resp.status().is_success() => resp
+                    .json::<Value>()
+                    .await
+                    .ok()
+                    .map(|json| parse_hash_prefix_response(&json, &video_id, &cats)),
+                _ => None,
+            };
+            let Some(segments) = answer else {
+                tokio::time::sleep(RETRY_AFTER).await;
+                inflight.lock().unwrap().remove(&key);
+                return;
             };
 
             {

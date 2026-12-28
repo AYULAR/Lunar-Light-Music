@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::cache::atomic_write;
 
 pub const MAX_SAVED_QUEUE_ITEMS: usize = 500;
+/// How many of them may have been played already, when there are more.
+const SAVED_BEFORE: usize = 100;
 
 /// Persisted snapshot of the last playback session for restoring on launch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,12 +71,17 @@ impl PlaybackStateStore {
         }
         let mut trimmed = state.clone();
         if trimmed.queue.len() > MAX_SAVED_QUEUE_ITEMS {
+            // The part around the song that plays, with a little of what came before.
+            let now = trimmed.queue_index.unwrap_or(0);
+            let first = now
+                .saturating_sub(SAVED_BEFORE)
+                .min(trimmed.queue.len() - MAX_SAVED_QUEUE_ITEMS);
+            trimmed.queue.drain(..first);
             trimmed.queue.truncate(MAX_SAVED_QUEUE_ITEMS);
-            if let Some(idx) = trimmed.queue_index {
-                if idx >= trimmed.queue.len() {
-                    trimmed.queue_index = None;
-                }
-            }
+            trimmed.queue_index = trimmed
+                .queue_index
+                .map(|i| i - first)
+                .filter(|i| *i < trimmed.queue.len());
         }
         let json = serde_json::to_vec_pretty(&trimmed)
             .map_err(|e| format!("Failed to serialize playback state: {}", e))?;
@@ -137,6 +144,18 @@ mod tests {
         assert!(loaded.shuffle);
         assert_eq!(loaded.repeat, RepeatMode::All);
         assert_eq!(loaded.playlist_id.as_deref(), Some("PL123"));
+
+        // Far into a long playlist the song that plays is kept with what follows it.
+        let far: Vec<Track> = (0..1200).map(|i| mk_track(&format!("v{i}"))).collect();
+        for (at, before) in [(700, 100), (1199, 499)] {
+            let mut saved = saved.clone();
+            (saved.queue, saved.queue_index) = (far.clone(), Some(at));
+            store.save(&saved).unwrap();
+            let loaded = store.load().unwrap();
+            assert_eq!(loaded.queue.len(), MAX_SAVED_QUEUE_ITEMS);
+            assert_eq!(loaded.queue_index, Some(before));
+            assert_eq!(loaded.queue[before].id, format!("v{at}"));
+        }
 
         store.clear();
         assert!(store.load().is_none());

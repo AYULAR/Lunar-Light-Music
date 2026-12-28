@@ -300,10 +300,7 @@ impl App {
             }
             ApiCommand::QueueJump(i) => self.play_at(i),
             ApiCommand::QueueClear => self.queue_clear(),
-            ApiCommand::QueueMove { rel_from, rel_to } => {
-                let first = self.queue.borrow().current_index.map_or(0, |i| i + 1);
-                self.queue_move(first + rel_from, first + rel_to);
-            }
+            ApiCommand::QueueMove { from, to } => self.queue_move(from, to),
             ApiCommand::QueueRemove(i) => self.queue_remove(i),
             ApiCommand::SetFullscreen(_) | ApiCommand::Focus => {}
         }
@@ -814,7 +811,9 @@ impl App {
         if let Some(c) = &self.back.cache {
             c.set_max_bytes(next.audio_cache_max_mb << 20);
         }
+        let volume = next.volume;
         self.change(|s| *s = next);
+        self.set_volume(volume);
         let back = self.back.clone();
         self.back.rt.spawn_blocking(move || {
             if let Some(e) = &back.engine {

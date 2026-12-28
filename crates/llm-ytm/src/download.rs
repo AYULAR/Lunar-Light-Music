@@ -340,30 +340,6 @@ fn parse_ytdlp_progress(line: &str) -> Option<f32> {
     num_str.parse::<f32>().ok().map(|v| v.clamp(0.0, 100.0))
 }
 
-/// Parses destination file path lines emitted by `yt-dlp`.
-pub fn parse_ytdlp_destination(line: &str) -> Option<PathBuf> {
-    let trimmed = line.trim();
-    if let Some(rest) = trimmed.strip_prefix("[ExtractAudio] Destination:") {
-        let p = rest.trim();
-        if !p.is_empty() {
-            return Some(PathBuf::from(p));
-        }
-    }
-    if let Some(rest) = trimmed.strip_prefix("[Merger] Merging formats into \"") {
-        let p = rest.trim_end_matches('"').trim();
-        if !p.is_empty() {
-            return Some(PathBuf::from(p));
-        }
-    }
-    if let Some(rest) = trimmed.strip_prefix("[download] Destination:") {
-        let p = rest.trim();
-        if !p.is_empty() {
-            return Some(PathBuf::from(p));
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,19 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_ytdlp_destination_and_default_dir() {
-        assert_eq!(
-            parse_ytdlp_destination("[ExtractAudio] Destination: /tmp/music/song.mp3"),
-            Some(PathBuf::from("/tmp/music/song.mp3"))
-        );
-        assert_eq!(
-            parse_ytdlp_destination("[Merger] Merging formats into \"/tmp/music/song.webm\""),
-            Some(PathBuf::from("/tmp/music/song.webm"))
-        );
-        assert_eq!(
-            parse_ytdlp_destination("[download] Destination: /tmp/music/raw.m4a"),
-            Some(PathBuf::from("/tmp/music/raw.m4a"))
-        );
+    fn an_empty_folder_setting_means_the_default() {
         assert_eq!(resolve_download_dir(""), default_download_dir());
         assert_eq!(
             resolve_download_dir("/custom/music"),

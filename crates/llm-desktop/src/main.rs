@@ -94,6 +94,7 @@ struct Back {
 }
 
 /// Where the home page goes on.
+#[derive(Clone)]
 enum More {
     Guest(GuestContinuation),
     Own(String),
@@ -141,6 +142,8 @@ struct App {
     lyrics: RefCell<panel::Lyrics>,
     lyric_lines: Rc<VecModel<LyricLine>>,
     panel_timer: Timer,
+    /// The rows of the queue in view: the first one and how many.
+    queue_seen: Cell<(usize, usize)>,
     demo_position: f64,
     /// Counts what was asked for the home page.
     home_turn: Cell<u64>,
@@ -440,7 +443,7 @@ impl App {
             let url = if key == ModelKey::Queue {
                 self.queue_thumb(i)
             } else {
-                self.known(&id)
+                self.known(&item)
                     .map(|v| text(&v, "thumbnail").to_string())
                     .unwrap_or_default()
             };
@@ -602,6 +605,7 @@ impl App {
         let turn = self.home_turn.get();
         let back = self.back.clone();
         self.back.rt.spawn(async move {
+            let again = next.clone();
             let got = match (next, &back.ytm, back.client()) {
                 (More::Guest(next), Some(ytm), _) => ytm
                     .fetch_guest_home(Some(&next))
@@ -613,14 +617,24 @@ impl App {
                     .map(|(s, n)| (s, n.map(More::Own))),
                 _ => Err(String::new()),
             };
+            if got.is_err() {
+                // Scrolling on tries again, but not all the time.
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
             on_ui(move |app| {
                 app.loading_more.set(false);
                 if app.home_turn.get() != turn {
                     return;
                 }
-                if let Ok((sections, next)) = got {
-                    *app.more.borrow_mut() = next;
-                    app.add_sections(&home_feed::with_straplines(sections, &app.back.account()));
+                match got {
+                    Ok((sections, next)) => {
+                        *app.more.borrow_mut() = next;
+                        app.add_sections(&home_feed::with_straplines(
+                            sections,
+                            &app.back.account(),
+                        ));
+                    }
+                    Err(_) => *app.more.borrow_mut() = Some(again),
                 }
             });
         });
@@ -629,7 +643,7 @@ impl App {
     // ---- playback ----
 
     fn open(self: &Rc<Self>, item: Item) {
-        if let Some(v) = self.known(&item.id) {
+        if let Some(v) = self.known(&item) {
             self.open_value(&v);
         }
     }
@@ -1645,6 +1659,7 @@ impl App {
         on!(on_form_delete, |me| me.form_delete());
         on!(on_modal_yes, |me| me.modal_yes());
         on!(on_set_range, |me, k| me.set_range(&k));
+        on!(on_drop_played, |me, item| me.drop_played(&item.id));
         on!(on_clear_stats, |me| me.ask_clear_stats());
         on!(on_stat_track, |me, i| me.play_top(i as usize));
         on!(on_stat_artist, |me, i| me.search_top(i as usize));
@@ -1677,6 +1692,8 @@ impl App {
             });
         });
         on!(on_want_queue, |me, first, count| {
+            me.queue_seen
+                .set((first.max(0) as usize, count.max(0) as usize));
             let me = me.clone();
             Timer::single_shot(Duration::ZERO, move || {
                 me.want(
@@ -2083,6 +2100,7 @@ fn main() {
         lyrics: RefCell::default(),
         lyric_lines: Rc::new(VecModel::default()),
         panel_timer: Timer::default(),
+        queue_seen: Cell::default(),
         demo_position: 31.,
         home_turn: Cell::new(0),
         home_page: Default::default(),

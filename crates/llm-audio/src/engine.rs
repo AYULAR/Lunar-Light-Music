@@ -740,6 +740,37 @@ impl AudioEngine {
         }
     }
 
+    /// Gives the mixer a new deck, and back the end that the decoder fills.
+    fn start_deck(
+        cmd_prod: &Mutex<HeapProd<MixerCommand>>,
+        out_rate: u32,
+        out_channels: usize,
+        metrics: &Arc<DeckMetrics>,
+        crossfade_frames: u64,
+    ) -> HeapProd<f32> {
+        let samples =
+            ((out_rate as usize * out_channels * RING_BUFFER_MS) / 1000).max(out_channels * 2048);
+        let (prod, cons) = HeapRb::<f32>::new(samples).split();
+        let _ = cmd_prod.lock().unwrap().try_push(MixerCommand::StartDeck {
+            cons,
+            metrics: Arc::clone(metrics),
+            crossfade_frames,
+        });
+        prod
+    }
+
+    /// Says how the decoder came to its end, unless it was told to stop.
+    fn deck_done(state: &Mutex<EngineState>, session_id: u64, metrics: &DeckMetrics) {
+        if metrics.quit.load(Ordering::Relaxed) {
+            return;
+        }
+        let error = metrics.decode_error.lock().unwrap().clone();
+        let mut st = state.lock().unwrap();
+        if st.session.as_ref().map(|s| s.session_id) == Some(session_id) {
+            st.status = error.map_or(PlaybackStatus::Ended, PlaybackStatus::Error);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn start_cached_file_session(
         state_arc: &Arc<Mutex<EngineState>>,
@@ -773,18 +804,7 @@ impl AudioEngine {
             (metrics, xf)
         };
 
-        let rb_samples =
-            ((out_rate as usize * out_channels * RING_BUFFER_MS) / 1000).max(out_channels * 2048);
-        let rb = HeapRb::<f32>::new(rb_samples);
-        let (prod, cons) = rb.split();
-        {
-            let mut cp = cmd_prod.lock().unwrap();
-            let _ = cp.try_push(MixerCommand::StartDeck {
-                cons,
-                metrics: Arc::clone(&metrics),
-                crossfade_frames,
-            });
-        }
+        let prod = Self::start_deck(cmd_prod, out_rate, out_channels, &metrics, crossfade_frames);
 
         let dec_metrics = Arc::clone(&metrics);
         let state_for_dec = Arc::clone(state_arc);
@@ -818,16 +838,7 @@ impl AudioEngine {
                 shared_for_dec,
             );
 
-            if let Some(err) = dec_metrics.decode_error.lock().unwrap().clone() {
-                if !dec_metrics.quit.load(Ordering::Relaxed) {
-                    Self::set_session_error(&state_for_dec, session_id, err);
-                }
-            } else if !dec_metrics.quit.load(Ordering::Relaxed) {
-                let mut st = state_for_dec.lock().unwrap();
-                if st.session.as_ref().map(|s| s.session_id) == Some(session_id) {
-                    st.status = PlaybackStatus::Ended;
-                }
-            }
+            Self::deck_done(&state_for_dec, session_id, &dec_metrics);
         });
 
         let mut st = state_arc.lock().unwrap();
@@ -995,18 +1006,7 @@ impl AudioEngine {
             }
         });
 
-        let rb_samples =
-            ((out_rate as usize * out_channels * RING_BUFFER_MS) / 1000).max(out_channels * 2048);
-        let rb = HeapRb::<f32>::new(rb_samples);
-        let (prod, cons) = rb.split();
-        {
-            let mut cp = cmd_prod.lock().unwrap();
-            let _ = cp.try_push(MixerCommand::StartDeck {
-                cons,
-                metrics: Arc::clone(&metrics),
-                crossfade_frames,
-            });
-        }
+        let prod = Self::start_deck(cmd_prod, out_rate, out_channels, &metrics, crossfade_frames);
 
         let dec_cache = Arc::clone(&cache);
         let dec_metrics = Arc::clone(&metrics);
@@ -1055,16 +1055,7 @@ impl AudioEngine {
                 shared_for_dec,
             );
 
-            if let Some(err) = dec_metrics.decode_error.lock().unwrap().clone() {
-                if !dec_metrics.quit.load(Ordering::Relaxed) {
-                    Self::set_session_error(&state_for_dec, session_id, err);
-                }
-            } else if !dec_metrics.quit.load(Ordering::Relaxed) {
-                let mut st = state_for_dec.lock().unwrap();
-                if st.session.as_ref().map(|s| s.session_id) == Some(session_id) {
-                    st.status = PlaybackStatus::Ended;
-                }
-            }
+            Self::deck_done(&state_for_dec, session_id, &dec_metrics);
         });
 
         let mut st = state_arc.lock().unwrap();
@@ -1110,6 +1101,15 @@ impl AudioEngine {
     }
 
     pub fn play_or_pause(&self) {
+        self.pause_with(|was_paused| !was_paused);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.pause_with(|_| paused);
+    }
+
+    /// `wanted` is told whether the player is paused and says whether it should be.
+    fn pause_with(&self, wanted: impl FnOnce(bool) -> bool) {
         let mut st = self.state.lock().unwrap();
         if st.status == PlaybackStatus::Ended {
             // Nothing is left to continue; the track has to be started again.
@@ -1118,32 +1118,7 @@ impl AudioEngine {
         let Some(ref sess) = st.session else {
             return;
         };
-        let was_paused = sess.metrics.paused.load(Ordering::Relaxed);
-        let now_paused = !was_paused;
-        sess.metrics.paused.store(now_paused, Ordering::Relaxed);
-        if let Some(ref out) = st.outgoing_session {
-            out.metrics.paused.store(now_paused, Ordering::Relaxed);
-        }
-        if !matches!(
-            st.status,
-            PlaybackStatus::Loading | PlaybackStatus::Error(_)
-        ) {
-            st.status = if now_paused {
-                PlaybackStatus::Paused
-            } else {
-                PlaybackStatus::Playing
-            };
-        }
-    }
-
-    pub fn set_paused(&self, paused: bool) {
-        let mut st = self.state.lock().unwrap();
-        if st.status == PlaybackStatus::Ended {
-            return;
-        }
-        let Some(ref sess) = st.session else {
-            return;
-        };
+        let paused = wanted(sess.metrics.paused.load(Ordering::Relaxed));
         sess.metrics.paused.store(paused, Ordering::Relaxed);
         if let Some(ref out) = st.outgoing_session {
             out.metrics.paused.store(paused, Ordering::Relaxed);

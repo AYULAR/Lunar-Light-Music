@@ -7,7 +7,7 @@ use llm_core::LyricsData;
 use serde_json::{json, Value};
 use slint::{Model, ModelRc, Timer, TimerMode, VecModel};
 
-use crate::{fmt_secs, on_ui, text, track_to_js_item, App, Hit, Item, LyricLine};
+use crate::{fmt_secs, on_ui, text, track_to_js_item, App, Hit, Item, LyricLine, ModelKey};
 
 #[derive(Default)]
 pub struct Lyrics {
@@ -19,8 +19,18 @@ pub struct Lyrics {
     /// Counts requests, so that a late answer for another song is dropped.
     turn: u64,
     hits: Vec<LyricsData>,
+    /// The song lyrics are looked for by hand; another one may begin meanwhile.
+    wanted: Wanted,
     /// Already fetched ahead for this song.
     ahead: String,
+}
+
+#[derive(Clone, Default)]
+struct Wanted {
+    id: String,
+    title: String,
+    artist: String,
+    secs: Option<u64>,
 }
 
 pub fn offset_text(secs: f64) -> String {
@@ -137,6 +147,9 @@ impl App {
                 .into_iter()
                 .enumerate()
                 .for_each(|(i, v)| self.queue_items.set_row_data(i, v));
+            // The panel sees no other length and does not ask for the new pictures itself.
+            let (first, count) = self.queue_seen.get();
+            self.want(ModelKey::Queue, first, count);
         } else {
             self.queue_items.set_vec(items);
         }
@@ -395,6 +408,10 @@ impl App {
     /// opening that the song lacks, so it goes up to a minute.
     pub fn lyric_shift(&self, by: i32) {
         let mut l = self.lyrics.borrow_mut();
+        if l.id.is_empty() || l.id != self.s().get_id().as_str() {
+            // The lyrics of the song that has just begun are not there yet.
+            return;
+        }
         l.offset = if by == 0 {
             0.
         } else {
@@ -425,30 +442,33 @@ impl App {
         s.set_lyrics_loading(false);
         s.set_panel_status("".into());
         s.set_lyrics_query("".into());
+        let id = s.get_id().to_string();
+        let secs = self
+            .queue
+            .borrow()
+            .current()
+            .filter(|t| t.id == id)
+            .and_then(|t| t.duration_secs);
+        self.lyrics.borrow_mut().wanted = Wanted {
+            id,
+            title: s.get_title().into(),
+            artist: s.get_artist().into(),
+            secs,
+        };
         self.lyric_find();
     }
 
     /// Looks for lyrics by hand. Without words the song's own name is used and put into the box.
     pub fn lyric_find(self: &Rc<Self>) {
         let s = self.s();
-        let turn = {
+        let (turn, of) = {
             let mut l = self.lyrics.borrow_mut();
             l.turn += 1;
-            l.turn
+            (l.turn, l.wanted.clone())
         };
         s.set_lyrics_note("検索しています…".into());
         s.set_lyrics_hits(ModelRc::default());
-        let (query, title, artist) = (
-            s.get_lyrics_query().to_string(),
-            s.get_title().to_string(),
-            s.get_artist().to_string(),
-        );
-        let (id, length) = self
-            .queue
-            .borrow()
-            .current()
-            .map(|t| (t.id.clone(), t.duration_secs))
-            .unwrap_or_default();
+        let query = s.get_lyrics_query().to_string();
         let back = self.back.clone();
         self.back.rt.spawn(async move {
             let Some(ytm) = &back.ytm else { return };
@@ -456,10 +476,10 @@ impl App {
                 .search_lyrics(
                     &query,
                     &llm_ytm::LyricsWanted {
-                        id: &id,
-                        title: &title,
-                        artist: &artist,
-                        duration_secs: length.map(|d| d as f64),
+                        id: &of.id,
+                        title: &of.title,
+                        artist: &of.artist,
+                        duration_secs: of.secs.map(|d| d as f64),
                     },
                 )
                 .await;
@@ -533,7 +553,8 @@ impl App {
         let Some(data) = self.lyrics.borrow().hits.get(i).cloned() else {
             return;
         };
-        let id = self.s().get_id().to_string();
+        let Wanted { id, title, .. } = self.lyrics.borrow().wanted.clone();
+        let mut kept = true;
         if let Err(e) = self
             .back
             .picked_lyrics
@@ -541,9 +562,15 @@ impl App {
             .filter(|_| llm_core::is_valid_video_id(&id))
             .map_or(Ok(()), |dir| keep_picked(dir, &id, &data))
         {
+            kept = false;
             self.toast("歌詞を保存できませんでした", &e.to_string(), "");
         }
-        self.set_lyrics(id, data);
+        if self.s().get_id() == id.as_str() {
+            self.set_lyrics(id, data);
+        } else if kept {
+            // Another song has begun, whose lyrics are shown now.
+            self.toast("歌詞を保存しました", &title, "");
+        }
         self.show_lyrics();
     }
 

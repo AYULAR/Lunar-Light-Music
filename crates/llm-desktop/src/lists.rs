@@ -24,9 +24,10 @@ const IN_SIDEBAR: usize = 16;
 const FRESH: Duration = Duration::from_secs(180);
 /// How long the server may lag behind a change made here.
 const LAG: Duration = Duration::from_secs(60);
-/// How long a song taken out of a playlist can be put back.
-/// A list may be changed on the phone, too.
+/// How long the songs of a list are good enough to search in: it may be changed on the
+/// phone, too.
 const INSIDE: Duration = Duration::from_secs(300);
+/// How long a song taken out of a playlist can be put back.
 const UNDO: Duration = Duration::from_secs(6);
 
 #[derive(Default)]

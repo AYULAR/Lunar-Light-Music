@@ -95,7 +95,6 @@ component QueueView inherits Rectangle {
                 if (38px + self.mouse-y + scroll.offset < 36px) { scroll.jump(scroll.offset + 14px); }
                 if (38px + self.mouse-y + scroll.offset > root.height - 36px) { scroll.jump(scroll.offset - 14px); }
                 // A row changes places once the pointer passes the middle of its neighbour.
-                root.to = clamp(self.mouse-y > root.grab-y ? floor((self.mouse-y + 42px) / 76px) - (self.mouse-y >= root.from * 76px + 34px ? 0 : 0) : ceil((self.mouse-y - 34px) / 76px), 0, S.queue.length - 1);
                 if (self.mouse-y > root.grab-y) { root.to = max(root.from, floor((self.mouse-y - 34px) / 76px)); } else { root.to = min(root.from, ceil((self.mouse-y - 34px) / 76px)); }
                 root.to = clamp(root.to, 0, S.queue.length - 1);
             }

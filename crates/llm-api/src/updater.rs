@@ -115,9 +115,8 @@ impl UpdateController {
         self.state.lock().unwrap().clone()
     }
 
-    /// Transitions used by the native (tauri-plugin-updater) download flow
-    /// in llm-tauri. The controller itself only discovers *availability*;
-    /// the actual download/install is driven from the app layer.
+    /// This and the next three follow a download, which the app does itself: the controller
+    /// only finds out whether there is a newer version.
     pub fn begin_download(&self) -> bool {
         let mut st = self.state.lock().unwrap();
         if st.status == UpdateStatus::Downloading {
@@ -149,15 +148,6 @@ impl UpdateController {
         st.status = UpdateStatus::Error;
         st.progress = 0;
         st.message = message.to_string();
-    }
-
-    /// The updater endpoint reported no update for the native flow.
-    pub fn mark_not_available(&self) {
-        let mut st = self.state.lock().unwrap();
-        st.status = UpdateStatus::NotAvailable;
-        st.available_version.clear();
-        st.progress = 0;
-        st.message.clear();
     }
 
     pub fn check_now(&self, rt: &Handle) {

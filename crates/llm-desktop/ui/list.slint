@@ -160,9 +160,17 @@ export component SongRow inherits Rectangle {
                 dur := Text { height: 16px; vertical-alignment: center; text: root.item.badge != "" ? "" : root.item.dur; color: S.sub; font-size: 12.5px; }
                 badge := Text { x: 9px; height: 14px; vertical-alignment: center; text: root.item.badge; color: S.accent; font-size: 10px; letter-spacing: 1.2px; }
             }
-            if root.current: Rectangle {
+            if root.current && !drop.visible: Rectangle {
                 x: parent.width - 78px; width: 14px; height: 14px; clip: true;
                 for h[i] in S.eq: Rectangle { x: i * 5.5px; y: 14px * (1 - h); width: 3px; height: 14px; border-radius: 1.5px; background: S.accent; }
+            }
+            drop := Rectangle {
+                x: parent.width - 79px; width: 30px; height: 30px; border-radius: 15px;
+                visible: root.hover && S.view == "page" && S.page-kind == "history";
+                background: dt.has-hover ? (S.light ? S.mark : #ffffff21) : transparent;
+                accessible-role: button; accessible-label: "履歴から削除"; accessible-action-default => { S.drop-played(root.item); }
+                Text { text: "×"; color: dt.has-hover ? S.text : S.sub; font-size: 15px; }
+                dt := TouchArea { mouse-cursor: pointer; clicked => { S.drop-played(root.item); } }
             }
             if root.hover: DotsButton { x: parent.width - 47px; item: root.item; }
         }

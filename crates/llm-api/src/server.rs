@@ -76,8 +76,8 @@ pub enum ApiCommand {
     QueueJump(usize),
     QueueClear,
     QueueMove {
-        rel_from: usize,
-        rel_to: usize,
+        from: usize,
+        to: usize,
     },
     QueueRemove(usize),
 }
@@ -751,8 +751,8 @@ async fn handle_patch_queue_index(
     if let Some(to_idx) = body.get("toIndex").and_then(|v| v.as_i64()) {
         if to_idx >= 0 {
             state.send_cmd(ApiCommand::QueueMove {
-                rel_from: index,
-                rel_to: to_idx as usize,
+                from: index,
+                to: to_idx as usize,
             });
         }
     }

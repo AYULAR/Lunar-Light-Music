@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -737,6 +738,14 @@ impl AuthenticatedYtmClient {
         Ok(parse_shelves_from_browse(&v))
     }
 
+    async fn history_page(&self, continuation: Option<&str>) -> Result<Value, String> {
+        let body = match continuation {
+            Some(tok) => json!({ "context": Self::web_remix_context(), "continuation": tok }),
+            None => json!({ "context": Self::web_remix_context(), "browseId": "FEmusic_history" }),
+        };
+        self.post_innertube("browse", body).await
+    }
+
     /// Fetches authenticated YouTube Music playback history (`FEmusic_history`) with pagination.
     pub async fn fetch_history_items(
         &self,
@@ -746,12 +755,7 @@ impl AuthenticatedYtmClient {
         let mut seen = HashSet::new();
         let mut token: Option<String> = None;
         for _page in 0..max_pages.max(1) {
-            let body = if let Some(ref tok) = token {
-                json!({ "context": Self::web_remix_context(), "continuation": tok })
-            } else {
-                json!({ "context": Self::web_remix_context(), "browseId": "FEmusic_history" })
-            };
-            let v = self.post_innertube("browse", body).await?;
+            let v = self.history_page(token.as_deref()).await?;
             let before = items.len();
             parse_ytm_history_items(&v, &mut seen, &mut items);
             if items.len() == before || items.len() >= 300 {
@@ -772,28 +776,45 @@ impl AuthenticatedYtmClient {
         Ok(items.into_iter().map(|i| i.track).collect())
     }
 
-    /// Deletes a track from YouTube Music playback history via `/feedback`.
+    /// Deletes every play of a track from YouTube Music's history via `/feedback`. The list
+    /// names a song once for each day it was played on.
     pub async fn delete_history_item(&self, video_id: &str) -> Result<bool, String> {
-        let items = self.fetch_history_items(6).await?;
-        let Some(item) = items.into_iter().find(|i| i.track.id == video_id) else {
-            return Err("履歴アイテムが見つかりませんでした".to_string());
-        };
-        let Some(token) = item.delete_token.filter(|s| !s.is_empty()) else {
-            return Err("履歴アイテムの削除メニューが見つかりませんでした".to_string());
-        };
+        let mut found = false;
+        let mut tokens = Vec::new();
+        let mut token: Option<String> = None;
+        for _page in 0..HISTORY_PAGES {
+            let v = match self.history_page(token.as_deref()).await {
+                Ok(v) => v,
+                // What was found so far can go all the same.
+                Err(_) if !tokens.is_empty() => break,
+                Err(e) => return Err(e),
+            };
+            found |= collect_history_delete_tokens(&v, video_id, &mut tokens);
+            token = find_continuation_token(&v).filter(|t| token.as_ref() != Some(t));
+            if token.is_none() {
+                break;
+            }
+        }
+        if tokens.is_empty() {
+            return Err(if found {
+                "履歴アイテムの削除メニューが見つかりませんでした"
+            } else {
+                "履歴アイテムが見つかりませんでした"
+            }
+            .to_string());
+        }
         let fb = self
             .post_innertube(
                 "feedback",
                 json!({
                     "context": Self::web_remix_context(),
-                    "feedbackTokens": [token]
+                    "feedbackTokens": tokens
                 }),
             )
             .await?;
-        Ok(fb
-            .pointer("/feedbackResponses/0/isProcessed")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false))
+        Ok(fb["feedbackResponses"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty() && all.iter().all(|r| r["isProcessed"] == true)))
     }
 
     /// Everything a library page lists: the first answer and those it continues with.
@@ -864,46 +885,10 @@ impl AuthenticatedYtmClient {
         video_id: &str,
         playlist_id: Option<&str>,
     ) -> Result<Vec<Track>, String> {
-        let explicit_pl = playlist_id.filter(|s| !s.is_empty());
-        let mut body = json!({
-            "context": Self::web_remix_context(),
-            "videoId": video_id,
-            "isAudioOnly": true,
-            "enablePersistentPlaylistPanel": true
-        });
-        if let Some(pl) = explicit_pl {
-            if let Some(obj) = body.as_object_mut() {
-                obj.insert("playlistId".to_string(), json!(pl));
-            }
-        }
-        let v = self.post_innertube("next", body).await?;
-        let mut out = Vec::new();
-        collect_playlist_panel_tracks(&v, &mut out);
-
-        if explicit_pl.is_none() && (out.len() <= 1 || extract_playlist_panel_id(&v).is_none()) {
-            let (auto_pl, auto_params) = extract_automix_endpoint(&v)
-                .unwrap_or_else(|| (format!("RDAMVM{}", video_id), None));
-            let mut body2 = json!({
-                "context": Self::web_remix_context(),
-                "videoId": video_id,
-                "playlistId": auto_pl,
-                "isAudioOnly": true,
-                "enablePersistentPlaylistPanel": true
-            });
-            if let Some(params) = auto_params.filter(|s| !s.is_empty()) {
-                if let Some(obj) = body2.as_object_mut() {
-                    obj.insert("params".to_string(), json!(params));
-                }
-            }
-            if let Ok(v2) = self.post_innertube("next", body2).await {
-                let mut auto_out = Vec::new();
-                collect_playlist_panel_tracks(&v2, &mut auto_out);
-                if auto_out.len() > out.len() {
-                    return Ok(auto_out);
-                }
-            }
-        }
-        Ok(out)
+        up_next(video_id, playlist_id, |body| {
+            self.post_innertube("next", body)
+        })
+        .await
     }
 
     /// Whether the account likes this song. `None` when the answer doesn't say.
@@ -2038,27 +2023,8 @@ pub async fn fetch_up_next_public(
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     });
-    let explicit_pl = playlist_id.filter(|s| !s.is_empty());
-    let mut body = json!({
-        "context": {
-            "client": {
-                "clientName": "WEB_REMIX",
-                "clientVersion": WEB_REMIX_CLIENT_VERSION,
-                "hl": "ja",
-                "gl": "JP"
-            }
-        },
-        "videoId": video_id,
-        "isAudioOnly": true,
-        "enablePersistentPlaylistPanel": true
-    });
-    if let Some(pl) = explicit_pl {
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert("playlistId".to_string(), json!(pl));
-        }
-    }
-    let post_next = |b: Value| {
-        client
+    up_next(video_id, playlist_id, |body| async move {
+        let resp = client
             .post("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
             .header("User-Agent", BROWSER_USER_AGENT)
             .header("Content-Type", "application/json")
@@ -2066,53 +2032,53 @@ pub async fn fetch_up_next_public(
             .header("Referer", "https://music.youtube.com/")
             .header("X-YouTube-Client-Name", "67")
             .header("X-YouTube-Client-Version", WEB_REMIX_CLIENT_VERSION)
-            .json(&b)
+            .json(&body)
             .send()
-    };
-    let resp = post_next(body)
-        .await
-        .map_err(|e| format!("Innertube next error: {}", e))?;
-    if !resp.status().is_success() {
-        return Err(format!("Innertube next HTTP {}", resp.status()));
-    }
-    let v: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Innertube next JSON error: {}", e))?;
-    let mut out = Vec::new();
-    collect_playlist_panel_tracks(&v, &mut out);
+            .await
+            .map_err(|e| format!("Innertube next error: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("Innertube next HTTP {}", resp.status()));
+        }
+        resp.json()
+            .await
+            .map_err(|e| format!("Innertube next JSON error: {}", e))
+    })
+    .await
+}
 
-    if explicit_pl.is_none() && (out.len() <= 1 || extract_playlist_panel_id(&v).is_none()) {
-        let (auto_pl, auto_params) =
-            extract_automix_endpoint(&v).unwrap_or_else(|| (format!("RDAMVM{}", video_id), None));
-        let mut body2 = json!({
-            "context": {
-                "client": {
-                    "clientName": "WEB_REMIX",
-                    "clientVersion": WEB_REMIX_CLIENT_VERSION,
-                    "hl": "ja",
-                    "gl": "JP"
-                }
-            },
+/// The songs that follow a song, from `next` as `post` asks it. Without a playlist the
+/// answer may hold the song alone, and its radio is asked for as well.
+async fn up_next<F: Future<Output = Result<Value, String>>>(
+    video_id: &str,
+    playlist_id: Option<&str>,
+    post: impl Fn(Value) -> F,
+) -> Result<Vec<Track>, String> {
+    let ask = |list: Option<&str>, params: Option<&str>| {
+        let mut body = json!({
+            "context": AuthenticatedYtmClient::web_remix_context(),
             "videoId": video_id,
-            "playlistId": auto_pl,
             "isAudioOnly": true,
             "enablePersistentPlaylistPanel": true
         });
-        if let Some(params) = auto_params.filter(|s| !s.is_empty()) {
-            if let Some(obj) = body2.as_object_mut() {
-                obj.insert("params".to_string(), json!(params));
+        for (key, value) in [("playlistId", list), ("params", params)] {
+            if let Some(value) = value.filter(|s| !s.is_empty()) {
+                body[key] = json!(value);
             }
         }
-        if let Ok(resp2) = post_next(body2).await {
-            if resp2.status().is_success() {
-                if let Ok(v2) = resp2.json::<Value>().await {
-                    let mut auto_out = Vec::new();
-                    collect_playlist_panel_tracks(&v2, &mut auto_out);
-                    if auto_out.len() > out.len() {
-                        return Ok(auto_out);
-                    }
-                }
+        post(body)
+    };
+    let explicit = playlist_id.filter(|s| !s.is_empty());
+    let v = ask(explicit, None).await?;
+    let mut out = Vec::new();
+    collect_playlist_panel_tracks(&v, &mut out);
+    if explicit.is_none() && (out.len() <= 1 || extract_playlist_panel_id(&v).is_none()) {
+        let (list, params) =
+            extract_automix_endpoint(&v).unwrap_or_else(|| (format!("RDAMVM{video_id}"), None));
+        if let Ok(v) = ask(Some(&list), params.as_deref()).await {
+            let mut radio = Vec::new();
+            collect_playlist_panel_tracks(&v, &mut radio);
+            if radio.len() > out.len() {
+                return Ok(radio);
             }
         }
     }
@@ -2332,6 +2298,9 @@ fn parse_music_responsive_list_item(item: &Value) -> Option<Value> {
 
     None
 }
+
+/// As much of the history as is shown, and as is looked through to delete a song.
+pub const HISTORY_PAGES: usize = 6;
 
 /// 25 entries each.
 const LIBRARY_MAX_PAGES: usize = 40;
@@ -2754,6 +2723,34 @@ fn parse_ytm_history_items(val: &Value, seen: &mut HashSet<String>, out: &mut Ve
             }
         }
         _ => {}
+    }
+}
+
+/// Adds what deletes each entry of a song on a page of the history. False when it is not there.
+fn collect_history_delete_tokens(val: &Value, video_id: &str, out: &mut Vec<String>) -> bool {
+    match val {
+        Value::Object(map) => {
+            let own = map
+                .get("musicResponsiveListItemRenderer")
+                .filter(|r| parse_list_item_track(r).is_some_and(|t| t.id == video_id));
+            if let Some(r) = own {
+                out.extend(extract_history_delete_token(r).filter(|t| !out.contains(t)));
+                return true;
+            }
+            let mut found = false;
+            for v in map.values() {
+                found |= collect_history_delete_tokens(v, video_id, out);
+            }
+            found
+        }
+        Value::Array(arr) => {
+            let mut found = false;
+            for v in arr {
+                found |= collect_history_delete_tokens(v, video_id, out);
+            }
+            found
+        }
+        _ => false,
     }
 }
 
@@ -3358,6 +3355,19 @@ mod tests {
         assert_eq!(items[0].track.album_id.as_deref(), Some("MPREalbum456"));
         assert_eq!(items[0].track.duration_secs, Some(245));
         assert_eq!(items[0].delete_token.as_deref(), Some("fb_del_tok_123"));
+        // The same song on another day goes as well, others stay.
+        let text = history_json.to_string();
+        let other_day: Value =
+            serde_json::from_str(&text.replace("fb_del_tok_123", "fb_del_tok_9")).unwrap();
+        let days = json!([history_json, other_day, history_json]);
+        let mut tokens = Vec::new();
+        assert!(collect_history_delete_tokens(
+            &days,
+            "abc12345678",
+            &mut tokens
+        ));
+        assert_eq!(tokens, ["fb_del_tok_123", "fb_del_tok_9"]);
+        assert!(!collect_history_delete_tokens(&days, "other", &mut tokens));
         assert_eq!(
             find_continuation_token(&history_json).as_deref(),
             Some("hist_cont_2")

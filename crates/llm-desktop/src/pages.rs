@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use llm_core::{SearchFilter, SearchGroups, SearchResultItem};
-use llm_ytm::cookies::bare_playlist_id;
+use llm_ytm::cookies::{bare_playlist_id, HISTORY_PAGES};
 use serde_json::{json, Value};
 use slint::{Image, Model, ModelRc, Timer, TimerMode, VecModel};
 
@@ -41,6 +41,16 @@ pub enum Nav {
 }
 
 impl Nav {
+    /// A page of the sidebar.
+    fn own(kind: &str, title: &str) -> Self {
+        Nav::Page {
+            kind: kind.into(),
+            id: String::new(),
+            title: title.into(),
+            thumbnail: String::new(),
+        }
+    }
+
     /// The original of a song and others who sing it.
     pub fn compare(song: &Value) -> Self {
         let t = js_item_to_track(song);
@@ -79,7 +89,7 @@ impl Pages {
         self.turn
     }
 
-    /// After signing in or out the pages may say something else.
+    /// The picture of the page on screen.
     pub fn shown_picture(&self) -> String {
         text(&self.shown, "thumbnail").into()
     }
@@ -89,6 +99,7 @@ impl Pages {
         self.cache.retain(|c| !c.0.starts_with(start));
     }
 
+    /// After signing in or out the pages may say something else.
     pub fn forget(&mut self) {
         self.cache.clear();
     }
@@ -120,6 +131,7 @@ pub enum Act {
     AddTo,
     Download,
     DropFrom,
+    DropPlayed,
     Save,
     Open(String, String),
     Link(String),
@@ -221,7 +233,7 @@ async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
         "history" => {
             let client = back.client().ok_or("ログインが必要です")?;
             let items: Vec<Value> = client
-                .fetch_history_items(6)
+                .fetch_history_items(HISTORY_PAGES)
                 .await?
                 .iter()
                 .map(|i| track_to_js_item(&i.track))
@@ -288,6 +300,11 @@ async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
     }
 }
 
+/// A playlist can hold a song more than once; its place there tells them apart.
+fn place_key(id: &str, place: &str) -> String {
+    format!("{id} {place}")
+}
+
 impl App {
     /// A list entry; `known` keeps what a click on it needs.
     pub fn make_item(v: &Value) -> Item {
@@ -342,6 +359,7 @@ impl App {
         };
         Item {
             id: text(v, "id").into(),
+            place: text(v, "setVideoId").into(),
             kind: kind.into(),
             title: text(v, "title").into(),
             sub: sub.into(),
@@ -363,15 +381,16 @@ impl App {
     fn page_item(&self, v: &Value) -> Item {
         self.page_items
             .borrow_mut()
-            .insert(text(v, "id").into(), v.clone());
+            .insert(place_key(text(v, "id"), text(v, "setVideoId")), v.clone());
         Self::make_item(v)
     }
 
-    pub fn known(&self, id: &str) -> Option<Value> {
+    /// What a list entry was made of.
+    pub fn known(&self, item: &Item) -> Option<Value> {
         self.page_items
             .borrow()
-            .get(id)
-            .or(self.items.borrow().get(id))
+            .get(&place_key(&item.id, &item.place))
+            .or(self.items.borrow().get(item.id.as_str()))
             .cloned()
     }
 
@@ -458,30 +477,10 @@ impl App {
                 }
                 self.ui.invoke_focus_search();
             }
-            "library" => self.go(Nav::Page {
-                kind: name.into(),
-                id: String::new(),
-                title: "ライブラリ".into(),
-                thumbnail: String::new(),
-            }),
-            "history" => self.go(Nav::Page {
-                kind: name.into(),
-                id: String::new(),
-                title: "履歴".into(),
-                thumbnail: String::new(),
-            }),
-            "stats" => self.go(Nav::Page {
-                kind: name.into(),
-                id: String::new(),
-                title: "統計".into(),
-                thumbnail: String::new(),
-            }),
-            _ => self.go(Nav::Page {
-                kind: "settings".into(),
-                id: String::new(),
-                title: "設定".into(),
-                thumbnail: String::new(),
-            }),
+            "library" => self.go(Nav::own("library", "ライブラリ")),
+            "history" => self.go(Nav::own("history", "履歴")),
+            "stats" => self.go(Nav::own("stats", "統計")),
+            _ => self.go(Nav::own("settings", "設定")),
         }
     }
 
@@ -521,6 +520,7 @@ impl App {
         s.set_page_status("".into());
         self.list_opened(&to);
         if to == Nav::Home {
+            s.set_greeting(crate::greeting().into());
             s.set_view("home".into());
             s.set_nav("home".into());
             // Nothing of the page stays in memory behind the home page.
@@ -670,6 +670,72 @@ impl App {
             .unwrap_or_default();
         let items: Vec<Value> = played.iter().map(|p| track_to_js_item(&p.track)).collect();
         self.render(json!({ "kind": "history", "title": "履歴", "subtitle": "", "sections": [{ "title": "最近再生した曲", "items": items }] }), scroll);
+    }
+
+    fn shows_history(&self) -> bool {
+        matches!(&self.pages.borrow().now, Nav::Page { kind, .. } if kind == "history")
+    }
+
+    /// Takes a song off the history: at once on the screen, then in the account, if there is
+    /// one, and among the songs played last on this device.
+    pub fn drop_played(self: &Rc<Self>, id: &str) {
+        if !self.shows_history() {
+            return;
+        }
+        self.take_off_history(id);
+        let (back, id) = (self.back.clone(), id.to_string());
+        self.back.rt.spawn(async move {
+            let gone = match back.client() {
+                Some(c) => matches!(c.delete_history_item(&id).await, Ok(true)),
+                None => true,
+            } && back.db.as_ref().is_none_or(|d| d.hide_played(&id).is_ok());
+            on_ui(move |app| {
+                // An answer from before the deletion may have been kept meanwhile.
+                app.pages.borrow_mut().drop_cached("history:");
+                let open = app.shows_history();
+                if gone && open {
+                    app.take_off_history(&id);
+                } else if !gone {
+                    app.toast("履歴から削除できませんでした", "", "");
+                    if open {
+                        app.reload();
+                    }
+                }
+            });
+        });
+    }
+
+    /// Only this row changes, so that the pointer is on the next one afterwards.
+    fn take_off_history(self: &Rc<Self>, id: &str) {
+        let mut p = self.pages.borrow_mut();
+        p.drop_cached("history:");
+        for sec in p.shown["sections"].as_array_mut().into_iter().flatten() {
+            if let Some(items) = sec["items"].as_array_mut() {
+                items.retain(|v| text(v, "id") != id);
+            }
+        }
+        let left = p.shown.clone();
+        drop(p);
+        for sec in self.page.iter() {
+            let Some(rows) = sec.rows.as_any().downcast_ref::<VecModel<Item>>() else {
+                continue;
+            };
+            let Some(at) = rows.iter().position(|r| r.id == id) else {
+                continue;
+            };
+            if rows.row_count() == 1 {
+                // The page says that it is empty.
+                return self.render(left, 0.);
+            }
+            // A picture on its way finds its row by its place, which is another one now.
+            for i in at + 1..rows.row_count() {
+                if let Some(mut r) = rows.row_data(i).filter(|r| r.asked && !r.ready) {
+                    r.asked = false;
+                    rows.set_row_data(i, r);
+                }
+            }
+            rows.remove(at);
+        }
     }
 
     /// Fills the page from the backend's answer, a search's or a page's.
@@ -896,7 +962,9 @@ impl App {
         .key();
         let back = self.back.clone();
         self.back.rt.spawn(async move {
-            let Some(ytm) = &back.ytm else { return };
+            let Some(ytm) = &back.ytm else {
+                return on_ui(|app| app.failed("検索に失敗しました", "ネットワークを使えません"));
+            };
             // The first page of each group is shown at once, the rest follows.
             let (mut found, more) = match ytm.search_first(&query, kind).await {
                 Ok(r) => r,
@@ -1223,9 +1291,8 @@ impl App {
             // Every song of the open list is known, however long it is.
             if list.is_some() && self.s().get_view() == "page" {
                 let songs = self.seen_songs();
-                let at = songs
-                    .iter()
-                    .position(|t| t["id"] == v["id"] && t["playlistId"] == v["playlistId"]);
+                let same = ["id", "playlistId", "setVideoId"];
+                let at = songs.iter().position(|t| same.iter().all(|k| t[k] == v[k]));
                 if let Some(at) = at {
                     self.start_all(&songs, at, list);
                     return;
@@ -1250,7 +1317,7 @@ impl App {
                 .get(index as usize)
                 .map(track_to_js_item)
         } else {
-            self.known(&item.id)
+            self.known(item)
         };
         let Some(v) = v else { return };
         let id = text(&v, "id").to_string();
@@ -1270,6 +1337,9 @@ impl App {
             }
             if index < 0 && self.list_is_own() {
                 list.push(("プレイリストから削除", Act::DropFrom));
+            }
+            if index < 0 && self.shows_history() {
+                list.push(("履歴から削除", Act::DropPlayed));
             }
             list.push(("ダウンロード", Act::Download));
         }
@@ -1368,6 +1438,7 @@ impl App {
             Act::Compare => self.go(Nav::compare(&v)),
             Act::AddTo => self.ask_pick(v.clone()),
             Act::DropFrom => self.drop_from_list(&v),
+            Act::DropPlayed => self.drop_played(text(&v, "id")),
             Act::Save => self.toggle_saved(text(&v, "id"), title, pic),
             Act::Open(kind, id) => {
                 let same = text(&v, "id") == id;
