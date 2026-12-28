@@ -58,12 +58,14 @@ The UI and feature set follow [Lunar Music](https://github.com/AYULAR/Lunar-Musi
   - Real-time FFT visualizer (bars / wave, 20+ presets, artwork-based color modes)
   - Prefetch of the next track + disk LRU cache for near-instant seeks and restarts
 - **Queue & Lyrics**
-  - Editable queue (play next, reorder, remove, clear) with shuffle and repeat modes
+  - Editable queue (play next, reorder, remove, clear) with shuffle and repeat modes; similar songs follow its last one
   - Synced lyrics with click-to-seek, auto-scroll, font sizing and per-track timing offset
-  - Timed lyrics saved locally per track
+  - Lyrics search by hand across every source at once, and timed lyrics saved locally per track
 - **Library & Stats**
   - Home feed, quick picks, filtered search (songs / videos / albums / artists / playlists)
-  - Artist / album / playlist pages, library (liked songs, albums, playlists), YouTube Music playlist management (create / add / remove / rename)
+  - Artist / album / playlist pages, library (liked songs, albums, playlists), YouTube Music playlist management (create / rename, add to several at once, remove with undo), search and sorting inside a playlist
+  - Compare a song with its original and with others who sing it (utattemita covers)
+  - Share a song as a picture (copy or save) or as a link
   - YouTube Music account history sync (opt-in)
   - Local listening stats tab: play counts, listening time, hourly / weekday charts, top tracks & artists
 - **Integrations & Extras**
@@ -195,11 +197,14 @@ UI と機能セットは同じ作者の Electron 版 [Lunar Music](https://githu
   - リアルタイム FFT ビジュアライザー（バー / 波形、20+ プリセット、ジャケット連動カラー）
   - 次曲プリフェッチ + ディスク LRU キャッシュによる即時シーク・再再生
 - **キュー・歌詞**
-  - 編集可能なキュー（次に再生 / 並べ替え / 削除 / クリア）、シャッフル・リピート
+  - 編集可能なキュー（次に再生 / 並べ替え / 削除 / クリア）、シャッフル・リピート。最後の曲のあとは似た曲が続く
   - 同期歌詞（行クリックでシーク、自動スクロール、文字サイズ、曲ごとのタイミング補正）
+  - 歌詞が見つからない曲は、すべての提供元をまとめて手動で検索
 - **ライブラリ・統計**
   - ホーム / クイックピック / フィルタ付き検索（曲・動画・アルバム・アーティスト・プレイリスト）
-  - アーティスト / アルバム / プレイリスト詳細、ライブラリ、YouTube Music プレイリスト管理（作成・追加・削除・名前変更）
+  - アーティスト / アルバム / プレイリスト詳細、ライブラリ、YouTube Music プレイリスト管理（作成・名前変更、複数のリストへまとめて追加、削除と「元に戻す」）、プレイリスト内の検索と並べ替え
+  - 歌ってみたの聴き比べ（原曲と、ほかの歌ってみたを並べる）
+  - 曲の共有（カードの画像をコピー / 保存、またはリンク）
   - YouTube Music アカウントの再生履歴同期（任意）
   - ローカル集計の統計タブ（再生回数・再生時間・時間帯 / 曜日グラフ・よく聴いた曲 / アーティスト）
 - **連携・その他**
