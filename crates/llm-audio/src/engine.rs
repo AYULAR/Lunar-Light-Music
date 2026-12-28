@@ -697,7 +697,7 @@ impl AudioEngine {
             return;
         }
 
-        // 3. Cold resolve via yt-dlp (Opus -> AAC fallback)
+        // 3. Cold resolve (Opus -> AAC fallback)
         let resolver = Arc::clone(&self.resolver);
         let state_arc = Arc::clone(&self.state);
         let shared = Arc::clone(&self.shared);

@@ -31,6 +31,7 @@ component QuickTile inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { S.open(root.item); }
+        changed has-hover => { S.rest(root.item, self.has-hover); }
     }
 }
 

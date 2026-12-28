@@ -229,6 +229,7 @@ export component Card inherits VerticalLayout {
         touch := TouchArea {
             y: 0; height: parent.height + 45px; mouse-cursor: pointer;
             clicked => { S.open(root.item); }
+            changed has-hover => { S.rest(root.item, self.has-hover); }
             pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { S.open-menu(root.item, -1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
             enter := Enter {
                 y: self.dy + root.lift;

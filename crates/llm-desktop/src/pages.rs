@@ -15,7 +15,12 @@ use crate::{
 };
 
 const CACHE: Duration = Duration::from_secs(300);
-const CACHED_PAGES: usize = 12;
+const CACHED_PAGES: usize = 24;
+/// Pages that are shown as they were while they are asked for anew.
+const SHOWN_OLD: [&str; 5] = ["library", "history", "playlist", "album", "artist"];
+/// How long the pointer rests on a card before its page is asked for.
+const DWELL: Duration = Duration::from_millis(150);
+const AHEAD_AT_ONCE: usize = 2;
 const RECENT_SEARCHES: usize = 8;
 const GROUPS: [(&str, &str); 5] = [
     ("songs", "曲"),
@@ -79,6 +84,12 @@ pub struct Pages {
     /// Counts openings, so that a late answer for another page is dropped.
     turn: u64,
     cache: Vec<(String, Instant, Value)>,
+    /// Counts what was thrown out of `cache`: an answer from before that is not kept.
+    dropped: u64,
+    /// The card under the pointer, as a page's key.
+    rests: String,
+    /// Pages on their way before they were opened.
+    ahead: Vec<String>,
     /// What is on screen.
     pub shown: Value,
     last_query: String,
@@ -96,11 +107,13 @@ impl Pages {
 
     /// Pages whose key starts like this are asked for again.
     pub fn drop_cached(&mut self, start: &str) {
+        self.dropped += 1;
         self.cache.retain(|c| !c.0.starts_with(start));
     }
 
     /// After signing in or out the pages may say something else.
     pub fn forget(&mut self) {
+        self.dropped += 1;
         self.cache.clear();
     }
 }
@@ -113,6 +126,9 @@ impl Default for Pages {
             forward: vec![],
             turn: 0,
             cache: vec![],
+            dropped: 0,
+            rests: String::new(),
+            ahead: vec![],
             shown: Value::Null,
             last_query: String::new(),
         }
@@ -533,12 +549,13 @@ impl App {
         s.set_turn(s.get_turn() + 1);
         s.set_intro(true);
         let cached = {
-            let mut p = self.pages.borrow_mut();
-            p.cache.retain(|c| c.1.elapsed() < CACHE);
-            p.cache
+            let old = matches!(&to, Nav::Page { kind, .. } if SHOWN_OLD.contains(&kind.as_str()));
+            self.pages
+                .borrow()
+                .cache
                 .iter()
-                .find(|c| c.0 == to.key())
-                .map(|c| c.2.clone())
+                .find(|c| c.0 == to.key() && (old || c.1.elapsed() < CACHE))
+                .map(|c| (c.2.clone(), c.1.elapsed() >= CACHE))
         };
         match &to {
             Nav::Search { query, filter } => {
@@ -583,8 +600,11 @@ impl App {
             }
             Nav::Home => {}
         }
-        if let Some(v) = cached {
-            self.render(v, scroll);
+        if let Some((v, old)) = cached {
+            self.render(v.clone(), scroll);
+            if let (true, Nav::Page { kind, id, .. }) = (old, to) {
+                self.renew(kind, id, turn, v);
+            }
             return;
         }
         self.page.set_vec(vec![]);
@@ -599,25 +619,111 @@ impl App {
             Nav::Page { kind, .. } if kind == "stats" => self.show_stats(scroll),
             Nav::Page { kind, .. } if kind == "library" && self.back.client().is_none() => self.need_login("YouTube Music にログインしていません", "ライブラリや個人用プレイリストを表示するには、設定画面から Cookie 認証またはアプリ内ログインを行ってください。"),
             Nav::Page { kind, .. } if kind == "history" && self.back.client().is_none() => self.show_history(scroll),
-            Nav::Page { kind, id, .. } => {
-                let back = self.back.clone();
-                self.back.rt.spawn(async move {
-                    let got = fetch(&back, &kind, &id).await;
-                    on_ui(move |app| {
-                        if let Ok(v) = &got {
-                            app.keep(format!("{kind}:{id}"), v);
-                        }
-                        if app.pages.borrow().turn == turn {
-                            match got {
-                                Ok(v) => app.render(v, scroll),
-                                Err(e) => app.failed("ページを開けませんでした", &e),
-                            }
-                        }
-                    });
-                });
-            }
+            // It is on its way already, and is shown when it comes.
+            Nav::Page { .. } if self.pages.borrow().ahead.contains(&to.key()) => {}
+            Nav::Page { kind, id, .. } => self.open_page(kind, id, turn, scroll),
             Nav::Home => {}
         }
+    }
+
+    fn open_page(self: &Rc<Self>, kind: String, id: String, turn: u64, scroll: f32) {
+        self.fetched(kind, id, move |app, got| {
+            if app.pages.borrow().turn == turn {
+                match got {
+                    Ok(v) => app.render(v, scroll),
+                    Err(e) => app.failed("ページを開けませんでした", &e),
+                }
+            }
+        });
+    }
+
+    /// Asks for a page and keeps it, unless something about it was changed meanwhile.
+    fn fetched(
+        self: &Rc<Self>,
+        kind: String,
+        id: String,
+        then: impl FnOnce(&Rc<Self>, Result<Value, String>) + Send + 'static,
+    ) {
+        let (back, dropped) = (self.back.clone(), self.pages.borrow().dropped);
+        self.back.rt.spawn(async move {
+            let got = fetch(&back, &kind, &id).await;
+            on_ui(move |app| {
+                if app.pages.borrow().dropped == dropped {
+                    if let Ok(v) = &got {
+                        app.keep(format!("{kind}:{id}"), v);
+                    }
+                }
+                then(app, got);
+            });
+        });
+    }
+
+    /// The page is shown as it was; what has changed since takes its place, but not once the
+    /// person has scrolled, opened a menu or changed something there.
+    fn renew(self: &Rc<Self>, kind: String, id: String, turn: u64, was: Value) {
+        let dropped = self.pages.borrow().dropped;
+        self.fetched(kind, id, move |app, got| {
+            let Ok(v) = got else { return };
+            let s = app.s();
+            let still = {
+                let p = app.pages.borrow();
+                p.turn == turn && p.dropped == dropped && p.shown == was
+            };
+            if still && v != was && s.get_page_scroll() < 24. && !s.get_menu_open() {
+                s.set_intro(false);
+                let chip = s.get_chip();
+                let at = app.scroll_now();
+                app.render(v, at);
+                if chip != "all" {
+                    app.set_chip(&chip);
+                }
+            }
+        });
+    }
+
+    /// The pointer came to a card or left it. Where it stays, the page is asked for already.
+    pub fn rest_on(self: &Rc<Self>, item: &Item, on: bool) {
+        let Some(v) = self.known(item) else { return };
+        let (kind, id) = (text(&v, "kind").to_string(), text(&v, "id").to_string());
+        if id.is_empty() || !matches!(kind.as_str(), "playlist" | "album" | "artist") {
+            return;
+        }
+        let key = format!("{kind}:{id}");
+        let mut p = self.pages.borrow_mut();
+        if !on {
+            if p.rests == key {
+                p.rests.clear();
+            }
+            return;
+        }
+        p.rests = key.clone();
+        drop(p);
+        let me = self.clone();
+        Timer::single_shot(DWELL, move || {
+            {
+                let mut p = me.pages.borrow_mut();
+                let there = p.cache.iter().any(|c| c.0 == key && c.1.elapsed() < CACHE);
+                let coming = p.ahead.contains(&key) || p.ahead.len() >= AHEAD_AT_ONCE;
+                if p.rests != key || p.now.key() == key || there || coming {
+                    return;
+                }
+                p.ahead.push(key.clone());
+            }
+            me.fetched(kind.clone(), id.clone(), move |app, got| {
+                let (turn, waits) = {
+                    let mut p = app.pages.borrow_mut();
+                    p.ahead.retain(|k| *k != key);
+                    (p.turn, p.now.key() == key)
+                };
+                // Opened meanwhile.
+                if waits && app.s().get_page_loading() {
+                    match got {
+                        Ok(v) => app.render(v, 0.),
+                        Err(_) => app.open_page(kind, id, turn, 0.),
+                    }
+                }
+            });
+        });
     }
 
     pub fn keep(&self, key: String, v: &Value) {

@@ -53,7 +53,7 @@ use llm_storage::{
 use llm_ytm::cookies::fetch_up_next_public;
 use llm_ytm::guest::GuestContinuation;
 use llm_ytm::sponsorblock::SponsorBlockClient;
-use llm_ytm::{YtDlpResolver, YtmClient};
+use llm_ytm::{DirectResolver, YtDlpResolver, YtmClient};
 use serde_json::{json, Value};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -1564,6 +1564,7 @@ impl App {
             ($f:ident, |$me:ident $(, $a:ident)*| $body:expr) => {{ let $me = self.clone(); s.$f(move |$($a),*| $body); }};
         }
         on!(on_open, |me, item| me.open(item));
+        on!(on_rest, |me, item, on| me.rest_on(&item, on));
         on!(on_toggle, |me| me.toggle());
         on!(on_next, |me| me.step_queue(true));
         on!(on_prev, |me| {
@@ -2010,7 +2011,11 @@ fn main() {
         }
     } else {
         let own = Arc::new(YtDlpResolver::with_cookies(None));
-        let resolver: Arc<dyn AudioSourceResolver> = own.clone();
+        // Clones share the cookies that a login sets.
+        let direct = Arc::new(DirectResolver::new(rt.handle().clone(), (*own).clone()));
+        let first = direct.clone();
+        rt.spawn(async move { first.warm_up().await });
+        let resolver: Arc<dyn AudioSourceResolver> = direct;
         let cache = DiskLruCache::with_dir(cached.join("audio"), set.audio_cache_max_mb << 20)
             .ok()
             .map(Arc::new);

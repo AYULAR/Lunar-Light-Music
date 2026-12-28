@@ -2,6 +2,7 @@ mod album;
 mod artist;
 pub mod cookies;
 mod covers;
+mod direct;
 pub mod download;
 pub mod guest;
 mod lyrics;
@@ -158,7 +159,9 @@ pub fn resolve_bundled_tool(name: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Default `AudioSourceResolver` using on-demand `yt-dlp` JSON extraction.
+pub use direct::DirectResolver;
+
+/// `AudioSourceResolver` using on-demand `yt-dlp` JSON extraction.
 #[derive(Debug, Default, Clone)]
 pub struct YtDlpResolver {
     cookie_path: std::sync::Arc<std::sync::RwLock<Option<PathBuf>>>,

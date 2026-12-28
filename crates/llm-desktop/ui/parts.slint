@@ -289,6 +289,8 @@ export global S {
     in property <length> menu-x;
     in property <length> menu-y;
     callback open-menu(Item, int, length, length);
+    // The pointer has come to a card, or left it.
+    callback rest(Item, bool);
     callback pick-menu(int);
     // Takes a song out of the history page.
     callback drop-played(Item);
