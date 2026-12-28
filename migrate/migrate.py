@@ -54,7 +54,8 @@ mine = {"theme": "Light", "volume": 0.37, "eq_enabled": True, "eq_gains_db": [1,
 config.mkdir(parents=True, exist_ok=True)
 json.dump(mine, open(config / "settings.json", "w"))
 # The old app moves this file into the keyring by itself.
-(config / "cookies.txt").write_text("# Netscape HTTP Cookie File\n" + "".join(f".youtube.com\tTRUE\t/\tTRUE\t1893456000\t{n}\tmigration-test\n" for n in ("SAPISID", "__Secure-1PSID", "__Secure-3PAPISID")))
+cookies = ("# Netscape HTTP Cookie File\n" + "".join(f".youtube.com\tTRUE\t/\tTRUE\t1893456000\t{n}\tmigration-test\n" for n in ("SAPISID", "__Secure-1PSID", "__Secure-3PAPISID")))
+(config / "cookies.txt").write_text(cookies)
 picked = {"Windows": pathlib.Path(os.environ.get("LOCALAPPDATA", ".")), "Darwin": HOME / "Library/Caches"}.get(OS, HOME / ".cache") / "lunar-light-music/lyrics/picked"
 picked.mkdir(parents=True, exist_ok=True); (picked / "dQw4w9WgXcQ.json").write_text('{"ok":true,"lines":["x"]}')
 log = open(f"{out}/app.log", "wb")
@@ -81,6 +82,15 @@ check("login kept (meta)", (config / "auth-meta.json").exists(), (config / "auth
 check("chosen lyrics kept", (picked / "dQw4w9WgXcQ.json").exists())
 if OS == "Windows":
     r = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-Item '%s').VersionInfo | Format-List ProductName,ProductVersion,FileVersion; Get-ChildItem -Recurse '%s' | %% FullName; Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' | ? DisplayName -like 'Lunar*' | Format-List DisplayName,DisplayVersion,InstallLocation; Get-ChildItem -Recurse \"$env:APPDATA\\Microsoft\\Windows\\Start Menu\",\"$env:USERPROFILE\\Desktop\" -Filter 'Lunar*' | %% FullName" % (exe, app)], capture_output=True, text=True); say(r.stdout, r.stderr)
+if OS == "Darwin":
+    # macOS asks whether another build may read the keychain. Does it ask for the published v0.2.8, too?
+    subprocess.run(["pkill", "-f", "lunar-light-music-tauri"]); time.sleep(3)
+    subprocess.run("mkdir -p /tmp/pub && curl -sL https://github.com/AYULAR/Lunar-Light-Music/releases/download/v0.2.8/Lunar-Light-Music-v0.2.8-macos-aarch64.app.tar.gz | tar -xz -C /tmp/pub", shell=True)
+    c = subprocess.Popen(["/tmp/pub/Lunar Light Music.app/Contents/MacOS/lunar-light-music-tauri"]); time.sleep(15); shot("2b-published-0.2.8"); c.kill(); time.sleep(3)
+    # Nobody is here to allow it: start over with the login in the file.
+    for u in range(6): subprocess.run(["security", "delete-generic-password", "-s", "lunar-light-music"], capture_output=True)
+    for f in ("auth-meta.json", ".ytdlp-cookies.txt"): (config / f).unlink(missing_ok=True)
+    (config / "cookies.txt").write_text(cookies)
 # End it the hard way, then start it again and ask what it knows.
 if OS == "Windows": subprocess.run(["taskkill", "/IM", "lunar-light-music-tauri.exe", "/F"])
 else: subprocess.run(["pkill", "-f", "lunar-light-music-tauri"])
