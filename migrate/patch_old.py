@@ -14,8 +14,6 @@ open(js, "a", encoding="utf-8").write("""
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   (async () => {
     await wait(15000);
-    await call('auth_import_header', { header: 'SAPISID=migration-test; __Secure-1PSID=migration-test; __Secure-3PAPISID=migration-test' });
-    await wait(5000);
     await call('updater_download_and_install');
     for (;;) {
       await wait(1000);

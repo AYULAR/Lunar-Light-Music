@@ -1,10 +1,11 @@
 """Installs the old app, lets it update itself to the new one and looks at what is left.
 migrate.py OLD NEW_DIR OUT"""
-import functools, glob, hashlib, http.server, json, os, pathlib, platform, shutil, subprocess, sys, threading, time
+import functools, re, glob, hashlib, http.server, json, os, pathlib, platform, shutil, subprocess, sys, threading, time
 old, new_dir, out = (os.path.abspath(a) for a in sys.argv[1:4])
 os.makedirs(out, exist_ok=True)
 OS = platform.system(); HOME = pathlib.Path.home()
 failed = []
+if hasattr(sys.stdout, "reconfigure"): sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 def say(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
 def check(what, ok, extra=""):
     say("OK  " if ok else "FAIL", what, extra)
@@ -49,9 +50,11 @@ elif OS == "Darwin":
 else:
     app = exe = HOME / "Apps/Lunar.AppImage"; app.parent.mkdir(exist_ok=True); shutil.copy(old, app); app.chmod(0o755); start = [str(app)]
 before = sha(exe)
-mine = {"theme": "light", "volume": 0.37, "eq_enabled": True, "eq_gains_db": [1, 2, 3, 4, 5], "accent_color": "#22aa66", "crossfade_secs": 4, "viz_bar_count": 48, "notify_on_track_change": False, "close_to_tray": False, "lyrics_font_size": 21}
+mine = {"theme": "Light", "volume": 0.37, "eq_enabled": True, "eq_gains_db": [1, 2, 3, 4, 5], "accent_color": "#22aa66", "crossfade_secs": 4, "viz_bar_count": 48, "notify_on_track_change": False, "close_to_tray": False, "lyrics_font_size": 21}
 config.mkdir(parents=True, exist_ok=True)
 json.dump(mine, open(config / "settings.json", "w"))
+# The old app moves this file into the keyring by itself.
+(config / "cookies.txt").write_text("# Netscape HTTP Cookie File\n" + "".join(f".youtube.com\tTRUE\t/\tTRUE\t1893456000\t{n}\tmigration-test\n" for n in ("SAPISID", "__Secure-1PSID", "__Secure-3PAPISID")))
 picked = {"Windows": pathlib.Path(os.environ.get("LOCALAPPDATA", ".")), "Darwin": HOME / "Library/Caches"}.get(OS, HOME / ".cache") / "lunar-light-music/lyrics/picked"
 picked.mkdir(parents=True, exist_ok=True); (picked / "dQw4w9WgXcQ.json").write_text('{"ok":true,"lines":["x"]}')
 log = open(f"{out}/app.log", "wb")
@@ -84,7 +87,7 @@ else: subprocess.run(["pkill", "-f", "lunar-light-music-tauri"])
 time.sleep(4)
 try:
     r = subprocess.run(start + ["--script", "9000 log; 500 go settings; 4000 shot " + f"{out}/{OS}-3-settings.png" + "; 1000 quit"], capture_output=True, timeout=120, cwd=str(HOME))
-    said = r.stderr.decode("utf-8", "replace"); say("said:", said[-3000:], "code", r.returncode)
+    said = r.stderr.decode("utf-8", "replace"); said = "\n".join(l for l in said.splitlines() if not re.search("ALSA|recovery attempt", l)); say("said:", said[-3000:], "code", r.returncode)
     check("starts again and ends by itself", r.returncode == 0)
     check("volume in the app", "volume 0.37" in said)
     check("login in the app", "signed-in true" in said)
@@ -92,6 +95,6 @@ try:
 except subprocess.TimeoutExpired as e:
     shot("3-hangs"); check("starts again and ends by itself", False, str((e.stderr or b"")[-2000:]))
 kept("after the restart")
-log.close(); say(open(f"{out}/app.log", "rb").read().decode("utf-8", "replace")[-3000:])
+log.close(); say("\n".join(l for l in open(f"{out}/app.log", "rb").read().decode("utf-8", "replace").splitlines() if not re.search("ALSA|recovery attempt", l))[-4000:])
 shutil.rmtree(serve)
 say("failed:", failed); sys.exit(bool(failed))
