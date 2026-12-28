@@ -37,7 +37,7 @@
 
 ## English
 
-Lunar Light Music is a light, unofficial YouTube Music desktop client. Playback runs on a **pure Rust audio engine** (`symphonia` + `opus` + `cpal`), and since v0.3.0 the screens are drawn by the app itself with [Slint](https://slint.dev/). There is no web page and no browser engine behind them: one process, about 95 MB of RAM while playing.
+Lunar Light Music is a light, unofficial YouTube Music desktop client. Playback runs on a **pure Rust audio engine** (`symphonia` + `opus` + `cpal`), and since v0.3.0 the screens are drawn by the app itself with [Slint](https://slint.dev/). There is no web page and no browser engine behind them: one process, about 120 MB of RAM while playing.
 
 The UI and feature set follow [Lunar Music](https://github.com/AYULAR/Lunar-Music) (the Electron predecessor by the same author); this project is the lighter Rust rewrite.
 
@@ -145,13 +145,13 @@ Measured on one machine (Linux x64 / AMD Ryzen 7 8840U), both versions the same 
 
 | | v0.2.8 (WebView) | **v0.3.0 (Rust)** |
 | --- | ---: | ---: |
-| Start until the home page is complete | 0.94–1.17 s | **0.62–0.76 s** |
-| RAM after the start | 371 MB | **80 MB** |
-| RAM while playing | 406 MB | **95 MB** |
-| RAM after 10 minutes of playing | 522 MB | **90 MB** |
+| Start until the home page is complete | 1.08 s | **0.75 s** |
+| RAM after the start | 323 MB | **108 MB** |
+| RAM while playing | 343 MB | **122 MB** |
+| RAM after 10 minutes of use | 561 MB | **124 MB** |
 | Processes | 3 | **1** |
 
-> RAM is the PSS + swap of all processes of the app, which counts shared memory once. As a sum of `VmRSS`, the way earlier versions of this page gave it, it is 159 MB against 645 MB while playing. Not measured on Windows and macOS.
+> RAM is the PSS + swap of all processes of the app, which counts shared memory once. As a sum of `VmRSS`, the way earlier versions of this page gave it, it is 180 MB against 541 MB while playing. Not measured on Windows and macOS.
 
 ### Development
 
@@ -174,7 +174,7 @@ Release builds for Windows / macOS / Linux are generated automatically by GitHub
 
 ## 日本語
 
-Lunar Light Music は軽量な非公式 YouTube Music デスクトップクライアントです。再生は **Pure Rust のオーディオエンジン**（`symphonia` + `opus` + `cpal`）で行い、v0.3.0 からは画面も [Slint](https://slint.dev/) を使ってアプリ自身が描いています。裏に Web ページもブラウザエンジンもなく、1 プロセス、再生中のメモリは約 95 MB です。
+Lunar Light Music は軽量な非公式 YouTube Music デスクトップクライアントです。再生は **Pure Rust のオーディオエンジン**（`symphonia` + `opus` + `cpal`）で行い、v0.3.0 からは画面も [Slint](https://slint.dev/) を使ってアプリ自身が描いています。裏に Web ページもブラウザエンジンもなく、1 プロセス、再生中のメモリは約 120 MB です。
 
 UI と機能セットは同じ作者の Electron 版 [Lunar Music](https://github.com/AYULAR/Lunar-Music) を踏襲しており、本プロジェクトはその Rust による軽量リライトです。
 
@@ -279,13 +279,13 @@ crates/
 
 | | v0.2.8（WebView 版） | **v0.3.0（Rust 版）** |
 | --- | ---: | ---: |
-| 起動からホーム画面がそろうまで | 0.94〜1.17 秒 | **0.62〜0.76 秒** |
-| 起動直後のメモリ | 371 MB | **80 MB** |
-| 再生中のメモリ | 406 MB | **95 MB** |
-| 10 分再生したあとのメモリ | 522 MB | **90 MB** |
+| 起動からホーム画面がそろうまで | 1.08 秒 | **0.75 秒** |
+| 起動直後のメモリ | 323 MB | **108 MB** |
+| 再生中のメモリ | 343 MB | **122 MB** |
+| 10 分使ったあとのメモリ | 561 MB | **124 MB** |
 | プロセス数 | 3 | **1** |
 
-> メモリは、アプリの全プロセスの PSS とスワップの合計です（共有分を二重に数えません）。以前このページに載せていた `VmRSS` の合計では、再生中で 159 MB と 645 MB です。Windows と macOS では測っていません。
+> メモリは、アプリの全プロセスの PSS とスワップの合計です（共有分を二重に数えません）。以前このページに載せていた `VmRSS` の合計では、再生中で 180 MB と 541 MB です。Windows と macOS では測っていません。
 
 ### 開発
 
