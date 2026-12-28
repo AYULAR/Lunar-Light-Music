@@ -74,6 +74,7 @@ jobs:
             libopus-dev \
             libssl-dev \
             libfontconfig1-dev \
+            libxkbcommon-x11-0 \
             pkg-config \
             ffmpeg
 
@@ -161,7 +162,13 @@ jobs:
         # The app has no Tauri in it, so only the bundler of its CLI is used.
         run: |
           cargo build --release --locked
-          cargo tauri bundle --bundles ${{ matrix.target }}
+          MORE='{}'
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            # Opened by name while the app starts, so the bundler does not see that it is needed.
+            NAME=libxkbcommon-x11.so.0
+            MORE="{\"bundle\":{\"linux\":{\"appimage\":{\"files\":{\"/usr/lib/$NAME\":\"/usr/lib/x86_64-linux-gnu/$NAME\"}}}}}"
+          fi
+          cargo tauri bundle --bundles ${{ matrix.target }} --config "$MORE"
 
       - name: Collect release artifacts
         shell: bash
