@@ -83,3 +83,19 @@ export component ToolModal inherits Sheet {
         Button { x: root.box-w - 23px - self.width; y: 407px; look: 1; text: "閉じる"; clicked => { S.modal = ""; } }
     }
 }
+
+export component ShareModal inherits Sheet {
+    title: "この曲を共有";
+    widest: 620px;
+    property <length> pic-h: root.inner * 9 / 16;
+    tall: 73px + pic-h + 16px + 38px + 23px;
+    Rectangle {
+        x: 23px; y: 73px; width: root.inner; height: root.pic-h; border-radius: 14px;
+        background: S.card-ready ? transparent : S.light ? S.mark : #ffffff0f;
+        if S.card-ready: Image { width: 100%; height: 100%; source: S.card; image-rendering: smooth; accessible-role: image; accessible-label: "共有するカード"; }
+        if S.card-note != "": Text { text: S.card-note; color: S.sub; font-size: 13.5px; }
+    }
+    copy := Button { x: root.box-w - 23px - self.width; y: 73px + root.pic-h + 16px; text: "画像をコピー"; look: 1; enabled: S.card-ready; clicked => { S.share-by("copy"); } }
+    save := Button { x: copy.x - 8px - self.width; y: copy.y; text: "画像を保存"; enabled: S.card-ready; clicked => { S.share-by("save"); } }
+    link := Button { x: save.x - 8px - self.width; y: copy.y; text: "リンクをコピー"; clicked => { S.share-by("link"); } }
+}

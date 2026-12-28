@@ -179,6 +179,12 @@ export global S {
     in property <[bool]> picks-on;
     in property <bool> picks-changed;
     callback save-picks();
+    // The card of a song, to pass on
+    in property <image> card;
+    in property <bool> card-ready;
+    in property <string> card-note;
+    callback share-by(string);
+    callback drop-card();
     in property <bool> can-manage;
     in property <bool> can-save;
     in property <bool> saved;

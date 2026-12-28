@@ -37,7 +37,7 @@ fn blur_line(src: &[Rgb], dst: &mut [Rgb], kernel: &[f32]) {
     }
 }
 
-fn blur(px: &mut [Rgb], w: usize, h: usize, sigma: f32) {
+pub fn blur(px: &mut [Rgb], w: usize, h: usize, sigma: f32) {
     let r = (sigma * 3.).ceil() as i32;
     let mut kernel: Vec<f32> = (-r..=r)
         .map(|i| (-(i * i) as f32 / (2. * sigma * sigma)).exp())

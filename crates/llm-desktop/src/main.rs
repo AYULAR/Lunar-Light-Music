@@ -3,6 +3,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod art;
 mod backdrop;
+mod card;
 mod drive;
 mod eq;
 mod home_feed;
@@ -117,6 +118,8 @@ struct App {
     start: Instant,
     queue: RefCell<QueueState>,
     radio: Cell<u64>,
+    /// The song that songs like it were last asked for, and when.
+    asked_on: RefCell<Option<(String, Instant)>>,
     items: RefCell<HashMap<String, Value>>,
     quick: Rc<VecModel<Item>>,
     sections: Rc<VecModel<Section>>,
@@ -184,6 +187,7 @@ struct App {
     picks: Rc<VecModel<Item>>,
     picks_on: Rc<VecModel<bool>>,
     drop_timer: Timer,
+    card: RefCell<Option<card::Card>>,
     stats: RefCell<ListeningStats>,
     stat_tracks: Rc<VecModel<StatRank>>,
     stat_artists: Rc<VecModel<StatRank>>,
@@ -660,20 +664,8 @@ impl App {
         self.radio.set(turn);
         let client = self.back.client();
         self.back.rt.spawn(async move {
-            let own = match client {
-                Some(c) => c
-                    .fetch_up_next(&id, list.as_deref())
-                    .await
-                    .ok()
-                    .filter(|t| !t.is_empty()),
-                None => None,
-            };
-            let tracks = match own {
-                Some(t) => t,
-                None => match fetch_up_next_public(&id, list.as_deref()).await {
-                    Ok(t) => t,
-                    Err(_) => return,
-                },
+            let Ok(tracks) = up_next(client, &id, list.as_deref()).await else {
+                return;
             };
             on_ui(move |app| {
                 let mut q = app.queue.borrow_mut();
@@ -697,6 +689,54 @@ impl App {
                 if app.s().get_panel() == "queue" {
                     app.ui.invoke_queue_to_now();
                 }
+                if let (Some(e), Some(n)) = (&app.back.engine, next) {
+                    e.prefetch_track(n);
+                }
+            });
+        });
+    }
+
+    /// Close behind the last song of the queue, songs like it are lined up.
+    fn go_on(self: &Rc<Self>, cur: &Track) {
+        const AGAIN: Duration = Duration::from_secs(30);
+        let last = {
+            let mut q = self.queue.borrow_mut();
+            q.repeat == RepeatMode::Off && q.peek_next().is_none()
+        };
+        if !last || self.back.ytm.is_none() || !self.set.borrow().auto_continue {
+            return;
+        }
+        {
+            // Without an answer it asks again, but not at every look.
+            let mut asked = self.asked_on.borrow_mut();
+            if asked
+                .as_ref()
+                .is_some_and(|(id, at)| *id == cur.id && at.elapsed() < AGAIN)
+            {
+                return;
+            }
+            *asked = Some((cur.id.clone(), Instant::now()));
+        }
+        let (client, id, turn) = (self.back.client(), cur.id.clone(), self.radio.get());
+        self.back.rt.spawn(async move {
+            let radio = format!("RDAMVM{id}");
+            let Ok(tracks) = up_next(client, &id, Some(&radio)).await else {
+                return;
+            };
+            on_ui(move |app| {
+                let next = {
+                    let mut q = app.queue.borrow_mut();
+                    if app.radio.get() != turn
+                        || q.repeat != RepeatMode::Off
+                        || q.current().map(|t| &t.id) != Some(&id)
+                        || q.peek_next().is_some()
+                        || !line_up(&mut q.items, tracks)
+                    {
+                        return;
+                    }
+                    q.peek_next().map(|t| t.id.clone())
+                };
+                app.sync_queue();
                 if let (Some(e), Some(n)) = (&app.back.engine, next) {
                     e.prefetch_track(n);
                 }
@@ -841,6 +881,13 @@ impl App {
             self.skips.set(0);
             self.lyrics_ahead(snap.position_secs);
             self.count_listening(snap.current_track.as_ref());
+            if let Some(cur) = snap
+                .current_track
+                .as_ref()
+                .filter(|_| snap.position_secs > 4.)
+            {
+                self.go_on(cur);
+            }
             if self.near_the_end(e, &snap) {
                 return;
             }
@@ -1589,6 +1636,8 @@ impl App {
         on!(on_new_list, |me, with| me.ask_new(with));
         on!(on_manage_list, |me| me.ask_manage());
         on!(on_save_list, |me| me.save_shown());
+        on!(on_share_by, |me, way| me.share_by(&way));
+        on!(on_drop_card, |me| me.drop_card());
         on!(on_save_picks, |me| me.save_picks());
         on!(on_undo, |me| me.undo_drop());
         on!(on_pick_list, |me, i| me.pick_list(i as usize));
@@ -2013,6 +2062,7 @@ fn main() {
         start: Instant::now(),
         queue: RefCell::new(QueueState::new()),
         radio: Cell::new(0),
+        asked_on: RefCell::new(None),
         items: RefCell::default(),
         quick: Rc::new(VecModel::default()),
         sections: Rc::new(VecModel::default()),
@@ -2072,6 +2122,7 @@ fn main() {
         picks: Rc::new(VecModel::default()),
         picks_on: Rc::new(VecModel::default()),
         drop_timer: Timer::default(),
+        card: RefCell::new(None),
         stats: RefCell::default(),
         stat_tracks: Rc::new(VecModel::default()),
         stat_artists: Rc::new(VecModel::default()),
@@ -2226,6 +2277,34 @@ fn main() {
     }
     APP.with(|a| a.borrow_mut().take());
     rt.shutdown_timeout(Duration::from_millis(300));
+}
+
+/// What YouTube Music plays after a song, for the account if there is one.
+async fn up_next(
+    client: Option<llm_ytm::cookies::AuthenticatedYtmClient>,
+    id: &str,
+    list: Option<&str>,
+) -> Result<Vec<Track>, String> {
+    if let Some(c) = client {
+        if let Ok(t) = c.fetch_up_next(id, list).await {
+            if !t.is_empty() {
+                return Ok(t);
+            }
+        }
+    }
+    fetch_up_next_public(id, list).await
+}
+
+/// Puts up to 25 songs the queue does not have yet behind it. False when there were none.
+fn line_up(queue: &mut Vec<Track>, more: Vec<Track>) -> bool {
+    let mut known: std::collections::HashSet<String> = queue.iter().map(|t| t.id.clone()).collect();
+    let before = queue.len();
+    queue.extend(
+        more.into_iter()
+            .filter(|t| known.insert(t.id.clone()))
+            .take(25),
+    );
+    queue.len() > before
 }
 
 /// Fixed contents, to compare pictures of the screens.
@@ -2491,5 +2570,22 @@ fn demo_page(app: &Rc<App>, dir: &str, page: &str) {
             });
         }
         other => eprintln!("--demo-page: unknown page {other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_new_songs_are_lined_up() {
+        let songs = |ids: &[&str]| -> Vec<Track> {
+            let one = |id: &&str| js_item_to_track(&json!({ "id": id, "title": id }));
+            ids.iter().map(one).collect()
+        };
+        let mut q = songs(&["a", "b"]);
+        assert!(line_up(&mut q, songs(&["b", "c", "c", "d"])));
+        assert_eq!(q.iter().map(|t| t.id.as_str()).collect::<String>(), "abcd");
+        assert!(!line_up(&mut q, songs(&["a", "d"])));
     }
 }

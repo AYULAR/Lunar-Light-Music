@@ -240,6 +240,11 @@ fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
             st.loudness_normalize,
         ),
         toggle("silence", "無音をスキップ", st.skip_silence),
+        toggle(
+            "go-on",
+            "キューの最後で似た曲を続けて再生",
+            st.auto_continue,
+        ),
         slider(
             "fade",
             "フェードイン",
@@ -972,6 +977,7 @@ impl App {
             "viz-count" => self.change(|s| (s.viz_bar_count, s.viz_preset) = (n, "custom".into())),
             "toast" => self.change(|s| s.toast_enabled ^= true),
             "next-up" => self.change(|s| s.notify_next_up ^= true),
+            "go-on" => self.change(|s| s.auto_continue ^= true),
             "start" => self.change(|s| s.start_view = arg.into()),
             "theme" => {
                 self.change(|s| s.theme = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System][n])
@@ -1603,7 +1609,7 @@ impl App {
             Some("queue") => self.open_panel("queue"),
             Some("lyrics") => self.open_panel("lyrics"),
             Some("expanded") => s.invoke_flip_player(),
-            Some("share") => self.share(),
+            Some("share") => self.ask_share(),
             Some("theater") => s.invoke_toggle_theater(),
             Some("abLoop") => self.more("ab"),
             Some("search") => self.ui.invoke_focus_search(),

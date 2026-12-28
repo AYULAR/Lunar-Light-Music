@@ -167,6 +167,11 @@ pub fn groups(g: &SearchGroups) -> Value {
     })
 }
 
+/// Without the breaks: only the lines of one paragraph are cut where the room ends.
+pub fn one_paragraph(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn in_playlist(tracks: &[llm_core::Track], id: &str) -> Vec<Value> {
     let with = |t| {
         let mut v = track_to_js_item(t);
@@ -696,8 +701,8 @@ impl App {
         } else {
             let kind = text(&v, "kind");
             s.set_page_title(text(&v, "title").into());
-            s.set_page_sub(text(&v, "subtitle").into());
-            s.set_page_desc(text(&v, "description").into());
+            s.set_page_sub(one_paragraph(text(&v, "subtitle")).into());
+            s.set_page_desc(one_paragraph(text(&v, "description")).into());
             s.set_page_playable(v["playAll"]["id"].is_string());
             self.set_owned(v["owned"].as_bool());
             let thumb = text(&v, "thumbnail");

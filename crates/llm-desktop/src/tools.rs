@@ -92,7 +92,7 @@ impl App {
             }
             _ => {
                 self.s().set_more_open(false);
-                self.share();
+                self.ask_share();
             }
         }
     }
@@ -145,20 +145,6 @@ impl App {
                     me.s().set_notice("".into())
                 });
         }
-    }
-
-    pub fn share(self: &Rc<Self>) {
-        let Some(t) = self.current() else {
-            return self.notice("曲を選んでください", false);
-        };
-        self.ui
-            .invoke_copy_text(format!("https://music.youtube.com/watch?v={}", t.id).into());
-        self.notice("リンクをコピーしました", true);
-        self.toast(
-            "リンクをコピーしました",
-            &t.title,
-            t.thumbnail_url.as_deref().unwrap_or(""),
-        );
     }
 
     pub fn add_current(self: &Rc<Self>) {

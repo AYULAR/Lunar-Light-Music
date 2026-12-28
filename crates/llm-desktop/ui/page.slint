@@ -146,7 +146,13 @@ export component Page inherits Rectangle {
                 height: root.title-size * 1.2;
                 Text { x: 0; y: -1px; width: 100%; height: 100%; vertical-alignment: center; text: S.page-title; color: S.text; font-size: root.title-size; font-weight: 700; overflow: elide; }
             }
-            if !root.root-page: Text { preferred-height: 24px; max-height: 42px; min-height: 24px; vertical-alignment: bottom; text: S.page-sub; color: S.sub; font-size: 13.5px; wrap: word-wrap; overflow: elide; }
+            // One line sits at the bottom of its room; of a long text the first two are shown.
+            if !root.root-page: sub := Rectangle {
+                property <bool> long: one.preferred-width > self.width;
+                height: long ? 42px : 24px;
+                one := Text { visible: false; text: S.page-sub; font-size: 13.5px; }
+                Text { y: sub.long ? 4px : 0px; width: 100%; height: parent.height - self.y; vertical-alignment: sub.long ? top : bottom; text: S.page-sub; color: S.sub; font-size: 13.5px; wrap: sub.long ? word-wrap : no-wrap; overflow: elide; }
+            }
             if !root.root-page: Rectangle { height: 12px; }
             if !root.root-page && S.page-desc != "": Text { max-height: 42px; text: S.page-desc; color: S.sub; font-size: 13.5px; line-height-factor: 1.155; wrap: word-wrap; overflow: elide; }
             if !root.root-page && S.page-desc != "": Rectangle { height: 12px; }

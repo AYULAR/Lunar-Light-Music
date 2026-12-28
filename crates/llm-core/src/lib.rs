@@ -196,6 +196,8 @@ pub struct AppSettings {
     pub fade_in_sec: f32,
     pub notify_on_track_change: bool,
     pub notify_next_up: bool,
+    /// Behind the last song of the queue come songs like it.
+    pub auto_continue: bool,
     pub media_keys: bool,
     pub show_unofficial_note: bool,
     pub show_ambient_clock: bool,
@@ -281,6 +283,7 @@ impl Default for AppSettings {
             fade_in_sec: 0.0,
             notify_on_track_change: false,
             notify_next_up: true,
+            auto_continue: true,
             media_keys: false,
             show_unofficial_note: true,
             show_ambient_clock: true,

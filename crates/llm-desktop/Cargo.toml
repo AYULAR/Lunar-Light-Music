@@ -30,6 +30,10 @@ serde_json.workspace = true
 open = "5"
 base64 = "0.22"
 minisign-verify = "0.3"
+# Slint brings these along; the shared card uses them itself.
+parley = "0.12"
+swash = "0.2.11"
+arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 dirs.workspace = true
 chrono.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

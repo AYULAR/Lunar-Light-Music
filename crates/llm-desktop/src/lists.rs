@@ -540,7 +540,8 @@ impl App {
     pub fn ask_manage(self: &Rc<Self>) {
         if self.list_is_own() {
             let s = self.s();
-            self.open_form("manage", &s.get_page_title(), &s.get_page_desc());
+            let about = text(&self.pages.borrow().shown, "description").to_string();
+            self.open_form("manage", &s.get_page_title(), &about);
         }
     }
 
@@ -733,7 +734,8 @@ impl App {
         };
         let new_name =
             (!name.is_empty() && s.get_page_title() != name.as_str()).then(|| name.clone());
-        let new_about = (s.get_page_desc() != about.as_str()).then(|| about.clone());
+        let new_about = (text(&self.pages.borrow().shown, "description").trim() != about.trim())
+            .then(|| about.clone());
         if new_name.is_none() && new_about.is_none() {
             return s.set_modal("".into());
         }
@@ -760,7 +762,9 @@ impl App {
                     if app.open_list_id().as_ref() == Some(&key) {
                         app.s().set_page_title(title.as_str().into());
                         if let Some(a) = new_about {
-                            app.s().set_page_desc(a.into());
+                            app.s()
+                                .set_page_desc(crate::pages::one_paragraph(&a).into());
+                            app.pages.borrow_mut().shown["description"] = a.into();
                         }
                     }
                     app.close_form(turn);

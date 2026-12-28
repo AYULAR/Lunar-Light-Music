@@ -5,7 +5,7 @@ import { Page } from "page.slint";
 import { SidePanel } from "panel.slint";
 import { Choice, Modal } from "settings.slint";
 import { ListModal, SideLists } from "lists.slint";
-import { ToolModal, TextModal, KeyModal } from "tools.slint";
+import { ToolModal, TextModal, KeyModal, ShareModal } from "tools.slint";
 import { Player, Bars, RepeatButton, MoreMenu } from "player.slint";
 export { S, Item, Part, Section, Suggest, Hit, LyricLine, Star, Mote, SetCell, SetLine, SetGroup, StatTile, StatBar, StatRank, KeyLine }
 
@@ -427,9 +427,12 @@ export component Main inherits Window {
     if S.menu-open: Menu { }
     if S.more-open && S.expanded: MoreMenu { }
     property <bool> list-modal: S.modal == "new" || S.modal == "pick" || S.modal == "manage";
+    property <bool> share-modal: S.modal == "share";
+    changed share-modal => { if (!self.share-modal) { S.drop-card(); } }
     property <bool> tool-modal: S.modal == "pitch" || S.modal == "sleep";
-    if S.modal != "" && !list-modal && !tool-modal && S.modal != "keyset" && S.modal != "text": Modal { }
+    if S.modal != "" && !list-modal && !tool-modal && S.modal != "keyset" && S.modal != "text" && !share-modal: Modal { }
     if S.modal == "text": TextModal { }
+    if share-modal: ShareModal { }
     if S.modal == "keyset": KeyModal { }
     if tool-modal: ToolModal { }
     if list-modal: ListModal { }
