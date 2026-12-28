@@ -1,9 +1,11 @@
 mod album;
 mod artist;
 pub mod cookies;
+mod covers;
 pub mod download;
 pub mod guest;
 mod lyrics;
+mod lyrics_search;
 pub mod search_staged;
 mod song_name;
 pub mod sponsorblock;
@@ -364,11 +366,15 @@ pub struct YtmClient {
     visitor: visitor::SavedVisitor,
 }
 
+pub use lyrics_search::LyricsWanted;
+
 /// One result of a lyrics search.
 pub struct LyricsMatch {
     pub title: String,
     pub artist: String,
     pub duration_secs: f64,
+    /// About as long as the song it was looked for.
+    pub near: bool,
     pub data: LyricsData,
 }
 
@@ -826,45 +832,6 @@ impl YtmClient {
         Ok(data)
     }
 
-    /// LRCLIB entries for what the user typed, or for the song's own name when that is
-    /// empty. Returns the text searched for and the entries with their lyrics.
-    pub async fn search_lyrics(
-        &self,
-        query: &str,
-        title: &str,
-        artist: &str,
-    ) -> (String, Result<Vec<LyricsMatch>, String>) {
-        let query = match query.trim() {
-            "" => song_name::song_names(title, artist)
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| title.trim().to_string()),
-            typed => typed.to_string(),
-        };
-        if query.is_empty() {
-            return (query, Ok(Vec::new()));
-        }
-        let found = lyrics::search_lrclib(&self.http, "q", &query).await;
-        let matches = found.map(|songs| {
-            songs
-                .into_iter()
-                .filter_map(|song| {
-                    let mut data = LyricsData::default();
-                    let (title, artist) = (song.track_name.clone(), song.artist_name.clone());
-                    let duration_secs = song.duration.unwrap_or(0.0);
-                    Self::apply_lrclib(&mut data, song);
-                    (!data.synced.is_empty() || !data.plain.is_empty()).then_some(LyricsMatch {
-                        title,
-                        artist,
-                        duration_secs,
-                        data,
-                    })
-                })
-                .collect()
-        });
-        (query, matches)
-    }
-
     async fn ytm_lyrics_id(&self, video_id: &str) -> Option<String> {
         let details = self.query().music_details(video_id).await.ok()?;
         details.lyrics_id
@@ -948,7 +915,14 @@ mod tests {
                 );
             }
             let (query, found) = ytm
-                .search_lyrics("", "気まぐれロマンティック Cover/藪坂", "藪坂-Yabusaka")
+                .search_lyrics(
+                    "",
+                    &LyricsWanted {
+                        title: "気まぐれロマンティック Cover/藪坂",
+                        artist: "藪坂-Yabusaka",
+                        ..Default::default()
+                    },
+                )
                 .await;
             println!("{query}: {}", found.unwrap().len());
         });

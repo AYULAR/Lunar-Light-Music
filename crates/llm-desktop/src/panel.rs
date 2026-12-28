@@ -9,9 +9,6 @@ use slint::{Model, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::{fmt_secs, on_ui, text, track_to_js_item, App, Hit, Item, LyricLine};
 
-/// A length this close means the times will fit as they are.
-const SAME_LENGTH: f64 = 5.;
-
 #[derive(Default)]
 pub struct Lyrics {
     /// The song `data` belongs to.
@@ -431,16 +428,26 @@ impl App {
             s.get_title().to_string(),
             s.get_artist().to_string(),
         );
-        let length = self
+        let (id, length) = self
             .queue
             .borrow()
             .current()
-            .and_then(|t| t.duration_secs)
-            .unwrap_or(0) as f64;
+            .map(|t| (t.id.clone(), t.duration_secs))
+            .unwrap_or_default();
         let back = self.back.clone();
         self.back.rt.spawn(async move {
             let Some(ytm) = &back.ytm else { return };
-            let (used, found) = ytm.search_lyrics(&query, &title, &artist).await;
+            let (used, found) = ytm
+                .search_lyrics(
+                    &query,
+                    &llm_ytm::LyricsWanted {
+                        id: &id,
+                        title: &title,
+                        artist: &artist,
+                        duration_secs: length.map(|d| d as f64),
+                    },
+                )
+                .await;
             on_ui(move |app| {
                 let s = app.s();
                 if app.lyrics.borrow().turn != turn || !s.get_lyrics_search() {
@@ -449,33 +456,10 @@ impl App {
                 if s.get_lyrics_query().is_empty() {
                     s.set_lyrics_query(used.into());
                 }
-                let mut found = match found {
+                let found = match found {
                     Ok(f) => f,
                     Err(e) => return s.set_lyrics_note(e.into()),
                 };
-                // Fitting length with times first, then the closest length.
-                let diff = |d: f64| {
-                    if length > 0. && d > 0. {
-                        (d - length).abs()
-                    } else {
-                        f64::INFINITY
-                    }
-                };
-                let rank = |m: &llm_ytm::LyricsMatch| {
-                    let timed = !m.data.synced.is_empty();
-                    (
-                        !(timed && diff(m.duration_secs) <= SAME_LENGTH),
-                        diff(m.duration_secs),
-                        !timed,
-                    )
-                };
-                found.sort_by(|a, b| {
-                    rank(a)
-                        .partial_cmp(&rank(b))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
-                let mut seen = std::collections::HashSet::new();
-                found.retain(|m| seen.insert(format!("{:?}{:?}", m.data.synced, m.data.plain)));
                 s.set_lyrics_note(
                     if found.is_empty() {
                         "見つかりませんでした。言葉を変えて試してください"
@@ -485,7 +469,6 @@ impl App {
                     .into(),
                 );
                 let hit = |m: &llm_ytm::LyricsMatch| {
-                    let near = diff(m.duration_secs) <= SAME_LENGTH;
                     let time = if m.duration_secs > 0. {
                         fmt_secs(m.duration_secs)
                     } else {
@@ -498,7 +481,12 @@ impl App {
                         } else {
                             "同期歌詞"
                         },
-                        if near { "長さが同じくらい" } else { "" },
+                        if m.near {
+                            "長さが同じくらい"
+                        } else {
+                            ""
+                        },
+                        m.data.source.as_deref().unwrap_or_default(),
                     ];
                     let mut lines = m.data.synced.iter().map(|l| &l.text).chain(&m.data.plain);
                     Hit {
@@ -510,7 +498,7 @@ impl App {
                             .collect::<Vec<_>>()
                             .join(" • ")
                             .into(),
-                        near,
+                        near: m.near,
                         first: lines
                             .find(|l| !l.is_empty() && *l != "♪")
                             .cloned()
