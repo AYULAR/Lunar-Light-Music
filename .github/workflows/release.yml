@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 # Pinned bundled-tool versions and SHA-256 digests.
 # Bump deliberately: update the version and recompute the digests from the
@@ -275,3 +276,31 @@ jobs:
           draft: false
           generate_release_notes: true
           fail_on_unmatched_files: true
+
+  migrate:
+    needs: build
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: "old-${{ matrix.os }}", path: oldout, run-id: 52279228831, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: "lunar-light-${{ matrix.os }}", path: newout }
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: pip install -q pillow && python migrate/migrate.py oldout/old.exe newout result
+      - if: runner.os == 'macOS'
+        run: tar -xzf oldout/old.tar.gz && python3 migrate/migrate.py "Lunar Light Music.app" newout result
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb imagemagick libfuse2 gnome-keyring dbus-x11 libegl1 libgl1-mesa-dri libwebkit2gtk-4.1-0 fonts-noto-cjk
+          dbus-run-session -- bash -c 'echo -n test | gnome-keyring-daemon --unlock --components=secrets; xvfb-run -a -s "-screen 0 1400x900x24" python3 migrate/migrate.py oldout/old.AppImage newout result'
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "result-${{ matrix.os }}", path: result }
