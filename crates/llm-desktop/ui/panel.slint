@@ -44,6 +44,8 @@ component QueueView inherits Rectangle {
     private property <bool> dragging;
     property <int> from: -1;
     property <int> to: -1;
+    // The queue can change under the pointer.
+    property <string> from-id;
     property <length> grab-y;
     property <length> wide: root.width - 24px;
     property <int> room: ceil((root.height + 400px) / 76px) + 1;
@@ -77,10 +79,10 @@ component QueueView inherits Rectangle {
                     S.open-menu(S.queue[self.over], self.over, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
                 if (e.button != PointerEventButton.left) { return; }
-                if (e.kind == PointerEventKind.down) { root.from = self.over < S.queue.length ? self.over : -1; root.grab-y = self.mouse-y; root.to = root.from; }
+                if (e.kind == PointerEventKind.down) { root.from = self.over < S.queue.length ? self.over : -1; root.from-id = root.from >= 0 ? S.queue[root.from].id : ""; root.grab-y = self.mouse-y; root.to = root.from; }
                 if (e.kind == PointerEventKind.up) {
                     if (root.dragging) {
-                        if (root.to != root.from) { S.queue-move(root.from, root.to); }
+                        if (root.to != root.from && root.from < S.queue.length && S.queue[root.from].id == root.from-id) { S.queue-move(root.from, root.to); }
                     } else if (root.from >= 0 && root.from == floor(self.mouse-y / 76px)) {
                         if (root.from == S.queue-now) { S.toggle(); } else { S.queue-play(root.from); }
                     }
