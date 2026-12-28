@@ -2,6 +2,7 @@
 //! deleting them, and keeping others' playlists in the library.
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use llm_core::is_valid_video_id;
@@ -24,6 +25,8 @@ const FRESH: Duration = Duration::from_secs(180);
 /// How long the server may lag behind a change made here.
 const LAG: Duration = Duration::from_secs(60);
 /// How long a song taken out of a playlist can be put back.
+/// A list may be changed on the phone, too.
+const INSIDE: Duration = Duration::from_secs(300);
 const UNDO: Duration = Duration::from_secs(6);
 
 #[derive(Default)]
@@ -43,6 +46,8 @@ pub struct Lists {
     pub privacy: usize,
     /// The playlists on offer for `song`, and whether each has it.
     offer: Vec<(Value, bool)>,
+    /// The songs in the own playlists, as they were read a short while ago.
+    insides: HashMap<String, (Instant, Arc<HashSet<String>>)>,
     /// A song taken off the screen, but not yet out of its playlist.
     dropping: Option<Dropping>,
 }
@@ -345,6 +350,7 @@ impl App {
     }
 
     fn forget_list(&self, id: &str) {
+        self.lists.borrow_mut().insides.remove(&bare(id));
         let mut p = self.pages.borrow_mut();
         for id in [id.to_string(), bare(id), format!("VL{}", bare(id))] {
             p.drop_cached(&format!("playlist:{id}"));
@@ -561,12 +567,16 @@ impl App {
             let back = app.back.clone();
             app.back.rt.spawn(async move {
                 let has = match back.client() {
-                    Some(c) => c.fetch_playlists_for(&[id]).await.unwrap_or_default(),
+                    Some(c) => c
+                        .fetch_playlists_for(std::slice::from_ref(&id))
+                        .await
+                        .unwrap_or_default(),
                     None => vec![],
                 };
                 on_ui(move |app| {
                     if app.form_turn.get() == turn {
                         app.show_picks(has, error);
+                        app.look_inside(&id);
                     }
                 });
             });
@@ -595,6 +605,73 @@ impl App {
         self.picks_on.set_vec(has);
         self.s().set_picks_changed(false);
         self.list_art(&list, ModelKey::Picks, 44.);
+    }
+
+    /// YouTube Music may keep quiet about which playlists have the song: then the playlists
+    /// themselves are read, a few at a time.
+    fn look_inside(&self, song: &str) {
+        let mut open = vec![];
+        {
+            let l = self.lists.borrow();
+            for (v, _) in l.offer.iter().filter(|o| !o.0["has"].is_boolean()) {
+                let id = text(v, "id").to_string();
+                match l.insides.get(&bare(&id)) {
+                    Some((at, songs)) if at.elapsed() < INSIDE => {
+                        if songs.contains(song) {
+                            open.push((id, true));
+                        }
+                    }
+                    _ => open.push((id, false)),
+                }
+            }
+        }
+        let turn = self.form_turn.get();
+        let few = Arc::new(tokio::sync::Semaphore::new(4));
+        for (id, known) in open.into_iter().take(40) {
+            if known {
+                self.found_inside(&id);
+                continue;
+            }
+            let Some(c) = self.back.client() else { return };
+            let (few, song) = (few.clone(), song.to_string());
+            self.back.rt.spawn(async move {
+                let Ok(_turn) = few.acquire().await else {
+                    return;
+                };
+                let Ok(p) = c.fetch_playlist_page(&id).await else {
+                    return;
+                };
+                let songs: HashSet<String> = p.tracks.into_iter().map(|t| t.track.id).collect();
+                on_ui(move |app| {
+                    let has = songs.contains(&song);
+                    let kept = (Instant::now(), Arc::new(songs));
+                    app.lists.borrow_mut().insides.insert(bare(&id), kept);
+                    if has && app.form_turn.get() == turn {
+                        app.found_inside(&id);
+                    }
+                });
+            });
+        }
+    }
+
+    /// The song turns out to be in this playlist: it gets its tick, or needs no adding.
+    fn found_inside(&self, id: &str) {
+        let mut l = self.lists.borrow_mut();
+        let Some(i) = l
+            .offer
+            .iter()
+            .position(|o| bare(text(&o.0, "id")) == bare(id))
+        else {
+            return;
+        };
+        l.offer[i].1 = true;
+        drop(l);
+        self.picks_on.set_row_data(i, true);
+        if let Some(mut item) = self.picks.row_data(i) {
+            item.badge = "追加済み".into();
+            self.picks.set_row_data(i, item);
+        }
+        self.s().set_picks_changed(!self.picked().is_empty());
     }
 
     /// Ticks a playlist, or takes the tick away.
@@ -974,6 +1051,168 @@ impl App {
             }
             look("deleted").await;
             eprintln!("test: done");
+        });
+    }
+}
+
+/// `--script "list-test <song> <song>"`: makes one private playlist, fills and empties it the way
+/// the windows do, and deletes it. No other playlist is changed.
+#[cfg(feature = "account-test")]
+impl App {
+    pub fn list_test(self: &Rc<Self>, a: String, b: String) {
+        let back = self.back.clone();
+        self.back.rt.spawn(async move {
+            let wait = |s| tokio::time::sleep(Duration::from_secs(s));
+            let c = back.client().expect("a login");
+            let new = Edit::New {
+                title: "Lunarテスト".into(),
+                about: "動作確認用".into(),
+                privacy: "PRIVATE",
+                songs: vec![],
+            };
+            let id = match edit(&back, "", new).await {
+                Ok(id) if id.len() > 10 => id,
+                other => return eprintln!("test: not made {}", other.is_ok()),
+            };
+            eprintln!("test: made");
+            wait(6).await;
+            let look = |what: &'static str| {
+                let (c, id, a, b) = (c.clone(), id.clone(), a.clone(), b.clone());
+                async move {
+                    let names = |t: &str| {
+                        if t == a {
+                            "A"
+                        } else if t == b {
+                            "B"
+                        } else {
+                            "?"
+                        }
+                    };
+                    match c.fetch_playlist_page(&id).await {
+                        Ok(p) => eprintln!(
+                            "test: {what}: {:?}",
+                            p.tracks
+                                .iter()
+                                .map(|t| (names(&t.track.id), t.set_video_id.is_some()))
+                                .collect::<Vec<_>>()
+                        ),
+                        Err(e) => eprintln!("test: {what}: {e}"),
+                    }
+                    for song in [&a, &b] {
+                        let l = c.fetch_playlists_for(std::slice::from_ref(song)).await;
+                        let l = l.unwrap_or_default();
+                        let this = l.iter().find(|v| bare(text(v, "id")) == bare(&id));
+                        eprintln!(
+                            "test:   {} in it: {:?} of {} lists",
+                            names(song),
+                            this.map(|v| v["has"].clone()),
+                            l.len()
+                        );
+                    }
+                }
+            };
+            look("empty").await;
+            for song in [&a, &b] {
+                let v = json!({ "kind": "song", "id": song, "title": "test" });
+                on_ui(move |app| app.ask_pick(v));
+                wait(6).await;
+                let key = id.clone();
+                on_ui(move |app| {
+                    let l = app.lists.borrow();
+                    let at = l
+                        .offer
+                        .iter()
+                        .position(|o| bare(text(&o.0, "id")) == bare(&key));
+                    drop(l);
+                    eprintln!("test: offered {}", at.is_some());
+                    if let Some(at) = at {
+                        app.pick_list(at);
+                        let only = app.picked();
+                        if only.len() == 1 && bare(text(&only[0].0, "id")) == bare(&key) {
+                            app.save_picks();
+                        }
+                    }
+                });
+                wait(7).await;
+            }
+            look("both added").await;
+            let page = Nav::Page {
+                kind: "playlist".into(),
+                id: id.clone(),
+                title: "test".into(),
+                thumbnail: String::new(),
+            };
+            on_ui(move |app| app.go(page));
+            wait(6).await;
+            let take = |song: String, id: String| {
+                on_ui(move |app| {
+                    if app.open_list_id().map(|i| bare(&i)) != Some(bare(&id)) {
+                        return eprintln!("test: another page is open");
+                    }
+                    let shown = app.pages.borrow().shown.clone();
+                    let items = shown["sections"][0]["items"].as_array().cloned();
+                    let v = items.unwrap_or_default();
+                    match v.iter().find(|v| v["id"] == song.as_str()) {
+                        Some(v) => app.drop_from_list(v),
+                        None => eprintln!("test: not on the page"),
+                    }
+                })
+            };
+            take(a.clone(), id.clone());
+            wait(2).await;
+            on_ui(|app| app.undo_drop());
+            wait(8).await;
+            look("taken out and put back").await;
+            take(a.clone(), id.clone());
+            wait(12).await;
+            look("A taken out").await;
+            for _ in 0..4 {
+                let gone = edit(&back, &id, Edit::Delete).await;
+                eprintln!("test: delete {gone:?}");
+                if gone.is_ok() {
+                    break;
+                }
+                wait(4).await;
+            }
+            wait(6).await;
+            let mine = c.fetch_my_playlists().await;
+            let left = mine.map(|l| l.iter().any(|v| bare(text(v, "id")) == bare(&id)));
+            eprintln!("test: still in my lists {left:?}");
+            eprintln!("test: done");
+        });
+    }
+    /// `--script "ticks-test"`: whether the window marks the playlist a song is in. Only reads.
+    pub fn ticks_test(self: &Rc<Self>) {
+        let back = self.back.clone();
+        self.back.rt.spawn(async move {
+            let c = back.client().expect("a login");
+            let l = c.fetch_playlists_for(&["0xSiBpUdW4E".into()]).await;
+            for v in l.unwrap_or_default() {
+                let id = text(&v, "id").to_string();
+                let Ok(p) = c.fetch_playlist_page(&id).await else {
+                    continue;
+                };
+                let Some(t) = p.tracks.last() else { continue };
+                let song = json!({ "kind": "song", "id": t.track.id, "title": "test" });
+                on_ui(move |app| app.ask_pick(song));
+                tokio::time::sleep(Duration::from_secs(9)).await;
+                let songs = p.tracks.len();
+                on_ui(move |app| {
+                    let l = app.lists.borrow();
+                    let at = l
+                        .offer
+                        .iter()
+                        .position(|o| bare(text(&o.0, "id")) == bare(&id));
+                    let on = at.and_then(|i| app.picks_on.row_data(i));
+                    let all = app.picks_on.iter().filter(|on| *on).count();
+                    drop(l);
+                    eprintln!(
+                        "test: the last of {songs} songs: marked {on:?}, {all} marks, unsaved changes {}",
+                        app.s().get_picks_changed()
+                    );
+                });
+                return;
+            }
         });
     }
 }

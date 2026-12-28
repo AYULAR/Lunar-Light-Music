@@ -104,6 +104,10 @@ fn act(app: &Rc<App>, words: &[String]) {
         }
         "log" => app.log(),
         #[cfg(feature = "account-test")]
+        "ticks-test" => app.ticks_test(),
+        #[cfg(feature = "account-test")]
+        "list-test" => app.list_test(words[1].clone(), words[2].clone()),
+        #[cfg(feature = "account-test")]
         "account-test" => app.account_test(words[1].clone(), words[2].clone()),
         "more" => app.more(&words[1]),
         "close" => app.close_window(),

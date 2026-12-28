@@ -125,6 +125,19 @@ impl SqliteStore {
             tx.commit()
                 .map_err(|e| format!("Failed to commit migration v2 tx: {}", e))?;
         }
+        if user_version < 3 {
+            // Up to 0.3.0 the first search result was kept, also when it was for a recording
+            // of another length. These are only copies and are looked up again.
+            let tx = conn
+                .transaction()
+                .map_err(|e| format!("Failed to begin migration v3 tx: {}", e))?;
+            tx.execute_batch(
+                "DELETE FROM lyrics_cache WHERE source = 'LRCLIB'; PRAGMA user_version = 3;",
+            )
+            .map_err(|e| format!("Failed to clear stale lyrics: {}", e))?;
+            tx.commit()
+                .map_err(|e| format!("Failed to commit migration v3 tx: {}", e))?;
+        }
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -486,12 +499,12 @@ impl SqliteStore {
         .ok()
         .flatten()
         .unwrap_or(0)
-        .clamp(-5000, 5000)
+        .clamp(-60_000, 60_000)
     }
 
     /// Persists the per-track lyrics timing offset in milliseconds (clamped to ±5000 ms).
     pub fn set_lyrics_offset_ms(&self, video_id: &str, offset_ms: i64) -> Result<(), String> {
-        let clamped = offset_ms.clamp(-5000, 5000);
+        let clamped = offset_ms.clamp(-60_000, 60_000);
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         if clamped == 0 {
             conn.execute(
@@ -719,8 +732,8 @@ mod tests {
         assert_eq!(store.get_lyrics_offset_ms("vid1"), 0);
         store.set_lyrics_offset_ms("vid1", 750).unwrap();
         assert_eq!(store.get_lyrics_offset_ms("vid1"), 750);
-        store.set_lyrics_offset_ms("vid1", 99999).unwrap();
-        assert_eq!(store.get_lyrics_offset_ms("vid1"), 5000);
+        store.set_lyrics_offset_ms("vid1", 99_999).unwrap();
+        assert_eq!(store.get_lyrics_offset_ms("vid1"), 60_000);
         store.set_lyrics_offset_ms("vid1", 0).unwrap();
         assert_eq!(store.get_lyrics_offset_ms("vid1"), 0);
 
@@ -735,6 +748,31 @@ mod tests {
         store.put_cached_lyrics("vid1", &data).unwrap();
         assert_eq!(store.get_cached_lyrics("vid1"), Some(data));
 
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn migration_forgets_lyrics_of_a_search_that_did_not_look_at_the_length() {
+        let path = test_db_path("lyrics-v3");
+        let _ = fs::remove_file(&path);
+        let store = SqliteStore::with_path(path.clone()).unwrap();
+        for (id, source) in [("searched", "LRCLIB"), ("fitting", "YouTube Music")] {
+            let data = LyricsData {
+                plain: vec!["a".into()],
+                source: Some(source.into()),
+                ..Default::default()
+            };
+            store.put_cached_lyrics(id, &data).unwrap();
+        }
+        let old = store.conn.lock().unwrap();
+        old.execute_batch("PRAGMA user_version = 2;").unwrap();
+        drop(old);
+        drop(store);
+
+        let store = SqliteStore::with_path(path.clone()).unwrap();
+        assert!(store.get_cached_lyrics("searched").is_none());
+        assert!(store.get_cached_lyrics("fitting").is_some());
+        drop(store);
         let _ = fs::remove_file(&path);
     }
 
@@ -793,7 +831,7 @@ mod tests {
             .unwrap()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(uv, 2);
+        assert_eq!(uv, 3);
 
         let _ = fs::remove_file(&path);
     }

@@ -191,6 +191,14 @@ component LyricsView inherits Rectangle {
             TextButton { width: 52px; text: S.lyrics-offset; clicked => { S.lyric-shift(0); } }
             TextButton { text: "+0.25s"; clicked => { S.lyric-shift(1); } }
         }
+        // Large steps below the fine ones.
+        if S.lyrics-timed: HorizontalLayout {
+            x: 91.5px; y: 34px; width: self.preferred-width; height: 21px; spacing: 4px;
+            TextButton { text: "−5s"; clicked => { S.lyric-shift(-20); } }
+            TextButton { text: "−1s"; clicked => { S.lyric-shift(-4); } }
+            TextButton { text: "+1s"; clicked => { S.lyric-shift(4); } }
+            TextButton { text: "+5s"; clicked => { S.lyric-shift(20); } }
+        }
         if S.lyrics-timed: TextButton { x: parent.width - 11px - self.width; y: 7px; text: "現在位置へ"; clicked => { root.hand = false; root.show-now(true); } }
         copy := TextButton { x: S.lyrics-timed ? 11px : (parent.width - self.width) / 2; y: S.lyrics-timed ? 34px : 7px; text: "コピー"; clicked => { S.lyric-copy(); } }
         TextButton { x: parent.width - 11px - self.width; y: S.lyrics-timed ? 34px : 7px; text: "歌詞を検索"; clicked => { S.lyric-search(); } }

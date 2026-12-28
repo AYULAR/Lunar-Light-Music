@@ -241,14 +241,9 @@ impl App {
             .queue
             .borrow()
             .current()
+            .filter(|t| t.id == id)
             .and_then(|t| t.duration_secs)
-            .or_else(|| {
-                self.back
-                    .engine
-                    .as_ref()
-                    .map(|e| e.snapshot().duration_secs as u64)
-                    .filter(|d| *d > 0)
-            });
+            .filter(|d| *d > 0);
         let back = self.back.clone();
         self.back.rt.spawn(async move {
             let picked = back
@@ -262,6 +257,23 @@ impl App {
                     .and_then(|d| d.get_cached_lyrics(&id))
                     .filter(|l| !l.synced.is_empty() || !l.plain.is_empty())
             });
+            // Which recording's lyrics fit is told by its length. A song that has only
+            // just begun may not know it yet.
+            let mut secs = secs;
+            if let Some(e) = back.engine.as_ref().filter(|_| stored.is_none()) {
+                for _ in 0..32 {
+                    if secs.is_some() {
+                        break;
+                    }
+                    let now = e.snapshot();
+                    if now.current_track.as_ref().is_some_and(|t| t.id == id) {
+                        secs = Some(now.duration_secs as u64).filter(|d| *d > 0);
+                    }
+                    if secs.is_none() {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                }
+            }
             let got = match (stored, &back.ytm) {
                 (Some(l), _) => Ok(l),
                 (None, None) => Err("ネットワークを使えません".into()),
@@ -271,7 +283,9 @@ impl App {
                     }
                     Ok(l) => {
                         // Lyrics without times are asked for again: timed ones may exist by then.
-                        if let Some(d) = back.db.as_ref().filter(|_| !l.synced.is_empty()) {
+                        // Without the length they may be another recording's.
+                        let keep = !l.synced.is_empty() && secs.is_some();
+                        if let Some(d) = back.db.as_ref().filter(|_| keep) {
                             let _ = d.put_cached_lyrics(&id, &l);
                         }
                         Ok(l)
@@ -377,13 +391,14 @@ impl App {
         self.watch(60);
     }
 
-    /// One step of a quarter second, or back to none with 0.
+    /// So many steps of a quarter second, or back to none with 0. A video may have a long
+    /// opening that the song lacks, so it goes up to a minute.
     pub fn lyric_shift(&self, by: i32) {
         let mut l = self.lyrics.borrow_mut();
         l.offset = if by == 0 {
             0.
         } else {
-            (l.offset + by as f64 * 0.25).clamp(-5., 5.)
+            (l.offset + by as f64 * 0.25).clamp(-60., 60.)
         };
         if let Some(d) = &self.back.db {
             let _ = d.set_lyrics_offset_ms(&l.id, (l.offset * 1000.) as i64);
