@@ -2,7 +2,7 @@
 //! 0.3 update from as well: `latest.json` of the newest release names one per system, and only
 //! what is signed with the project's key is used.
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -203,6 +203,36 @@ fn unpack(data: &[u8], to: &Path) -> Result<PathBuf, String> {
         .ok_or("更新の中身が見つかりません".into())
 }
 
+/// Runs a program as soon as this one has ended, whose end of the pipe is closed then. To look
+/// for the process instead would never end if nobody takes note that it is gone.
+fn afterwards(what: &[&std::ffi::OsStr]) -> std::io::Result<std::process::Child> {
+    let mut c = Command::new("sh");
+    c.args(["-c", r#"read -r _; exec "$@" </dev/null"#, "sh"])
+        .args(what)
+        .stdin(Stdio::piped());
+    // Not in the folder of the running AppImage, which goes away with it.
+    c.current_dir(dirs::home_dir().unwrap_or_else(|| "/".into()));
+    // Set by the running AppImage for its own libraries.
+    let dir = std::env::var("APPDIR").unwrap_or_default();
+    for (name, value) in std::env::vars_os() {
+        let value = value.to_string_lossy();
+        if matches!(name.to_str(), Some("APPIMAGE" | "APPDIR" | "ARGV0" | "OWD")) {
+            c.env_remove(name);
+        } else if !dir.is_empty() && value.contains(&dir) {
+            let left: Vec<&str> = value
+                .split(':')
+                .filter(|p| !p.contains(&dir) && !p.is_empty())
+                .collect();
+            if left.is_empty() {
+                c.env_remove(name);
+            } else {
+                c.env(name, left.join(":"));
+            }
+        }
+    }
+    c.spawn()
+}
+
 /// Starts the new version as soon as this one has ended.
 fn follow(way: &Way, installer: Option<&PathBuf>) -> std::io::Result<()> {
     if let Some(setup) = installer {
@@ -212,35 +242,14 @@ fn follow(way: &Way, installer: Option<&PathBuf>) -> std::io::Result<()> {
             .spawn()
             .map(drop);
     }
-    const WAIT: &str = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; shift; exec "$@""#;
-    let mut c = Command::new("sh");
-    c.args(["-c", WAIT, "sh", &std::process::id().to_string()]);
-    match way {
-        Way::Bundle(app) => c.args(["open", "-n"]).arg(app),
-        Way::AppImage(at) => c.arg(at),
+    let child = match way {
+        Way::Bundle(app) => afterwards(&["open".as_ref(), "-n".as_ref(), app.as_ref()])?,
+        Way::AppImage(at) => afterwards(&[at.as_ref()])?,
         Way::Installer => return Ok(()),
     };
-    // Set by the AppImage that is running for its own libraries.
-    for (name, value) in std::env::vars_os() {
-        let own = matches!(name.to_str(), Some("APPIMAGE" | "APPDIR" | "ARGV0" | "OWD"));
-        let dir = std::env::var("APPDIR").unwrap_or_default();
-        if own {
-            c.env_remove(name);
-        } else if !dir.is_empty() && value.to_string_lossy().contains(&dir) {
-            let left: Vec<String> = value
-                .to_string_lossy()
-                .split(':')
-                .filter(|p| !p.contains(&dir) && !p.is_empty())
-                .map(String::from)
-                .collect();
-            if left.is_empty() {
-                c.env_remove(name)
-            } else {
-                c.env(name, left.join(":"))
-            };
-        }
-    }
-    c.spawn().map(drop)
+    // Keeps the pipe open for as long as the app is there.
+    std::mem::forget(child);
+    Ok(())
 }
 
 impl App {
@@ -333,6 +342,18 @@ mod tests {
             "0.3.0"
         )
         .is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_next_one_starts_after_the_end() {
+        let at = std::env::temp_dir().join(format!("lunar-follow-test-{}", std::process::id()));
+        let mut child = afterwards(&["touch".as_ref(), at.as_ref()]).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!at.exists() && child.try_wait().unwrap().is_none());
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success() && at.exists());
+        std::fs::remove_file(&at).unwrap();
     }
 
     #[cfg(unix)]
