@@ -268,3 +268,68 @@ jobs:
           draft: false
           generate_release_notes: true
           fail_on_unmatched_files: true
+
+  old:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, bundle: nsis }
+          - { os: ubuntu-22.04, bundle: appimage }
+          - { os: macos-latest, bundle: app }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: tools }
+      - uses: actions/checkout@v4
+        with: { ref: v0.2.8, path: old }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: old }
+      - uses: taiki-e/install-action@v2
+        with: { tool: tauri-cli }
+      - if: matrix.os == 'ubuntu-22.04'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev libopus-dev libssl-dev libfontconfig1-dev pkg-config
+      - if: matrix.os == 'macos-latest'
+        run: brew install opus pkg-config
+      - shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then python tools/migrate/patch_old.py old; else python3 tools/migrate/patch_old.py old; fi
+          mkdir -p old/crates/llm-tauri/resources/yt-dlp && touch old/crates/llm-tauri/resources/yt-dlp/placeholder
+          cd old/crates/llm-tauri && cargo tauri build --bundles ${{ matrix.bundle }}
+          cd ../../target/release/bundle && mkdir -p "$GITHUB_WORKSPACE/oldout"
+          case "$RUNNER_OS" in
+            Windows) cp nsis/*-setup.exe "$GITHUB_WORKSPACE/oldout/old.exe";;
+            Linux) cp appimage/*.AppImage "$GITHUB_WORKSPACE/oldout/old.AppImage";;
+            macOS) tar -czf "$GITHUB_WORKSPACE/oldout/old.tar.gz" -C macos "Lunar Light Music.app";;
+          esac
+      - uses: actions/upload-artifact@v4
+        with: { name: "old-${{ matrix.os }}", path: oldout }
+
+  migrate:
+    needs: [build, old]
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: "old-${{ matrix.os }}", path: oldout }
+      - uses: actions/download-artifact@v4
+        with: { name: "lunar-light-${{ matrix.os }}", path: newout }
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: pip install -q pillow && python migrate/migrate.py oldout/old.exe newout result
+      - if: runner.os == 'macOS'
+        run: tar -xzf oldout/old.tar.gz && python3 migrate/migrate.py "Lunar Light Music.app" newout result
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb imagemagick libfuse2 gnome-keyring dbus-x11 libegl1 libgl1-mesa-dri libwebkit2gtk-4.1-0 fonts-noto-cjk
+          dbus-run-session -- bash -c 'echo -n test | gnome-keyring-daemon --unlock --components=secrets; xvfb-run -a -s "-screen 0 1400x900x24" python3 migrate/migrate.py oldout/old.AppImage newout result'
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "result-${{ matrix.os }}", path: result }

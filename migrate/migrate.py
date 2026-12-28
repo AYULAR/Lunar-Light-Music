@@ -1,0 +1,97 @@
+"""Installs the old app, lets it update itself to the new one and looks at what is left.
+migrate.py OLD NEW_DIR OUT"""
+import functools, glob, hashlib, http.server, json, os, pathlib, platform, shutil, subprocess, sys, threading, time
+old, new_dir, out = (os.path.abspath(a) for a in sys.argv[1:4])
+os.makedirs(out, exist_ok=True)
+OS = platform.system(); HOME = pathlib.Path.home()
+failed = []
+def say(*a): print(time.strftime("%H:%M:%S"), *a, flush=True)
+def check(what, ok, extra=""):
+    say("OK  " if ok else "FAIL", what, extra)
+    if not ok: failed.append(what)
+config = {"Windows": pathlib.Path(os.environ.get("APPDATA", ".")), "Darwin": HOME / "Library/Application Support"}.get(OS, HOME / ".config") / "lunar-light-music"
+name = {"Windows": "windows-x64-setup.exe", "Darwin": "macos-aarch64.app.tar.gz"}.get(OS, "linux-x64.AppImage")
+asset = glob.glob(f"{new_dir}/*{name}")[0]
+key = {"Windows": "windows-x86_64", "Darwin": "darwin-aarch64"}.get(OS, "linux-x86_64")
+serve = pathlib.Path(out, "serve"); serve.mkdir(exist_ok=True)
+shutil.copy(asset, serve / "new.bin")
+json.dump({"version": "0.3.0", "notes": "", "pub_date": "2026-12-28T00:00:00Z", "platforms": {key: {"signature": open(asset + ".sig").read().strip(), "url": "http://127.0.0.1:8123/new.bin"}}}, open(serve / "latest.json", "w"))
+seen = []
+class H(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, f, *a): seen.append(a[0] if a else f); say("server:", f % a)
+threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8123), functools.partial(H, directory=str(serve))).serve_forever, daemon=True).start()
+
+def shot(n):
+    f = f"{out}/{OS}-{n}.png"
+    try:
+        if OS == "Linux": subprocess.run(["import", "-window", "root", f], timeout=30)
+        elif OS == "Darwin": subprocess.run(["screencapture", "-x", f], timeout=30)
+        else:
+            from PIL import ImageGrab
+            ImageGrab.grab().save(f)
+    except Exception as e: say("no picture:", e)
+def running():
+    if OS == "Windows":
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Process lunar* | % { \"$($_.Id) $($_.ProcessName) $($_.MainWindowTitle) $($_.Path)\" }"], capture_output=True, text=True)
+        return [l for l in r.stdout.splitlines() if l.strip()]
+    r = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True)
+    return [l.strip() for l in r.stdout.splitlines() if "lunar-light-music-tauri" in l and "ps -axo" not in l]
+def sha(p): return hashlib.sha256(open(p, "rb").read()).hexdigest()
+env = dict(os.environ)
+if OS == "Windows":
+    subprocess.run([old, "/S"], check=True, timeout=300)
+    app = pathlib.Path(os.environ["LOCALAPPDATA"], "Lunar Light Music"); exe = app / "lunar-light-music-tauri.exe"
+    start = [str(exe)]
+elif OS == "Darwin":
+    app = HOME / "Applications/Lunar Light Music.app"; app.parent.mkdir(exist_ok=True)
+    subprocess.run(["cp", "-R", old, str(app)], check=True)
+    exe = app / "Contents/MacOS/lunar-light-music-tauri"; start = [str(exe)]
+else:
+    app = exe = HOME / "Apps/Lunar.AppImage"; app.parent.mkdir(exist_ok=True); shutil.copy(old, app); app.chmod(0o755); start = [str(app)]
+before = sha(exe)
+mine = {"theme": "light", "volume": 0.37, "eq_enabled": True, "eq_gains_db": [1, 2, 3, 4, 5], "accent_color": "#22aa66", "crossfade_secs": 4, "viz_bar_count": 48, "notify_on_track_change": False, "close_to_tray": False, "lyrics_font_size": 21}
+config.mkdir(parents=True, exist_ok=True)
+json.dump(mine, open(config / "settings.json", "w"))
+picked = {"Windows": pathlib.Path(os.environ.get("LOCALAPPDATA", ".")), "Darwin": HOME / "Library/Caches"}.get(OS, HOME / ".cache") / "lunar-light-music/lyrics/picked"
+picked.mkdir(parents=True, exist_ok=True); (picked / "dQw4w9WgXcQ.json").write_text('{"ok":true,"lines":["x"]}')
+log = open(f"{out}/app.log", "wb")
+say("starting", start)
+p = subprocess.Popen(start, stdout=log, stderr=log, env=env, cwd=str(HOME))
+time.sleep(14); say("old:", running()); shot("1-old")
+end = time.time() + 300
+def replaced():
+    try: return sha(exe) != before
+    except OSError: return False
+while time.time() < end and not replaced(): time.sleep(2)
+check("the program was replaced", exe.exists() and sha(exe) != before)
+time.sleep(45)
+now = running(); say("new:", now); shot("2-new")
+check("the new version runs", bool(now))
+files = sorted(str(f.relative_to(config)) for f in config.rglob("*") if f.is_file() and "webview" not in str(f))
+say("config:", files)
+def kept(when):
+    s = json.load(open(config / "settings.json", encoding="utf-8"))
+    bad = {k: (v, s.get(k)) for k, v in mine.items() if (abs(s.get(k, 9) - v) > 1e-4 if isinstance(v, float) else s.get(k) != v)}
+    check("settings kept " + when, not bad, str(bad))
+kept("after the update")
+check("login kept (meta)", (config / "auth-meta.json").exists(), (config / "auth-meta.json").read_text() if (config / "auth-meta.json").exists() else "")
+check("chosen lyrics kept", (picked / "dQw4w9WgXcQ.json").exists())
+if OS == "Windows":
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-Item '%s').VersionInfo | Format-List ProductName,ProductVersion,FileVersion; Get-ChildItem -Recurse '%s' | %% FullName; Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' | ? DisplayName -like 'Lunar*' | Format-List DisplayName,DisplayVersion,InstallLocation; Get-ChildItem -Recurse \"$env:APPDATA\\Microsoft\\Windows\\Start Menu\",\"$env:USERPROFILE\\Desktop\" -Filter 'Lunar*' | %% FullName" % (exe, app)], capture_output=True, text=True); say(r.stdout, r.stderr)
+# End it the hard way, then start it again and ask what it knows.
+if OS == "Windows": subprocess.run(["taskkill", "/IM", "lunar-light-music-tauri.exe", "/F"])
+else: subprocess.run(["pkill", "-f", "lunar-light-music-tauri"])
+time.sleep(4)
+try:
+    r = subprocess.run(start + ["--script", "9000 log; 500 go settings; 4000 shot " + f"{out}/{OS}-3-settings.png" + "; 1000 quit"], capture_output=True, timeout=120, cwd=str(HOME))
+    said = r.stderr.decode("utf-8", "replace"); say("said:", said[-3000:], "code", r.returncode)
+    check("starts again and ends by itself", r.returncode == 0)
+    check("volume in the app", "volume 0.37" in said)
+    check("login in the app", "signed-in true" in said)
+    check("version in the app", "version 0.3.0" in said)
+except subprocess.TimeoutExpired as e:
+    shot("3-hangs"); check("starts again and ends by itself", False, str((e.stderr or b"")[-2000:]))
+kept("after the restart")
+log.close(); say(open(f"{out}/app.log", "rb").read().decode("utf-8", "replace")[-3000:])
+shutil.rmtree(serve)
+say("failed:", failed); sys.exit(bool(failed))
