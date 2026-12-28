@@ -41,6 +41,18 @@ pub enum Nav {
 }
 
 impl Nav {
+    /// The original of a song and others who sing it.
+    pub fn compare(song: &Value) -> Self {
+        let t = js_item_to_track(song);
+        let of = json!({ "id": t.id, "title": t.title, "artistName": t.artists_display(), "durationSecs": t.duration_secs });
+        Nav::Page {
+            kind: COMPARE.into(),
+            id: of.to_string(),
+            title: text(song, "title").into(),
+            thumbnail: String::new(),
+        }
+    }
+
     pub fn key(&self) -> String {
         match self {
             Nav::Home => String::new(),
@@ -98,6 +110,7 @@ impl Default for Pages {
 
 #[derive(Clone)]
 pub enum Act {
+    Compare,
     Play,
     Radio,
     Next,
@@ -164,6 +177,9 @@ fn in_playlist(tracks: &[llm_core::Track], id: &str) -> Vec<Value> {
 }
 
 /// The page in the shape the versions before 0.3 had it.
+/// The kind of the page [`Nav::compare`] opens.
+const COMPARE: &str = "compare";
+
 async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
     let ytm = back.ytm.as_ref().ok_or("ネットワークを使えません")?;
     match kind {
@@ -173,6 +189,22 @@ async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
             let year = a.year.map(|y| y.to_string()).unwrap_or_default();
             Ok(
                 json!({ "kind": kind, "title": a.name, "subtitle": joined(&[&a.artists.join(", "), &year]), "thumbnail": a.cover_url, "playAll": items.first(), "sections": [{ "title": "収録曲", "items": items }] }),
+            )
+        }
+        COMPARE => {
+            let of: Value = serde_json::from_str(id).map_err(|e| e.to_string())?;
+            let found = ytm.same_song(&js_item_to_track(&of)).await?;
+            let list = |t: &[llm_core::Track]| t.iter().map(track_to_js_item).collect::<Vec<_>>();
+            let name = if found.name.is_empty() {
+                text(&of, "title")
+            } else {
+                &found.name
+            };
+            Ok(
+                json!({ "kind": kind, "title": name, "subtitle": "歌ってみたの聴き比べ", "sections": [
+                { "title": "原曲", "items": list(found.original.as_slice()) },
+                { "title": "ほかの歌ってみた", "items": list(&found.covers) },
+            ] }),
             )
         }
         "library" => {
@@ -681,6 +713,10 @@ impl App {
                 s.set_empty_title("再生履歴がありません".into());
                 s.set_empty_text("このアプリで再生した曲がここに並びます。".into());
             }
+            if list.is_empty() && kind == COMPARE {
+                s.set_empty_title("ほかの歌ってみたが見つかりませんでした".into());
+                s.set_empty_text("同じ曲だと確かめられたものだけを、ここに並べます。".into());
+            }
             if list.is_empty() && kind == "library" {
                 s.set_empty_title("アイテムがありません".into());
                 s.set_empty_text(
@@ -1141,6 +1177,15 @@ impl App {
                 self.toggle();
                 return;
             }
+            let compares =
+                matches!(&self.pages.borrow().now, Nav::Page { kind, .. } if kind == COMPARE);
+            if compares && !self.queue.borrow().items.is_empty() {
+                // From one singer to the next, and then on with the queue as it was.
+                let i = self.queue.borrow_mut().play_next(js_item_to_track(v));
+                self.queue_changed(Some(i));
+                self.play_at(i);
+                return;
+            }
             let list = Some(text(v, "playlistId").to_string()).filter(|p| !p.is_empty());
             self.start(js_item_to_track(v), list, None);
             return;
@@ -1174,6 +1219,7 @@ impl App {
                 ("次に再生", Act::Next),
                 ("キューに追加", Act::Enqueue),
                 ("プレイリストに追加", Act::AddTo),
+                ("歌ってみたを聴き比べる", Act::Compare),
             ]);
             if index >= 0 && index > self.s().get_queue_now() {
                 list.extend([("先頭に移動", Act::Front), ("キューから削除", Act::Remove)]);
@@ -1275,6 +1321,7 @@ impl App {
             }
             Act::Remove => self.queue_remove(at.unwrap_or(usize::MAX)),
             Act::Download => self.download_value(&v),
+            Act::Compare => self.go(Nav::compare(&v)),
             Act::AddTo => self.ask_pick(v.clone()),
             Act::DropFrom => self.drop_from_list(&v),
             Act::Save => self.toggle_saved(text(&v, "id"), title, pic),

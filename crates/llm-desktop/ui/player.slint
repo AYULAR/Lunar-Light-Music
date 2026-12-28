@@ -52,13 +52,14 @@ component Extras inherits Rectangle {
     property <length> c1: w(e1.want, e4.want);
     property <length> c2: w(e2.want, e5.want);
     property <length> step: flat ? 0px : 46px;
-    out property <length> wide: flat ? e5.x + e5.width : c0 + c1 + c2 + 16px;
+    out property <length> wide: flat ? e6.x + e6.width : c0 + c1 + c2 + 16px;
     e0 := Extra { width: root.flat ? w(self.want, 0px) : root.c0; icon: @image-url("icons/pitch.svg"); label: "音程（キー変更）"; words: S.pitch-words; clicked => { S.more("pitch"); } }
     e1 := Extra { x: e0.width + 8px; width: root.flat ? w(self.want, 0px) : root.c1; icon: @image-url("icons/ab.svg"); label: "A-Bリピート"; words: S.ab-words; clicked => { S.more("ab"); } }
     e2 := Extra { x: e1.x + e1.width + 8px; width: root.flat ? 54px : root.c2; plain: S.speed-words; label: "再生速度"; clicked => { S.more("speed"); } }
     e3 := Extra { x: root.flat ? e2.x + e2.width + 8px : 0px; y: root.step; width: root.flat ? w(self.want, 0px) : root.c0; icon: @image-url("icons/sleep.svg"); label: "スリープタイマー"; words: S.sleep-words; clicked => { S.more("sleep"); } }
     e4 := Extra { x: root.flat ? e3.x + e3.width + 8px : e1.x; y: root.step; width: root.flat ? 54px : root.c1; icon: @image-url("icons/download.svg"); label: "ダウンロード"; enabled: !S.downloading; clicked => { S.more("download"); } }
     e5 := Extra { x: root.flat ? e4.x + e4.width + 8px : e2.x; y: root.step; width: root.flat ? 54px : root.c2; icon: @image-url("icons/share.svg"); label: "リンクをコピー"; clicked => { S.more("share"); } }
+    e6 := Extra { x: root.flat ? e5.x + e5.width + 8px : 0px; y: root.step * 2; width: root.flat ? 84px : root.c0 + root.c1 + root.c2 + 16px; plain: root.flat ? "聴き比べ" : "歌ってみたを聴き比べる"; label: "この曲の原曲と、ほかの歌ってみたを探す"; clicked => { S.more("compare"); } }
     Timer { interval: 500ms; running: S.sleep-counts; triggered => { S.sleep-tick(); } }
 }
 
@@ -207,7 +208,7 @@ export component Player inherits Rectangle {
 
 // What is behind the three dots.
 export component MoreMenu inherits Rectangle {
-    property <length> tall: 106px;
+    property <length> tall: 152px;
     width: list.wide + 22px; height: tall;
     // Its right edge is that of the button; in the theater it stands above the middle of it.
     x: max(8px, S.theater ? S.more-x + 27px - self.width / 2 : S.more-x + 54px - self.width);
@@ -218,5 +219,5 @@ export component MoreMenu inherits Rectangle {
     drop-shadow-color: S.light ? #221e2e2e : #0000008c; drop-shadow-offset-y: 20px; drop-shadow-blur: 50px;
     TouchArea { }
     Rectangle { border-radius: 18px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1f; inner-shadow-offset-y: 1px; }
-    list := Extras { x: 11px; y: 11px; width: self.wide; height: 84px; }
+    list := Extras { x: 11px; y: 11px; width: self.wide; height: 130px; }
 }

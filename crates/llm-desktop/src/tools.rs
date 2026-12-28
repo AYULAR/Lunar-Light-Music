@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use slint::TimerMode;
 
 use crate::pages::Nav;
-use crate::{fmt_secs, on_ui, App};
+use crate::{fmt_secs, on_ui, track_to_js_item, App};
 
 const SPEEDS: [f32; 6] = [1., 1.25, 1.5, 2., 0.5, 0.75];
 
@@ -80,6 +80,13 @@ impl App {
                 self.s().set_more_open(false);
                 match self.current() {
                     Some(t) => self.download(t.id, t.title, "", false),
+                    None => self.notice("曲を選んでください", false),
+                }
+            }
+            "compare" => {
+                self.s().set_more_open(false);
+                match self.current() {
+                    Some(t) => self.go(Nav::compare(&track_to_js_item(&t))),
                     None => self.notice("曲を選んでください", false),
                 }
             }
