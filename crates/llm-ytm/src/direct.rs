@@ -286,7 +286,10 @@ mod tests {
         let opus = pick(&a, false).unwrap();
         assert!(opus.is_opus && opus.ext_hint == "webm");
         assert_eq!(opus.url, "https://example.test/130000");
-        assert_eq!((opus.size, opus.duration_secs), (Some(4_000_000), Some(200)));
+        assert_eq!(
+            (opus.size, opus.duration_secs),
+            (Some(4_000_000), Some(200))
+        );
         let aac = pick(&a, true).unwrap();
         assert!(!aac.is_opus && aac.ext_hint == "mp4");
         assert_eq!(aac.url, "https://example.test/129000");
