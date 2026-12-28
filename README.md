@@ -88,7 +88,8 @@ Prebuilt binaries are available on [GitHub Releases](https://github.com/AYULAR/L
 
 > Windows builds are unsigned. If SmartScreen appears, select **More info → Run anyway**.
 > macOS builds target Apple Silicon (arm64).
-> **What has been tried**: v0.3.0 is new inside. Day-to-day use has been tried on Linux only. On Windows and macOS the builds and the update from v0.2.8 are checked on GitHub's machines, not on a real computer. Sound output, media keys, the tray icon and the window to sign in are therefore unconfirmed there. Please [report](https://github.com/AYULAR/Lunar-Light-Music/issues) what does not work; [v0.2.8](https://github.com/AYULAR/Lunar-Light-Music/releases/tag/v0.2.8) stays available and uses the same settings.
+> **What has been tried**: v0.3.0 is new inside. Day-to-day use has been tried on Linux only. On Windows and macOS it has only been checked on GitHub's machines, not on a real computer: the update from v0.2.8 with settings and login kept, the start, the screens, and that the window to sign in opens. Sound output, media keys, the tray icon and an actual sign-in are unconfirmed there.
+> **macOS** asks after every update whether the app may use the keychain, where your login is kept. Choose **Always Allow**. Please [report](https://github.com/AYULAR/Lunar-Light-Music/issues) what does not work; [v0.2.8](https://github.com/AYULAR/Lunar-Light-Music/releases/tag/v0.2.8) stays available and uses the same settings.
 > On first launch you can sign in to YouTube Music from the settings page to sync your library and history — playback also works without signing in.
 
 ### Requirements
@@ -221,7 +222,8 @@ UI と機能セットは同じ作者の Electron 版 [Lunar Music](https://githu
 
 > Windows 版は未署名のため、SmartScreen が表示された場合は **「詳細情報」→「実行」** を選択してください。
 > macOS 版は Apple Silicon（arm64）向けです。
-> **確かめた範囲**: v0.3.0 は中身が新しくなった版です。ふだん使いの動作は Linux でだけ確かめています。Windows と macOS は、ビルドと v0.2.8 からの更新を GitHub のマシンで確かめただけで、実機では試していません。音の出力、メディアキー、トレイアイコン、ログイン画面は、この 2 つでは未確認です。動かない所があれば[知らせてください](https://github.com/AYULAR/Lunar-Light-Music/issues)。[v0.2.8](https://github.com/AYULAR/Lunar-Light-Music/releases/tag/v0.2.8) も引き続き入手でき、同じ設定をそのまま使えます。
+> **確かめた範囲**: v0.3.0 は中身が新しくなった版です。ふだん使いの動作は Linux でだけ確かめています。Windows と macOS は GitHub のマシンで確かめただけで、実機では試していません。確かめたのは、v0.2.8 からの更新で設定とログインが残ること、起動、画面の表示、ログイン画面が開くことです。音の出力、メディアキー、トレイアイコン、実際のログインは、この 2 つでは未確認です。
+> **macOS** では、更新のたびに、ログイン情報をしまっているキーチェーンを使ってよいか尋ねられます。**「常に許可」**を選んでください。動かない所があれば[知らせてください](https://github.com/AYULAR/Lunar-Light-Music/issues)。[v0.2.8](https://github.com/AYULAR/Lunar-Light-Music/releases/tag/v0.2.8) も引き続き入手でき、同じ設定をそのまま使えます。
 > 初回起動時に設定ページから YouTube Music にログインするとライブラリや履歴を同期できます（未ログインのまま再生も可能です）。
 
 ### 必要なもの

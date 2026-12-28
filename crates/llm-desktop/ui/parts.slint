@@ -46,6 +46,10 @@ export struct Star { x: float, y: float, size: length, alpha: float }
 export struct Mote { x: length, y: length, r: length, alpha: float }
 
 export global S {
+    // Fonts, chosen for the system at the start: for everything, for Japanese, and with fixed widths.
+    in property <string> font: "Segoe UI";
+    in property <string> font-jp: "Noto Sans CJK JP";
+    in property <string> font-mono: "Noto Sans Mono CJK JP";
     in property <color> accent: #a78bfa;
     // The light theme writes and tints with a dark violet where the dark one uses white.
     in property <bool> light;

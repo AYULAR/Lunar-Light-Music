@@ -152,6 +152,9 @@ fn main() {
     let window = window.unwrap_or_else(|e| fail(&e.to_string()));
     let mut context = WebContext::new(Some(profile));
     let builder = WebViewBuilder::new_with_web_context(&mut context).with_url(START);
+    // The web view of macOS leaves out the version of Safari it is, and is then turned away.
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15");
     #[cfg(not(target_os = "linux"))]
     let view = builder.build(&window);
     #[cfg(target_os = "linux")]
