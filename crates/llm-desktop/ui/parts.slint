@@ -1,0 +1,665 @@
+// Shared state and small parts. Sizes, colours and motion follow the current
+// desktop app's style.css.
+
+// A piece of the line under a title; one with an `id` opens that page.
+export struct Part { text: string, kind: string, id: string }
+
+export struct Item {
+    id: string,
+    kind: string,
+    title: string,
+    sub: string,
+    parts: [Part],
+    dur: string,
+    // What stands in place of the length when this is not a song.
+    badge: string,
+    thumb: bool,
+    asked: bool,
+    img: image,
+    ready: bool,
+}
+
+export struct Section {
+    title: string,
+    cards: [Item],
+    rows: [Item],
+    carousel: bool,
+    numbered: bool,
+    // Rows without pictures are lower.
+    thumbs: bool,
+}
+
+export struct Suggest { label: string, term: string, sub: string, icon: string, item: Item, clear: bool }
+export struct LyricLine { text: string }
+export struct Hit { title: string, artist: string, facts: string, near: bool, first: string }
+
+// A setting: a line with a name and what it can be set with.
+export struct SetCell { kind: string, id: string, text: string, hint: string, on: bool, at: float, w: length, wmin: length, color: color }
+export struct SetLine { kind: string, label: string, gap: length, cells: [SetCell] }
+export struct SetGroup { title: string, lines: [SetLine] }
+export struct StatTile { label: string, value: string, sub: string }
+export struct StatBar { label: string, tip: string, share: float, peak: bool }
+export struct StatRank { title: string, sub: string, mark: string, plays: string, secs: string, share: float, img: image, ready: bool }
+export struct KeyLine { id: string, label: string, keys: [string], note: string, y: length, h: length }
+
+export struct Star { x: float, y: float, size: length, alpha: float }
+export struct Mote { x: length, y: length, r: length, alpha: float }
+
+export global S {
+    in property <color> accent: #a78bfa;
+    // The light theme writes and tints with a dark violet where the dark one uses white.
+    in property <bool> light;
+    out property <color> text: light ? #221e2e : #f6f3ff;
+    out property <color> sub: light ? #221e2e9e : #f6f3ff9e;
+    out property <color> line: light ? #221e2e24 : #ffffff24;
+    // Around pictures with a shadow, which would darken a see-through line.
+    out property <color> edge: light ? #d1c4d3 : line;
+    out property <color> glass: light ? #221e2e0d : #ffffff12;
+    out property <color> mark: #221e2e12;
+    out property <color> seek-track: light ? #221e2e29 : #ffffff29;
+
+    // Size of the window, set by the root.
+    in-out property <length> win-w;
+    in-out property <length> win-h;
+    out property <length> side: theater || mini ? 0px : win-w <= 900px ? 66px : 228px;
+
+    // Backdrop: the picture under everything, and the same one as seen through glass.
+    in property <image> back;
+    in property <image> back-glass;
+    in property <image> old-back;
+    in property <image> old-glass;
+    in property <float> back-fade: 1;
+    in property <[Star]> stars;
+
+    // Which page is shown, and the mark in the sidebar.
+    in property <string> view: "home";
+    in property <string> nav: "home";
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <int> turn;
+    callback go(string);
+    callback go-back();
+    callback go-forward();
+
+    // Search
+    in-out property <string> query;
+    in property <string> search-title;
+    in property <string> search-status;
+    in property <string> filter: "all";
+    in property <[Suggest]> suggests;
+    in property <bool> suggest-open;
+    in property <int> suggest-active: -1;
+    callback query-edited();
+    callback query-focus(bool);
+    callback submit();
+    callback clear-query();
+    callback set-filter(string);
+    callback pick-suggest(int);
+    callback drop-suggest(int);
+    callback clear-recent();
+    callback move-suggest(int);
+    callback hide-suggest();
+
+    // Album, playlist, artist, library, history
+    in property <string> page-kind;
+    in property <string> page-title;
+    in property <string> page-sub;
+    in property <string> page-desc;
+    in property <image> page-art;
+    in property <bool> page-thumb;
+    in property <bool> page-ready;
+    in property <bool> page-playable;
+    in property <string> page-status;
+    in property <bool> page-loading;
+    in property <string> empty-title;
+    in property <string> empty-text;
+    in property <string> empty-action;
+    in property <string> chip: "all";
+    in property <[Section]> page-sections;
+    in-out property <length> page-scroll;
+    callback play-page(bool);
+    callback set-chip(string);
+    callback empty-clicked();
+    // where (0 home, 1 page), section, cards?, first, count
+    callback want-items(int, int, bool, int, int);
+
+    // Settings
+    in property <[SetGroup]> set-groups;
+    callback set-click(string);
+    callback set-slide(string, float);
+    callback set-text(string, string);
+    callback leave-field();
+    // Counts up when what was typed into the hidden fields must go.
+    in property <int> field-reset;
+    in property <string> choice-for;
+    in property <[string]> choices;
+    in property <[color]> choice-swatches;
+    in property <string> choice-hex;
+    in property <int> choice-now: -1;
+    in property <int> choice-at: -1;
+    in property <length> choice-x;
+    in property <length> choice-y;
+    in property <length> choice-w;
+    in property <length> choice-h;
+    callback open-choice(string, length, length, length, length);
+    callback pick-choice(int);
+    callback pick-hex(string);
+    callback close-choice();
+    in-out property <string> modal;
+    in property <string> modal-title;
+    in property <[string]> text-lines;
+    in property <string> modal-text;
+    in property <string> modal-action;
+    in property <[KeyLine]> keys;
+    // The action that waits for its new key
+    in-out property <string> key-wait;
+    in property <string> key-note;
+    in property <bool> key-bad;
+    callback key-change(string, string);
+    callback key-take(string, bool);
+    // The window behind the question, blurred.
+    in property <image> modal-back;
+    in property <float> modal-back-t: 1;
+    in property <length> keys-tall;
+    callback modal-gone();
+    callback modal-yes();
+    // The account's playlists: in the sidebar, to choose from, and the windows about them
+    in property <[Item]> lists;
+    in property <bool> lists-folded;
+    in property <[Item]> picks;
+    in property <bool> can-manage;
+    in property <bool> can-save;
+    in property <bool> saved;
+    in-out property <string> form-name;
+    in-out property <string> form-desc;
+    in property <string> form-privacy;
+    in property <string> form-note;
+    in property <bool> form-bad;
+    in property <bool> form-busy;
+    in property <bool> form-loading;
+    in property <bool> form-armed;
+    callback fold-lists();
+    callback open-list(int);
+    callback new-list(bool);
+    callback manage-list();
+    callback save-list();
+    callback pick-list(int);
+    callback form-go();
+    callback form-delete();
+    // The player alone in the window, and only its bar
+    in-out property <bool> theater;
+    in-out property <bool> theater-from-player;
+    in-out property <bool> mini;
+    in property <bool> pinned;
+    callback toggle-pin();
+    // The player or the window has got another shape.
+    callback shape-changed();
+    // What is behind the three dots
+    in-out property <bool> more-open;
+    in-out property <length> more-x;
+    in-out property <length> more-y;
+    in-out property <length> more-w;
+    in property <bool> more-inline;
+    in property <string> pitch-words;
+    in property <string> ab-words;
+    in property <string> speed-words: "1.0x";
+    in property <string> sleep-words;
+    in property <bool> sleep-counts;
+    in property <bool> downloading;
+    // Parts of the song, or below 0 when there is no such mark
+    in property <float> ab-a: -1;
+    in property <float> ab-b: -1;
+    callback more(string);
+    callback sleep-tick();
+    // How far the pitch is moved, in half tones
+    in property <int> pitch;
+    in property <bool> formant;
+    callback set-pitch(int);
+    callback set-formant(bool);
+    callback set-sleep(int);
+    callback open-artist();
+    callback open-album();
+    callback add-current();
+    in property <float> win-opacity: 1;
+    // Tonight's moon: its name, how much of the disc stays dark, and whether it grows.
+    in property <bool> show-moon;
+    in property <string> moon-words;
+    in property <float> moon-edge;
+    in property <bool> moon-grows;
+    // The picture shown for a moment at the start, if that is wanted
+    in-out property <bool> splash;
+    in-out property <bool> splash-out;
+    in property <image> splash-logo;
+    in property <image> splash-glow;
+    in property <image> splash-wash;
+    in property <image> splash-glint;
+    callback splash-done();
+    // Parts of the look that can be switched.
+    in property <bool> flat;
+    in property <bool> still;
+    in property <float> see-through: 1;
+    in property <bool> show-note: true;
+    in property <bool> show-clock: true;
+    in property <bool> lyrics-follow: true;
+    in property <length> lyrics-size: 15px;
+
+    // Stats
+    in property <string> stat-range: "30d";
+    in property <[StatTile]> stat-tiles;
+    in property <[StatBar]> stat-hours;
+    in property <[StatBar]> stat-days;
+    in property <string> stat-hours-note;
+    in property <string> stat-days-note;
+    in property <[StatRank]> stat-tracks;
+    in property <[StatRank]> stat-artists;
+    callback set-range(string);
+    callback clear-stats();
+    callback stat-track(int);
+    callback stat-artist(int);
+
+    // Menu of a row or card, and the short message at the lower left
+    in property <[string]> menu;
+    in-out property <bool> menu-open;
+    in property <length> menu-x;
+    in property <length> menu-y;
+    callback open-menu(Item, int, length, length);
+    callback pick-menu(int);
+    callback open-part(Part);
+    in property <bool> next-open;
+    in property <string> next-title;
+    in property <string> next-artist;
+    in property <image> next-art;
+    in property <bool> next-has-art;
+    in property <bool> toast-open;
+    in property <string> toast-title;
+    in property <string> toast-sub;
+    in property <image> toast-art;
+    in property <bool> toast-has-art;
+    callback toast-clicked();
+
+    // Queue and lyrics at the right
+    in property <string> panel;
+    in property <bool> panel-closing;
+    in-out property <bool> panel-pinned;
+    in property <string> panel-status;
+    callback open-panel(string);
+    callback close-panel();
+    in property <[Item]> queue;
+    in property <int> queue-now: -1;
+    in property <int> queue-flash: -1;
+    in property <bool> queue-changed;
+    callback queue-play(int);
+    callback queue-move(int, int);
+    callback queue-remove(int);
+    callback queue-clear();
+    callback want-queue(int, int);
+    in property <[LyricLine]> lyrics;
+    in property <int> lyric-now: -1;
+    in property <bool> lyrics-timed;
+    in property <bool> lyrics-loading;
+    in property <bool> lyrics-failed;
+    in property <string> lyrics-offset;
+    in property <bool> lyrics-search;
+    in-out property <string> lyrics-query;
+    in property <string> lyrics-note;
+    in property <[Hit]> lyrics-hits;
+    callback lyric-seek(int);
+    callback lyric-shift(int);
+    callback lyric-copy();
+    callback lyric-retry();
+    callback lyric-search();
+    callback lyric-find();
+    callback lyric-pick(int);
+    callback lyric-back();
+
+    // Home
+    in property <string> greeting;
+    in property <[Item]> quick;
+    in property <[Section]> sections;
+    in property <bool> loading-home: true;
+    in property <string> home-error;
+    in property <bool> intro: true;
+    in-out property <length> scroll-y;
+
+    // Player
+    in property <string> id;
+    in property <string> title: "選曲待ち";
+    in property <string> artist;
+    in property <string> album;
+    in property <string> status: "曲を選んでください";
+    in property <string> notice;
+    in property <string> cur-time: "0:00";
+    in property <string> dur-time: "0:00";
+    in-out property <float> position;
+    in-out property <float> volume: 0.85;
+    in property <bool> playing;
+    in property <bool> has-art;
+    in property <image> art;
+    in property <image> mini-art;
+    in property <float> art-aspect: 1;
+    in property <bool> shuffle;
+    in property <int> repeat;
+    in-out property <bool> liked;
+    in-out property <bool> expanded;
+    in-out property <bool> closing;
+    in property <float> art-in: 1;
+    // Drawn in advance: the frame is see-through, and its shadow must not show inside it.
+    in property <image> art-shadow;
+    in property <string> clock;
+    in property <string> date;
+
+    // Visualizer
+    in property <string> bars;
+    in property <[color]> bar-colors: [transparent, transparent, transparent];
+    in property <float> floor-alpha;
+    in property <color> bar-ground: accent;
+    // Height of the bars' area and of the setting within it.
+    in property <float> viz-high: 0.26;
+    in property <float> viz-top: 1;
+    in property <bool> viz-wave;
+    in property <string> wave-back;
+    in property <string> wave-middle;
+    in property <[Mote]> motes;
+    in property <[float]> eq: [0.36, 0.36, 0.36];
+
+    callback open(Item);
+    callback toggle();
+    callback toggle-like();
+    // A key pressed outside of text fields, and whether it is held down.
+    callback key(string, bool) -> bool;
+    callback next();
+    callback prev();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback seek-start();
+    callback seek(float);
+    callback set-volume(float);
+    callback scrolled(length, length);
+    callback expanded-changed();
+    callback reload();
+    callback drag-window();
+    callback minimize();
+    callback maximize();
+    callback close();
+    pure callback time-at(float) -> string;
+
+    public function show-player() {
+        if (mini) { return; }
+        closing = false;
+        if (!expanded) { expanded = true; expanded-changed(); }
+    }
+    public function hide-player() {
+        if (expanded && !closing) { closing = true; expanded-changed(); }
+    }
+    public function toggle-theater() {
+        if (mini) { return; }
+        if (theater && !closing) {
+            if (theater-from-player) { theater = false; expanded-changed(); } else { hide-player(); }
+            return;
+        }
+        theater-from-player = expanded && !closing;
+        show-player();
+        theater = true;
+        expanded-changed();
+    }
+    public function flip-player() {
+        if (theater && !closing) { theater = false; expanded-changed(); }
+        else if (closing || !expanded) { show-player(); } else { hide-player(); }
+    }
+}
+
+// A pane of glass. What is behind it never moves on its own, so the blurred
+// picture is prepared once instead of being blurred again for every frame.
+export component Glass inherits Rectangle {
+    in property <color> tint;
+    // What stands in for the glass while the light mode is on.
+    in property <color> solid: S.light ? #f6f4fb : #14131e;
+    clip: true;
+    Image { x: -root.absolute-position.x; y: -root.absolute-position.y; width: S.win-w; height: S.win-h; source: S.old-glass; image-fit: fill; image-rendering: smooth; visible: S.back-fade < 1; }
+    Image { x: -root.absolute-position.x; y: -root.absolute-position.y; width: S.win-w; height: S.win-h; source: S.back-glass; image-fit: fill; image-rendering: smooth; opacity: S.back-fade; }
+    Rectangle { background: S.flat ? root.solid : root.tint; }
+    @children
+}
+
+// Fades in from 10px (or `rise`) below once, after `wait`.
+export component Enter inherits Rectangle {
+    in property <duration> wait: 1ms;
+    in property <duration> time: 450ms;
+    in property <length> rise: 8px;
+    in property <bool> skip: S.still;
+    // Plays again when this changes.
+    in property <int> turn;
+    property <bool> here: false;
+    changed turn => { if (!skip) { here = false; } }
+    out property <float> t: here || skip ? 1 : 0;
+    animate t { duration: root.here ? root.time : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    out property <length> dy: (1 - t) * rise;
+    opacity: t;
+    Timer { interval: max(root.wait, 1ms); running: !root.here && !root.skip; triggered => { root.here = true; } }
+    @children
+}
+
+export component GhostButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> icon-size: 21px;
+    in property <color> ink: S.text;
+    in property <color> fill: transparent;
+    in property <color> hover-fill: (S.light ? S.mark : #ffffff1f);
+    in property <bool> active: false;
+    in property <color> active-ink: S.accent;
+    in property <color> active-fill: S.accent.with-alpha(0.18);
+    in property <bool> enabled: true;
+    in property <color> edge: transparent;
+    in property <string> label;
+    callback clicked <=> touch.clicked;
+    width: 44px;
+    height: 44px;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { touch.clicked(); }
+    opacity: enabled ? 1 : 0.32;
+    property <length> lift: touch.has-hover && enabled && !touch.pressed ? -1px : 0px;
+    property <float> press: touch.pressed && enabled ? 0.94 : 1;
+    animate lift, press { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    disc := Rectangle {
+        y: root.lift;
+        width: parent.width * root.press;
+        height: parent.height * root.press;
+        x: (parent.width - self.width) / 2;
+        border-radius: self.height / 2;
+        border-width: 1px;
+        border-color: root.edge;
+        background: touch.has-hover && root.enabled ? root.hover-fill : root.active ? root.active-fill : root.fill;
+        animate background { duration: 250ms; easing: ease; }
+        Image {
+            width: root.icon-size * root.press;
+            height: root.icon-size * root.press;
+            source: root.icon;
+            colorize: root.active ? root.active-ink : root.ink;
+        }
+        @children
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; }
+}
+
+export component PlayButton inherits Rectangle {
+    in property <length> icon-size: 24px;
+    in property <length> size: 58px;
+    width: size;
+    height: size;
+    accessible-role: button;
+    accessible-label: "再生 / 一時停止";
+    accessible-action-default => { S.toggle(); }
+    property <float> k: touch.pressed ? 0.95 : touch.has-hover ? 1.05 : 1;
+    animate k { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    Rectangle {
+        width: root.size * root.k;
+        height: root.size * root.k;
+        border-radius: self.width / 2;
+        border-width: 1px;
+        border-color: S.accent.with-alpha(0.38);
+        background: S.accent.with-alpha(touch.has-hover ? 0.26 : 0.16);
+        Image {
+            width: root.icon-size * root.k;
+            height: root.icon-size * root.k;
+            source: S.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+            colorize: S.text;
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { S.toggle(); } }
+}
+
+export component PillButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> icon-size: 18px;
+    in property <length> icon-dy;
+    in property <color> ink: S.text;
+    in property <color> fill: S.glass;
+    in property <color> hover-fill: (S.light ? S.mark : #ffffff24);
+    in property <color> edge: S.line;
+    in property <string> label;
+    callback clicked <=> touch.clicked;
+    width: 54px;
+    height: 38px;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { touch.clicked(); }
+    property <length> lift: touch.has-hover && !touch.pressed ? -1px : 0px;
+    animate lift { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    Rectangle {
+        y: root.lift;
+        height: parent.height;
+        border-radius: self.height / 2;
+        border-width: 1px;
+        border-color: root.edge;
+        background: touch.has-hover ? root.hover-fill : root.fill;
+        inner-shadow-color: #ffffff1a;
+        inner-shadow-offset-y: 1px;
+        animate background { duration: 250ms; easing: ease; }
+        Image { y: (parent.height - self.height) / 2 + root.icon-dy; width: root.icon-size; height: root.icon-size; source: root.icon; colorize: root.ink; }
+    }
+    touch := TouchArea { mouse-cursor: pointer; }
+}
+
+// A button of the player that can say something next to its picture.
+export component Extra inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    // Said while it is switched on
+    in property <string> words;
+    // Said instead of a picture
+    in property <string> plain;
+    in property <bool> enabled: true;
+    callback clicked <=> t.clicked;
+    property <bool> on: words != "";
+    out property <length> want: on ? said.preferred-width + 20px + 6px + 22px : 54px;
+    property <color> ink: on ? S.accent : S.text;
+    x: 0; y: 0; height: 38px;
+    opacity: enabled ? 1 : 0.45;
+    accessible-role: button; accessible-label: on ? label + ": " + words : plain != "" ? label + ": " + plain : label;
+    accessible-action-default => { if (root.enabled) { t.clicked(); } }
+    Rectangle {
+        border-radius: 19px; border-width: 1px; border-color: root.on ? S.accent.with-alpha(0.6) : S.line;
+        background: t.has-hover && root.enabled ? (S.light ? S.mark : #ffffff24) : S.glass; inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px;
+        animate background { duration: 250ms; easing: ease; }
+    }
+    if root.plain == "": Image { x: root.on ? (parent.width - said.preferred-width - 26px) / 2 : (parent.width - 20px) / 2; width: 20px; height: 20px; source: root.icon; colorize: root.ink; }
+    said := Text { x: root.plain != "" ? (parent.width - self.preferred-width) / 2 : (parent.width - self.preferred-width + 26px) / 2; height: 100%; vertical-alignment: center; visible: root.on || root.plain != ""; text: root.plain != "" ? root.plain : root.words; color: root.ink; font-size: 13.5px; }
+    t := TouchArea { mouse-cursor: pointer; enabled: root.enabled; }
+}
+
+export component Slider inherits Rectangle {
+    in-out property <float> value;
+    in property <length> thumb: 11px;
+    in property <color> track: S.light ? #221e2e33 : #ffffff2e;
+    in property <color> fill: transparent;
+    in property <bool> glow: false;
+    in property <bool> grow: false;
+    // A marked part, from one place to the other; without the second one to the end.
+    in property <float> from: -1;
+    in property <float> to: -1;
+    in property <string> label;
+    out property <bool> dragging: touch.pressed;
+    callback started();
+    callback moved(float);
+    callback released(float);
+    height: 18px;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: round(value * 100);
+    pure function at(x: length) -> float { return clamp((x - root.thumb / 2) / (root.width - root.thumb), 0, 1); }
+    Rectangle { height: 3px; border-radius: 1.5px; background: root.track; }
+    if root.from >= 0: Rectangle { x: parent.width * max(root.from, root.value); width: max(0px, parent.width * (root.to < 0 ? 1 : root.to) - self.x); height: 3px; background: S.accent.with-alpha(S.light ? 0.65 : 0.45); }
+    Rectangle { x: 0; height: 3px; border-radius: 1.5px; background: root.fill; width: parent.width * root.value; }
+    knob := Rectangle {
+        property <float> k: root.grow && (touch.has-hover || touch.pressed) ? 1.25 : 1;
+        animate k { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        width: root.thumb * k;
+        height: root.thumb * k;
+        x: (root.width - root.thumb) * root.value + (root.thumb - self.width) / 2;
+        border-radius: self.width / 2;
+        background: white;
+        drop-shadow-color: S.light ? #221e2e52 : root.glow ? S.accent.with-alpha(0.85) : transparent;
+        drop-shadow-offset-y: S.light ? 1px : 0px;
+        drop-shadow-blur: S.light ? 4px : root.glow ? 10px : 0px;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.started();
+                root.value = root.at(self.mouse-x);
+                root.moved(root.value);
+            }
+            if (e.button == PointerEventButton.left && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel)) { root.released(root.value); }
+        }
+        moved => { root.value = root.at(self.mouse-x); root.moved(root.value); }
+        scroll-event(e) => {
+            if (root.glow) { return reject; }
+            root.value = clamp(root.value + (e.delta-y > 0 ? 0.05 : -0.05), 0, 1);
+            root.moved(root.value);
+            root.released(root.value);
+            return accept;
+        }
+    }
+}
+
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked <=> touch.clicked;
+    width: label.preferred-width + 27.5px;
+    height: 28px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: active ? S.accent.with-alpha(0.7) : S.line;
+    background: active ? S.accent.with-alpha(0.28) : touch.has-hover ? (S.light ? S.mark : #ffffff21) : S.glass;
+    inner-shadow-color: #ffffff14; inner-shadow-offset-y: 1px;
+    animate background, border-color { duration: 220ms; easing: ease; }
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { touch.clicked(); }
+    label := Text { x: 14px; y: 6px; height: 16px; vertical-alignment: center; text: root.text; color: root.active || touch.has-hover ? S.text : S.sub; font-size: 12px; }
+    touch := TouchArea { mouse-cursor: pointer; }
+}
+
+// A small button of text alone.
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <color> fill: S.light ? S.mark : #ffffff14;
+    in property <color> hover-fill: S.accent.with-alpha(0.24);
+    in property <color> ink: S.text;
+    in property <length> pad: 8px;
+    in property <length> size: 11px;
+    callback clicked <=> touch.clicked;
+    width: label.preferred-width + 2 * pad;
+    height: 21px;
+    border-radius: self.height / 2;
+    background: touch.has-hover ? hover-fill : fill;
+    animate background { duration: 150ms; easing: ease; }
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { touch.clicked(); }
+    label := Text { height: 100%; vertical-alignment: center; text: root.text; color: touch.has-hover ? S.text : root.ink; font-size: root.size; }
+    touch := TouchArea { mouse-cursor: pointer; }
+}

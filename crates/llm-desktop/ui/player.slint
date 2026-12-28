@@ -1,0 +1,222 @@
+import { S, Enter, GhostButton, PlayButton, PillButton, Slider, Extra } from "parts.slint";
+
+// One layer of the wave.
+component Layer inherits Path {
+    in property <color> ink;
+    viewbox-width: self.width / 1px;
+    viewbox-height: self.height / 1px;
+    fill: @linear-gradient(180deg, ink 0%, ink.transparentize(0.3) 70%, ink.transparentize(0.75) 100%);
+}
+
+// Bars behind the player. `S.bars` is drawn in the pixels of this element; its
+// outline always spans the tallest possible bar so that the colours stay in place.
+export component Bars inherits Rectangle {
+    clip: true;
+    Rectangle {
+        y: parent.height - self.height;
+        height: parent.height * 0.18;
+        opacity: S.floor-alpha;
+        background: @linear-gradient(0deg, S.bar-ground.with-alpha(S.light ? 0.26 : 0.30) 0%, S.bar-ground.with-alpha(S.light ? 0.09 : 0.11) 55%, S.bar-ground.with-alpha(0) 100%);
+    }
+    if S.viz-wave: Layer { y: parent.height * 0.72; width: parent.width; height: parent.height * 0.28; commands: S.wave-back; ink: S.bar-colors[0]; }
+    if S.viz-wave: Layer { y: parent.height * 0.72; width: parent.width; height: parent.height * 0.28; commands: S.wave-middle; ink: S.bar-colors[1]; }
+    if S.viz-wave: Layer { y: parent.height * 0.72; width: parent.width; height: parent.height * 0.28; commands: S.bars; ink: S.bar-colors[2]; }
+    if !S.viz-wave: Path {
+        y: parent.height * (1 - S.viz-high);
+        width: parent.width;
+        height: parent.height * S.viz-high;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        commands: S.bars;
+        fill: @linear-gradient(0deg, S.bar-colors[0] 0%, S.bar-colors[1] 55% * S.viz-top, S.bar-colors[2] 100% * S.viz-top);
+    }
+    for m in S.motes: Rectangle { x: m.x - m.r; y: m.y - m.r; width: m.r * 2; height: m.r * 2; border-radius: m.r; background: S.bar-ground.with-alpha(m.alpha); }
+}
+
+export component RepeatButton inherits GhostButton {
+    icon: @image-url("icons/repeat.svg");
+    active: S.repeat > 0;
+    label: "リピート";
+    clicked => { S.cycle-repeat(); }
+    if S.repeat == 2: Rectangle {
+        x: 29px; y: 3px; width: 12px; height: 12px; border-radius: 6px; background: S.accent;
+        Text { text: "1"; color: #14101d; font-size: 9px; font-weight: 800; }
+    }
+}
+
+component Extras inherits Rectangle {
+    // The width of a button in this column, which holds the longer of two words.
+    pure function w(a: length, b: length) -> length { return max(54px, max(a, b)); }
+    in property <bool> flat;
+    property <length> c0: w(e0.want, e3.want);
+    property <length> c1: w(e1.want, e4.want);
+    property <length> c2: w(e2.want, e5.want);
+    property <length> step: flat ? 0px : 46px;
+    out property <length> wide: flat ? e5.x + e5.width : c0 + c1 + c2 + 16px;
+    e0 := Extra { width: root.flat ? w(self.want, 0px) : root.c0; icon: @image-url("icons/pitch.svg"); label: "音程（キー変更）"; words: S.pitch-words; clicked => { S.more("pitch"); } }
+    e1 := Extra { x: e0.width + 8px; width: root.flat ? w(self.want, 0px) : root.c1; icon: @image-url("icons/ab.svg"); label: "A-Bリピート"; words: S.ab-words; clicked => { S.more("ab"); } }
+    e2 := Extra { x: e1.x + e1.width + 8px; width: root.flat ? 54px : root.c2; plain: S.speed-words; label: "再生速度"; clicked => { S.more("speed"); } }
+    e3 := Extra { x: root.flat ? e2.x + e2.width + 8px : 0px; y: root.step; width: root.flat ? w(self.want, 0px) : root.c0; icon: @image-url("icons/sleep.svg"); label: "スリープタイマー"; words: S.sleep-words; clicked => { S.more("sleep"); } }
+    e4 := Extra { x: root.flat ? e3.x + e3.width + 8px : e1.x; y: root.step; width: root.flat ? 54px : root.c1; icon: @image-url("icons/download.svg"); label: "ダウンロード"; enabled: !S.downloading; clicked => { S.more("download"); } }
+    e5 := Extra { x: root.flat ? e4.x + e4.width + 8px : e2.x; y: root.step; width: root.flat ? 54px : root.c2; icon: @image-url("icons/share.svg"); label: "リンクをコピー"; clicked => { S.more("share"); } }
+    Timer { interval: 500ms; running: S.sleep-counts; triggered => { S.sleep-tick(); } }
+}
+
+export component Player inherits Rectangle {
+    // This element covers everything right of the sidebar and below the toolbar.
+    property <bool> th: S.theater;
+    property <bool> low: S.win-h <= 760px;
+    property <length> inner: root.width - 72px;
+    property <length> col-w: max(280px, inner * 0.42);
+    property <bool> narrow: S.win-w <= 880px;
+    property <length> gap: narrow ? 22px : clamp(S.win-w * 0.04, 24px, 56px);
+    property <length> play: th && low ? 48px : S.win-w <= 980px ? 52px : 58px;
+    property <length> th-h: low ? min(S.win-h * 0.27, 420px) : S.win-h <= 900px ? min(S.win-h * 0.34, 480px) : min(S.win-h * 0.44, 600px);
+    property <length> art-w: th ? min(th-h * S.art-aspect, S.win-w * 0.92) : narrow ? min(S.win-w * 0.72, 320px) : min(col-w, 640px);
+    property <length> art-h: th ? th-h : art-w / max(S.art-aspect, 0.1);
+    property <length> th-gap: clamp(S.win-h * 0.026, 16px, 28px);
+    property <length> th-top: (root.height - art-h - th-gap - details.tall) / 2;
+    property <length> middle: 26px + (root.height - 52px) / 2;
+    property <length> h1: th && low ? clamp(S.win-h * 0.03, 24px, 34px) : clamp(S.win-w * 0.044, 30px, 50px);
+    property <length> h2: clamp(S.win-w * 0.017, 15px, 19px);
+    property <length> h2-line: round(h2 * 1.36 / 1px) * 1px;
+    property <length> seek-gap: th ? (low ? 10px : clamp(S.win-h * 0.024, 16px, 22px)) : clamp(S.win-h * 0.026, 20px, 26px);
+    property <length> row-gap: th ? (low ? 10px : 18px) : 24px;
+    property <float> out: S.closing ? 1 : 0;
+    animate out { duration: 190ms; easing: cubic-bezier(0.4, 0, 1, 1); }
+
+    stage := Enter {
+        x: root.th ? (root.width - root.art-w) / 2 : round((36px + (root.col-w - root.art-w) / 2) / 1px) * 1px;
+        y: (root.th ? root.th-top : round((root.middle - root.art-h / 2) / 1px) * 1px) + root.out * 7px;
+        width: root.art-w;
+        height: root.art-h;
+        time: root.th ? 550ms : 800ms;
+        turn: root.th ? 1 : 0;
+        opacity: self.t * (1 - root.out) * S.art-in;
+        Image { x: -105px; y: -77px; width: parent.width + 210px; height: parent.height + 210px; source: S.art-shadow; image-fit: fill; image-rendering: smooth; }
+        Rectangle {
+            border-radius: 24px;
+            border-width: 1px;
+            border-color: S.line;
+            background: S.glass;
+            inner-shadow-color: #ffffff29;
+            inner-shadow-offset-y: 1px;
+        }
+        if S.has-art: Image { x: 11px; y: 11px; width: round((parent.width - 22px) / 1px) * 1px; height: round((parent.height - 22px) / 1px) * 1px; source: S.art; image-fit: fill; image-rendering: smooth; }
+        if !S.has-art: Rectangle {
+            x: 11px; y: 11px; width: parent.width - 22px; height: parent.height - 22px; border-radius: 16px;
+            background: @linear-gradient(155deg, #ffffff0f, #ffffff04);
+            Rectangle { width: 52px; height: 52px; border-radius: 26px; border-width: 1.7px; border-color: S.sub.with-alpha(0.34); }
+            Rectangle { width: 6px; height: 6px; border-radius: 3px; background: S.sub.with-alpha(0.43); }
+        }
+    }
+
+    details := Enter {
+        in-out property <length> tall: root.th
+            ? 38px + 10px + root.h1 * 1.3 + 8px + root.h2-line + 5px + 19px + root.seek-gap + 22px + root.row-gap + root.play + root.row-gap + actions.height + 8px + (S.notice == "" ? 0px : 17px)
+            : 184px + root.play + root.h1 * 1.2 + root.h2-line + root.seek-gap + actions.height;
+        turn: root.th ? 1 : 0;
+        time: root.th ? 550ms : 450ms;
+        property <length> mid-x: self.width / 2;
+        x: root.th ? (root.width - self.width) / 2 : 36px + root.col-w + root.gap;
+        y: (root.th ? root.th-top + root.art-h + root.th-gap : root.middle - self.tall / 2) + self.dy + root.out * 8px;
+        width: root.th ? min(720px, S.win-w * 0.92) : root.width - 72px - root.col-w - root.gap;
+        height: self.tall;
+        rise: 10px;
+        opacity: self.t * (1 - root.out);
+
+        property <length> lx: root.th ? max(0px, (self.width - 65px - state.preferred-width) / 2) : 0px;
+        GhostButton { x: details.lx; y: 0; width: 38px; height: 38px; icon-size: 19px; icon: @image-url("icons/down.svg"); fill: S.glass; edge: S.line; label: "閉じる"; clicked => { S.hide-player(); } }
+        Rectangle { x: details.lx + 49px; y: 15.5px; width: 7px; height: 7px; border-radius: 3.5px; background: S.playing ? S.accent : #6f6a80; drop-shadow-blur: S.playing ? 12px : 0px; drop-shadow-color: S.playing ? S.accent.with-alpha(0.9) : transparent; animate background { duration: 400ms; easing: ease; } }
+        state := Text { x: details.lx + 65px; y: 11.5px; height: 15px; vertical-alignment: center; text: S.status; color: S.sub; font-size: 11px; letter-spacing: 1.98px; width: parent.width - 65px - details.lx; overflow: elide; }
+
+        title := Rectangle {
+            x: 0; y: root.th ? 48px : 47px; width: parent.width; height: root.h1 * (root.th ? 1.3 : 1.2); clip: root.th;
+            // Titles that are too long for one line go round.
+            property <bool> goes: root.th && !S.still && words.preferred-width > self.width + 6px;
+            property <length> loop: words.preferred-width + root.h1 * 2.5;
+            property <float> since;
+            property <float> gone: goes ? max(0, animation-tick() / 1s - since - 1) : 0;
+            property <length> off: goes ? mod(gone * (loop / 1px) / max(7, loop / 42px), loop / 1px) * 1px : 0px;
+            changed goes => { self.since = animation-tick() / 1s; }
+            changed loop => { self.since = animation-tick() / 1s; }
+            words := Text { x: root.th ? (title.goes ? -title.off : max(0px, (parent.width - self.preferred-width) / 2)) : 0px; y: 0; width: title.goes ? self.preferred-width : parent.width - self.x; height: root.h1 * (root.th ? 1.15 : 1.2); vertical-alignment: center; text: S.title; color: S.text; font-size: root.h1; font-weight: 700; letter-spacing: root.h1 * 0.01; overflow: elide; }
+            if title.goes: Text { x: title.loop - title.off; y: 0; height: words.height; vertical-alignment: center; text: S.title; color: S.text; font-size: root.h1; font-weight: 700; letter-spacing: root.h1 * 0.01; }
+        }
+        artist := Text {
+            x: root.th ? max(0px, (parent.width - self.preferred-width) / 2) : 0px; y: title.y + title.height + (root.th ? 8px : 9px); width: min(self.preferred-width, parent.width); height: root.h2-line; vertical-alignment: center; text: S.artist; color: at.has-hover ? S.accent : S.text; font-size: root.h2; overflow: elide;
+            at := TouchArea { mouse-cursor: pointer; clicked => { S.open-artist(); } }
+        }
+        album := Text {
+            x: root.th ? max(0px, (parent.width - self.preferred-width) / 2) : 0px; y: artist.y + artist.height + 5px; width: min(self.preferred-width, parent.width); height: 19px; vertical-alignment: center; text: S.album; color: bt.has-hover ? S.accent : S.sub; font-size: 13.5px; overflow: elide;
+            bt := TouchArea { mouse-cursor: pointer; clicked => { S.open-album(); } }
+        }
+
+        row := Rectangle {
+            x: 0; y: album.y + 19px + root.seek-gap; width: parent.width; height: 22px;
+            left := Text { x: 0; y: 3px; height: 16px; vertical-alignment: center; text: bar.dragging ? S.time-at(bar.value) : S.cur-time; color: S.sub; font-size: 12px; }
+            right := Text { x: parent.width - self.width; y: 3px; height: 16px; vertical-alignment: center; text: S.dur-time; color: S.sub; font-size: 12px; }
+            bar := Slider {
+                x: left.width + 16px; y: 2px; width: parent.width - left.width - right.width - 32px;
+                label: "再生位置"; thumb: 13px; track: S.seek-track; fill: S.accent; glow: true; grow: true;
+                value <=> S.position; from: S.ab-a; to: S.ab-b;
+                started => { S.seek-start(); }
+                released(v) => { S.seek(v); }
+            }
+        }
+        controls := Rectangle {
+            property <length> wide: root.play + (S.win-w <= 980px ? 252px : S.win-w <= 1150px ? 331px : 371px);
+            x: root.th ? (parent.width - self.wide) / 2 : 0px; y: row.y + 22px + root.row-gap; width: parent.width; height: root.play;
+            GhostButton { x: 0; y: (root.play - 44px) / 2; icon: @image-url("icons/shuffle.svg"); active: S.shuffle; label: "シャッフル"; clicked => { S.toggle-shuffle(); } }
+            GhostButton { x: 54px; y: (root.play - 44px) / 2; icon: @image-url("icons/prev.svg"); label: "前へ"; clicked => { S.prev(); } }
+            PlayButton { x: 108px; y: 0; size: root.play; icon-size: root.play * 24 / 58; }
+            GhostButton { x: 118px + root.play; y: (root.play - 44px) / 2; icon: @image-url("icons/next.svg"); label: "次へ"; clicked => { S.next(); } }
+            RepeatButton { x: 172px + root.play; y: (root.play - 44px) / 2; }
+            Image { x: 234px + root.play; y: (root.play - 18px) / 2; width: 18px; height: 18px; colorize: S.sub; source: S.volume > 0.001 ? @image-url("icons/volume.svg") : @image-url("icons/muted.svg"); }
+            Slider { x: 262px + root.play; y: (root.play - 18px) / 2; width: S.win-w <= 1150px ? 64px : 104px; visible: S.win-w > 980px; label: "音量"; value <=> S.volume; moved(v) => { S.set-volume(v); } }
+        }
+        actions := Rectangle {
+            // With everything laid out the buttons may need a second line.
+            property <length> all: 310px + extras.wide;
+            property <bool> two: S.more-inline && all > parent.width;
+            property <length> wide: S.more-inline && !two ? all : 364px - (S.more-inline ? 62px : 0px);
+            x: root.th ? (parent.width - self.wide) / 2 : 0px; y: controls.y + root.play + root.row-gap; width: parent.width; height: two ? 84px : 38px;
+            PillButton { y: 0; x: 0; icon: @image-url("icons/like.svg"); icon-size: 17px; label: "いいね"; ink: S.liked ? #ff6b9d : S.text; edge: S.liked ? #ff6b9d8c : S.line; fill: S.liked ? #ff6b9d29 : S.glass; clicked => { S.toggle-like(); } }
+            PillButton { y: 0; x: 62px; icon: @image-url("icons/add.svg"); label: "プレイリストに追加"; clicked => { S.add-current(); } }
+            PillButton { y: 0; x: 124px; icon: @image-url("icons/queue.svg"); icon-size: 20px; label: "キュー"; ink: S.panel == "queue" ? S.accent : S.text; clicked => { S.open-panel("queue"); } }
+            PillButton { y: 0; x: 186px; icon: @image-url("icons/lyrics.svg"); icon-size: 20px; label: "歌詞"; ink: S.panel == "lyrics" ? S.accent : S.text; clicked => { S.open-panel("lyrics"); } }
+            PillButton { y: 0; x: 248px; icon: @image-url("icons/theater.svg"); label: "シアターモード"; ink: S.theater ? S.accent : S.text; fill: S.theater ? S.accent.with-alpha(0.20) : S.glass; clicked => { S.toggle-theater(); } }
+            if !S.more-inline: PillButton {
+                x: 310px; y: 0; icon: @image-url("icons/more.svg"); label: "その他の操作";
+                clicked => { S.more-x = self.absolute-position.x; S.more-y = self.absolute-position.y; S.more-open = !S.more-open; }
+            }
+            extras := Extras { x: actions.two ? 0px : 310px; y: actions.two ? 46px : 0px; width: self.wide; height: 38px; flat: true; visible: S.more-inline; }
+        }
+        Text { x: 0; y: actions.y + actions.height + (root.th ? 8px : 16px); horizontal-alignment: root.th ? TextHorizontalAlignment.center : TextHorizontalAlignment.left; width: parent.width; height: root.th ? 17px : 18px; vertical-alignment: center; text: S.notice; color: S.light ? #1e7a3c : #a7e3b5; font-size: 13px; overflow: elide; }
+    }
+
+    Rectangle {
+        x: parent.width - 26px - self.width; y: root.th ? 62px : 14px; width: 200px; height: root.th ? 66px : 58px;
+        visible: S.show-clock;
+        opacity: 0.85 * (1 - root.out) * fade.t;
+        fade := Enter { time: 800ms; }
+        Text { x: parent.width - self.width; y: 0; height: root.th ? 48px : 40px; vertical-alignment: center; text: S.clock; color: S.text; font-size: root.th ? 36px : 30px; font-weight: 200; letter-spacing: root.th ? 2.88px : 2.4px; }
+        Text { x: parent.width - self.width; y: root.th ? 51px : 43px; height: 15px; vertical-alignment: center; text: S.date; color: S.sub; font-size: 11.5px; letter-spacing: 2.07px; }
+    }
+}
+
+// What is behind the three dots.
+export component MoreMenu inherits Rectangle {
+    property <length> tall: 106px;
+    width: list.wide + 22px; height: tall;
+    // Its right edge is that of the button; in the theater it stands above the middle of it.
+    x: max(8px, S.theater ? S.more-x + 27px - self.width / 2 : S.more-x + 54px - self.width);
+    y: S.more-y - 10px - tall;
+    changed width => { S.more-w = self.width; }
+    init => { S.more-w = self.width; }
+    border-radius: 18px; background: S.light ? #fffffff2 : #12101bf5;
+    drop-shadow-color: S.light ? #221e2e2e : #0000008c; drop-shadow-offset-y: 20px; drop-shadow-blur: 50px;
+    TouchArea { }
+    Rectangle { border-radius: 18px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1f; inner-shadow-offset-y: 1px; }
+    list := Extras { x: 11px; y: 11px; width: self.wide; height: 84px; }
+}

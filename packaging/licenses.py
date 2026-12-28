@@ -21,7 +21,7 @@ def cargo(*a):
 
 used = set()
 for target in TARGETS:
-    tree = cargo("tree", "-p", "llm-tauri", "--target", target, "-e", "normal", "--prefix", "none", "--locked")
+    tree = cargo("tree", "-p", "llm-desktop", "-p", "llm-login", "--target", target, "-e", "normal", "--prefix", "none", "--locked")
     used |= {tuple(l.split()[:2]) for l in tree.splitlines() if l.strip()}
 packages = [p for p in json.loads(cargo("metadata", "--format-version", "1", "--locked"))["packages"]
             if (p["name"], "v" + p["version"]) in used and p["source"]]
@@ -30,6 +30,10 @@ texts, names, apache, bare = collections.OrderedDict(), [], None, []
 def add(text, who):
     text = text.replace("\r\n", "\n").strip()
     texts.setdefault(re.sub(r"\s+", " ", text), [text, []])[1].append(who)
+
+for p in packages:
+    if "Slint" in (p["license"] or ""):  # A choice of licenses, of which this one fits the app.
+        p["license"] = "GPL-3.0-only"
 
 for p in sorted(packages, key=lambda p: (p["name"] != "rustypipe", p["name"], p["version"])):
     who = f"{p['name']} {p['version']}"
@@ -47,7 +51,8 @@ for p in sorted(packages, key=lambda p: (p["name"] != "rustypipe", p["name"], p[
         add(text, who)
     if not found:
         bare.append(who)
-        add(f"Copyright (c) {', '.join(p['authors']) or 'the ' + p['name'] + ' authors'}\nLicensed under {p['license']}.", who)
+        by = "SixtyFPS GmbH <info@slint.dev>" if "slint" in p["name"] else ", ".join(p["authors"]) or "the " + p["name"] + " authors"
+        add(f"Copyright (c) {by}\nLicensed under {p['license']}.", who)
     for crate, path, name in VENDORED:
         if p["name"] == crate:
             with open(os.path.join(d, path), encoding="utf-8") as file:

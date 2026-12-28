@@ -6,12 +6,13 @@ members = [
     "crates/llm-ytm",
     "crates/llm-storage",
     "crates/llm-api",
-    "crates/llm-tauri",
+    "crates/llm-desktop",
+    "crates/llm-login",
 ]
 
 [workspace.package]
 edition = "2021"
-version = "0.2.8"
+version = "0.3.0"
 license = "MIT"
 
 [workspace.dependencies]
@@ -40,3 +41,12 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# For trying things out: only the workspace is built with less care.
+[profile.quick]
+inherits = "release"
+lto = false
+opt-level = 1
+codegen-units = 16
+incremental = true
+strip = false

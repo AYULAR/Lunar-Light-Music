@@ -1,0 +1,18 @@
+[package]
+name = "llm-login"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "lunar-login"
+path = "src/main.rs"
+
+[features]
+# For the tests only: puts made-up cookies into the window after a while.
+fake = []
+
+[dependencies]
+wry = "=0.58.2"
+tao = "=0.38.0"

@@ -1,0 +1,1367 @@
+//! Search, the pages of albums, playlists, artists, library and history, the way
+//! back and forward between them, and the menu of a song or card.
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use llm_core::{SearchFilter, SearchGroups, SearchResultItem};
+use llm_ytm::cookies::bare_playlist_id;
+use serde_json::{json, Value};
+use slint::{Image, Model, ModelRc, Timer, TimerMode, VecModel};
+
+use crate::art::{self, Shape};
+use crate::{
+    fmt_secs, is_song, js_item_to_track, on_ui, text, track_to_js_item, App, Back, Item, ModelKey,
+    Part, Section, Suggest,
+};
+
+const CACHE: Duration = Duration::from_secs(300);
+const CACHED_PAGES: usize = 12;
+const RECENT_SEARCHES: usize = 8;
+const GROUPS: [(&str, &str); 5] = [
+    ("songs", "曲"),
+    ("videos", "ビデオ"),
+    ("albums", "アルバム"),
+    ("artists", "アーティスト"),
+    ("playlists", "プレイリスト"),
+];
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Nav {
+    Home,
+    Search {
+        query: String,
+        filter: String,
+    },
+    Page {
+        kind: String,
+        id: String,
+        title: String,
+        thumbnail: String,
+    },
+}
+
+impl Nav {
+    pub fn key(&self) -> String {
+        match self {
+            Nav::Home => String::new(),
+            Nav::Search { query, filter } => format!("search:{filter}:{query}"),
+            Nav::Page { kind, id, .. } => format!("{kind}:{id}"),
+        }
+    }
+}
+
+pub struct Pages {
+    pub now: Nav,
+    back: Vec<(Nav, f32)>,
+    forward: Vec<(Nav, f32)>,
+    /// Counts openings, so that a late answer for another page is dropped.
+    turn: u64,
+    cache: Vec<(String, Instant, Value)>,
+    /// What is on screen.
+    shown: Value,
+    last_query: String,
+}
+
+impl Pages {
+    pub fn turn(&self) -> u64 {
+        self.turn
+    }
+
+    /// After signing in or out the pages may say something else.
+    pub fn shown_picture(&self) -> String {
+        text(&self.shown, "thumbnail").into()
+    }
+
+    /// Pages whose key starts like this are asked for again.
+    pub fn drop_cached(&mut self, start: &str) {
+        self.cache.retain(|c| !c.0.starts_with(start));
+    }
+
+    pub fn forget(&mut self) {
+        self.cache.clear();
+    }
+}
+
+impl Default for Pages {
+    fn default() -> Self {
+        Self {
+            now: Nav::Home,
+            back: vec![],
+            forward: vec![],
+            turn: 0,
+            cache: vec![],
+            shown: Value::Null,
+            last_query: String::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Act {
+    Play,
+    Radio,
+    Next,
+    Enqueue,
+    Front,
+    Remove,
+    AddTo,
+    Download,
+    DropFrom,
+    Save,
+    Open(String, String),
+    Link(String),
+}
+
+fn album(a: &llm_core::AlbumSummary) -> Value {
+    let artist = a.artists.join(", ");
+    let year = a.year.map(|y| y.to_string()).unwrap_or_default();
+    json!({ "id": a.id, "title": a.name, "subtitle": joined(&[&a.album_type, &artist, &year]), "kind": "album", "thumbnail": a.cover_url, "artistId": a.artist_id, "artistName": artist })
+}
+
+fn artist(a: &llm_core::ArtistSummary) -> Value {
+    let sub = a
+        .subscriber_count
+        .map_or("アーティスト".into(), |n| format!("登録者 {n}"));
+    json!({ "id": a.id, "title": a.name, "subtitle": sub, "kind": "artist", "thumbnail": a.avatar_url })
+}
+
+fn playlist(p: &llm_core::PlaylistSummary) -> Value {
+    let count = p.track_count.map(|n| format!("{n}曲")).unwrap_or_default();
+    json!({ "id": p.id, "title": p.name, "subtitle": joined(&[p.author.as_deref().unwrap_or(""), &count]), "kind": "playlist", "thumbnail": p.thumbnail_url })
+}
+
+fn joined(parts: &[&str]) -> String {
+    parts
+        .iter()
+        .filter(|p| !p.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" • ")
+}
+
+pub fn groups(g: &SearchGroups) -> Value {
+    let video = |t| {
+        let mut v = track_to_js_item(t);
+        v["kind"] = "video".into();
+        v
+    };
+    json!({
+        "songs": g.songs.iter().map(track_to_js_item).collect::<Vec<_>>(),
+        "videos": g.videos.iter().map(video).collect::<Vec<_>>(),
+        "albums": g.albums.iter().map(album).collect::<Vec<_>>(),
+        "artists": g.artists.iter().map(artist).collect::<Vec<_>>(),
+        "playlists": g.playlists.iter().map(playlist).collect::<Vec<_>>(),
+    })
+}
+
+fn in_playlist(tracks: &[llm_core::Track], id: &str) -> Vec<Value> {
+    let with = |t| {
+        let mut v = track_to_js_item(t);
+        v["playlistId"] = id.into();
+        v
+    };
+    tracks.iter().map(with).collect()
+}
+
+/// The page in the shape the versions before 0.3 had it.
+async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
+    let ytm = back.ytm.as_ref().ok_or("ネットワークを使えません")?;
+    match kind {
+        "album" => {
+            let a = ytm.fetch_album_detail(id).await?;
+            let items = in_playlist(&a.tracks, id);
+            let year = a.year.map(|y| y.to_string()).unwrap_or_default();
+            Ok(
+                json!({ "kind": kind, "title": a.name, "subtitle": joined(&[&a.artists.join(", "), &year]), "thumbnail": a.cover_url, "playAll": items.first(), "sections": [{ "title": "収録曲", "items": items }] }),
+            )
+        }
+        "library" => {
+            let client = back.client().ok_or("ログインが必要です")?;
+            let (items, name) = client.fetch_library_landing().await?;
+            Ok(
+                json!({ "kind": kind, "title": "ライブラリ", "subtitle": name.unwrap_or("認証済み".into()), "sections": [{ "title": "", "items": items }] }),
+            )
+        }
+        "history" => {
+            let client = back.client().ok_or("ログインが必要です")?;
+            let items: Vec<Value> = client
+                .fetch_history_items(6)
+                .await?
+                .iter()
+                .map(|i| track_to_js_item(&i.track))
+                .collect();
+            Ok(
+                json!({ "kind": kind, "title": "履歴", "subtitle": "", "sections": [{ "title": "最近再生した曲", "items": items }] }),
+            )
+        }
+        "playlist" => {
+            // The account also sees its private ones.
+            if let Some(client) = back.client() {
+                if let Ok(p) = client.fetch_playlist_page(id).await {
+                    let tracks: Vec<llm_core::Track> =
+                        p.tracks.into_iter().map(|t| t.track).collect();
+                    let items = in_playlist(&tracks, bare_playlist_id(id));
+                    return Ok(
+                        json!({ "kind": kind, "title": p.title, "subtitle": p.subtitle, "description": p.description, "owned": p.owned, "thumbnail": p.thumbnail, "playAll": items.first(), "sections": [{ "title": "収録曲", "items": items }] }),
+                    );
+                }
+            }
+            let p = ytm.fetch_playlist_detail(id).await?;
+            let items = in_playlist(&p.tracks, bare_playlist_id(id));
+            let secs: u64 = p.tracks.iter().filter_map(|t| t.duration_secs).sum();
+            let time = if secs > 0 {
+                fmt_secs(secs as f64)
+            } else {
+                String::new()
+            };
+            let sub = joined(&[
+                p.author.as_deref().unwrap_or(""),
+                &format!("{}曲", items.len()),
+                &time,
+            ]);
+            Ok(
+                json!({ "kind": kind, "title": p.name, "subtitle": sub, "thumbnail": p.thumbnail_url, "playAll": items.first(), "sections": [{ "title": "収録曲", "items": items }] }),
+            )
+        }
+        "artist" => {
+            let a = match ytm.fetch_artist_once(id).await {
+                Ok(a) => a,
+                Err(_) => ytm.fetch_artist_detail(id).await?,
+            };
+            let songs: Vec<Value> = a.tracks.iter().map(track_to_js_item).collect();
+            let sub = a
+                .description
+                .filter(|d| !d.is_empty())
+                .or(a.subscriber_count.map(|n| format!("登録者 {n}")))
+                .unwrap_or_default();
+            Ok(
+                json!({ "kind": kind, "title": a.name, "subtitle": sub, "thumbnail": a.header_image_url, "playAll": songs.first(), "sections": [
+                { "title": "人気の曲", "items": songs },
+                { "title": "アルバム", "items": a.albums.iter().map(album).collect::<Vec<_>>() },
+                { "title": "プレイリスト", "items": a.playlists.iter().map(playlist).collect::<Vec<_>>() },
+            ] }),
+            )
+        }
+        _ => Err("このページは開けません".into()),
+    }
+}
+
+impl App {
+    /// A list entry; `known` keeps what a click on it needs.
+    pub fn make_item(v: &Value) -> Item {
+        let (artist, album) = (text(v, "artistName"), text(v, "albumName"));
+        let sub = match text(v, "subtitle") {
+            "" => text(v, "kind"),
+            s => s,
+        };
+        let mut parts: Vec<Part> = vec![];
+        for (i, p) in sub
+            .split(" • ")
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .enumerate()
+        {
+            if i > 0 {
+                parts.push(Part {
+                    text: " • ".into(),
+                    ..Default::default()
+                });
+            }
+            let (kind, id) = match p {
+                p if p == artist && !text(v, "artistId").is_empty() => {
+                    ("artist", text(v, "artistId"))
+                }
+                p if p == album && !text(v, "albumId").is_empty() => ("album", text(v, "albumId")),
+                _ => ("", ""),
+            };
+            parts.push(Part {
+                text: p.into(),
+                kind: kind.into(),
+                id: id.into(),
+            });
+        }
+        if parts.iter().all(|p| p.id.is_empty()) {
+            parts.clear();
+        }
+        let kind = text(v, "kind");
+        let badge = match kind {
+            "artist" => "アーティスト",
+            "album" => "アルバム",
+            "playlist" => "プレイリスト",
+            _ => "",
+        };
+        let thumb = !text(v, "thumbnail").is_empty();
+        let letter = || {
+            text(v, "title")
+                .chars()
+                .next()
+                .map(String::from)
+                .unwrap_or_default()
+        };
+        Item {
+            id: text(v, "id").into(),
+            kind: kind.into(),
+            title: text(v, "title").into(),
+            sub: sub.into(),
+            parts: ModelRc::new(VecModel::from(parts)),
+            dur: if thumb || is_song(v) {
+                text(v, "duration").to_string()
+            } else {
+                letter()
+            }
+            .into(),
+            badge: badge.into(),
+            thumb,
+            asked: false,
+            img: Image::default(),
+            ready: false,
+        }
+    }
+
+    fn page_item(&self, v: &Value) -> Item {
+        self.page_items
+            .borrow_mut()
+            .insert(text(v, "id").into(), v.clone());
+        Self::make_item(v)
+    }
+
+    pub fn known(&self, id: &str) -> Option<Value> {
+        self.page_items
+            .borrow()
+            .get(id)
+            .or(self.items.borrow().get(id))
+            .cloned()
+    }
+
+    fn page_section(&self, title: &str, items: &[Value], split: bool, carousel: bool) -> Section {
+        let (cards, rows): (Vec<&Value>, Vec<&Value>) =
+            items.iter().partition(|v| split && !is_song(v));
+        let thumbs = rows.iter().any(|v| !text(v, "thumbnail").is_empty());
+        let model = |l: Vec<&Value>| {
+            ModelRc::new(VecModel::from(
+                l.into_iter().map(|v| self.page_item(v)).collect::<Vec<_>>(),
+            ))
+        };
+        Section {
+            title: title.into(),
+            cards: model(cards),
+            rows: model(rows),
+            carousel,
+            numbered: true,
+            thumbs,
+        }
+    }
+
+    // ---- going from page to page ----
+
+    pub fn go(self: &Rc<Self>, to: Nav) {
+        let from = self.pages.borrow().now.clone();
+        if from != to {
+            let at = self.scroll_now();
+            let mut p = self.pages.borrow_mut();
+            p.back.push((from, at));
+            if p.back.len() > 50 {
+                p.back.remove(0);
+            }
+            p.forward.clear();
+        }
+        self.show(to, 0.);
+    }
+
+    fn scroll_now(&self) -> f32 {
+        if self.pages.borrow().now == Nav::Home {
+            self.s().get_scroll_y()
+        } else {
+            self.s().get_page_scroll()
+        }
+    }
+
+    pub fn go_back(self: &Rc<Self>) {
+        if self.s().get_expanded() && !self.s().get_closing() {
+            self.s().invoke_hide_player();
+            return;
+        }
+        let at = self.scroll_now();
+        let to = {
+            let mut p = self.pages.borrow_mut();
+            let Some(to) = p.back.pop() else { return };
+            let now = p.now.clone();
+            p.forward.push((now, at));
+            to
+        };
+        self.show(to.0, to.1);
+    }
+
+    pub fn go_forward(self: &Rc<Self>) {
+        let at = self.scroll_now();
+        let to = {
+            let mut p = self.pages.borrow_mut();
+            let Some(to) = p.forward.pop() else { return };
+            let now = p.now.clone();
+            p.back.push((now, at));
+            to
+        };
+        self.show(to.0, to.1);
+    }
+
+    pub fn go_name(self: &Rc<Self>, name: &str) {
+        self.hide_suggest();
+        match name {
+            "home" => self.go(Nav::Home),
+            "search" => {
+                let query = self.pages.borrow().last_query.clone();
+                if !query.is_empty() && !matches!(self.pages.borrow().now, Nav::Search { .. }) {
+                    let filter = self.s().get_filter().to_string();
+                    self.go(Nav::Search { query, filter });
+                }
+                self.ui.invoke_focus_search();
+            }
+            "library" => self.go(Nav::Page {
+                kind: name.into(),
+                id: String::new(),
+                title: "ライブラリ".into(),
+                thumbnail: String::new(),
+            }),
+            "history" => self.go(Nav::Page {
+                kind: name.into(),
+                id: String::new(),
+                title: "履歴".into(),
+                thumbnail: String::new(),
+            }),
+            "stats" => self.go(Nav::Page {
+                kind: name.into(),
+                id: String::new(),
+                title: "統計".into(),
+                thumbnail: String::new(),
+            }),
+            _ => self.go(Nav::Page {
+                kind: "settings".into(),
+                id: String::new(),
+                title: "設定".into(),
+                thumbnail: String::new(),
+            }),
+        }
+    }
+
+    /// Opens the page that is shown once more, asking for it anew.
+    pub fn reload(self: &Rc<Self>) {
+        let now = self.pages.borrow().now.clone();
+        self.show(now, 0.);
+    }
+
+    fn show(self: &Rc<Self>, to: Nav, scroll: f32) {
+        let s = self.s();
+        if s.get_expanded() {
+            s.invoke_hide_player();
+        }
+        s.set_menu_open(false);
+        let turn = {
+            let mut p = self.pages.borrow_mut();
+            p.now = to.clone();
+            p.turn += 1;
+            s.set_can_back(!p.back.is_empty());
+            s.set_can_forward(!p.forward.is_empty());
+            p.turn
+        };
+        // Once the page before is gone and this one is there.
+        let me = self.clone();
+        Timer::single_shot(Duration::from_secs(6), move || {
+            if me.pages.borrow().turn == turn {
+                me.back.rt.spawn_blocking(crate::memory::give_back);
+            }
+        });
+        s.set_empty_title("".into());
+        s.set_empty_action("".into());
+        s.set_page_status("".into());
+        self.list_opened(&to);
+        if to == Nav::Home {
+            s.set_view("home".into());
+            s.set_nav("home".into());
+            // Nothing of the page stays in memory behind the home page.
+            self.page.set_vec(vec![]);
+            self.page_items.borrow_mut().clear();
+            s.set_page_art(Image::default());
+            s.set_page_ready(false);
+            return;
+        }
+        s.set_turn(s.get_turn() + 1);
+        s.set_intro(true);
+        let cached = {
+            let mut p = self.pages.borrow_mut();
+            p.cache.retain(|c| c.1.elapsed() < CACHE);
+            p.cache
+                .iter()
+                .find(|c| c.0 == to.key())
+                .map(|c| c.2.clone())
+        };
+        match &to {
+            Nav::Search { query, filter } => {
+                s.set_view("search".into());
+                s.set_nav("search".into());
+                s.set_search_title(format!("「{query}」の検索結果").into());
+                s.set_filter(filter.as_str().into());
+                s.set_search_status("".into());
+                self.pages.borrow_mut().last_query = query.clone();
+                if s.get_query() != query.as_str() {
+                    s.set_query(query.as_str().into());
+                }
+            }
+            Nav::Page {
+                kind,
+                title,
+                thumbnail,
+                ..
+            } => {
+                s.set_view("page".into());
+                s.set_nav(
+                    if matches!(kind.as_str(), "library" | "history" | "stats" | "settings") {
+                        kind.as_str()
+                    } else {
+                        ""
+                    }
+                    .into(),
+                );
+                s.set_page_kind(kind.as_str().into());
+                s.set_page_title(title.as_str().into());
+                s.set_page_sub("".into());
+                s.set_page_desc("".into());
+                s.set_page_playable(false);
+                s.set_chip("all".into());
+                s.set_page_ready(false);
+                // The list's small picture stands in until the page is there, except for artists.
+                let preview = !thumbnail.is_empty() && kind != "artist";
+                s.set_page_thumb(preview);
+                if preview && cached.is_none() {
+                    self.page_art(thumbnail.clone(), false, turn);
+                }
+            }
+            Nav::Home => {}
+        }
+        if let Some(v) = cached {
+            self.render(v, scroll);
+            return;
+        }
+        self.page.set_vec(vec![]);
+        s.set_page_loading(true);
+        self.ui.invoke_page_jump(0.);
+        match to {
+            Nav::Search { query, filter } => self.search(query, filter, turn, scroll),
+            Nav::Page { kind, .. } if kind == "settings" => {
+                self.show_settings();
+                self.jump_soon(scroll);
+            }
+            Nav::Page { kind, .. } if kind == "stats" => self.show_stats(scroll),
+            Nav::Page { kind, .. } if kind == "library" && self.back.client().is_none() => self.need_login("YouTube Music にログインしていません", "ライブラリや個人用プレイリストを表示するには、設定画面から Cookie 認証またはアプリ内ログインを行ってください。"),
+            Nav::Page { kind, .. } if kind == "history" && self.back.client().is_none() => self.show_history(scroll),
+            Nav::Page { kind, id, .. } => {
+                let back = self.back.clone();
+                self.back.rt.spawn(async move {
+                    let got = fetch(&back, &kind, &id).await;
+                    on_ui(move |app| {
+                        if let Ok(v) = &got {
+                            app.keep(format!("{kind}:{id}"), v);
+                        }
+                        if app.pages.borrow().turn == turn {
+                            match got {
+                                Ok(v) => app.render(v, scroll),
+                                Err(e) => app.failed("ページを開けませんでした", &e),
+                            }
+                        }
+                    });
+                });
+            }
+            Nav::Home => {}
+        }
+    }
+
+    pub fn keep(&self, key: String, v: &Value) {
+        let mut p = self.pages.borrow_mut();
+        p.cache.retain(|c| c.0 != key);
+        if p.cache.len() >= CACHED_PAGES {
+            p.cache.remove(0);
+        }
+        p.cache.push((key, Instant::now(), v.clone()));
+    }
+
+    fn need_login(&self, title: &str, body: &str) {
+        let s = self.s();
+        s.set_page_loading(false);
+        s.set_page_status(
+            "ログインが必要です。設定画面の「YouTube Music 認証」からログインしてください。".into(),
+        );
+        s.set_empty_title(title.into());
+        s.set_empty_text(body.into());
+        s.set_empty_action("設定でログイン".into());
+    }
+
+    pub fn failed(&self, title: &str, why: &str) {
+        let s = self.s();
+        s.set_page_loading(false);
+        s.set_empty_title(title.into());
+        s.set_empty_text(why.into());
+        s.set_empty_action("再試行".into());
+        if s.get_view() == "page" {
+            s.set_page_status(format!("読み込みに失敗しました: {why}").into());
+        }
+    }
+
+    pub fn empty_clicked(self: &Rc<Self>) {
+        if self.s().get_empty_action() == "再試行" {
+            let now = self.pages.borrow().now.clone();
+            self.show(now, 0.);
+        } else {
+            self.go_name("settings");
+        }
+    }
+
+    /// Without a login only what was played here is known.
+    fn show_history(self: &Rc<Self>, scroll: f32) {
+        let played = self
+            .back
+            .db
+            .as_ref()
+            .and_then(|d| d.recent_tracks(100).ok())
+            .unwrap_or_default();
+        let items: Vec<Value> = played.iter().map(|p| track_to_js_item(&p.track)).collect();
+        self.render(json!({ "kind": "history", "title": "履歴", "subtitle": "", "sections": [{ "title": "最近再生した曲", "items": items }] }), scroll);
+    }
+
+    /// Fills the page from the backend's answer, a search's or a page's.
+    pub fn render(self: &Rc<Self>, v: Value, scroll: f32) {
+        let s = self.s();
+        s.set_page_loading(false);
+        self.page_items.borrow_mut().clear();
+        let mut list = vec![];
+        if s.get_view() == "search" {
+            let mut total = 0;
+            for (key, label) in GROUPS {
+                let items = v[key].as_array().map_or(&[][..], |a| a);
+                total += items.len();
+                if !items.is_empty() {
+                    let cards = matches!(key, "albums" | "playlists");
+                    let mut sec = self.page_section(label, items, cards, cards);
+                    sec.numbered = false;
+                    list.push(sec);
+                }
+            }
+            s.set_search_status(
+                if total > 0 {
+                    format!("{total}件")
+                } else {
+                    "結果が見つかりませんでした".into()
+                }
+                .into(),
+            );
+        } else {
+            let kind = text(&v, "kind");
+            s.set_page_title(text(&v, "title").into());
+            s.set_page_sub(text(&v, "subtitle").into());
+            s.set_page_desc(text(&v, "description").into());
+            s.set_page_playable(v["playAll"]["id"].is_string());
+            self.set_owned(v["owned"].as_bool());
+            let thumb = text(&v, "thumbnail");
+            s.set_page_thumb(!thumb.is_empty());
+            if !thumb.is_empty() {
+                self.page_art(thumb.into(), kind == "artist", self.pages.borrow().turn);
+            }
+            for sec in v["sections"].as_array().into_iter().flatten() {
+                let items = sec["items"].as_array().map_or(&[][..], |a| a);
+                if !items.is_empty() {
+                    let mut sec = self.page_section(
+                        text(sec, "title"),
+                        items,
+                        matches!(kind, "artist" | "library"),
+                        kind == "artist",
+                    );
+                    sec.numbered = matches!(kind, "album" | "playlist");
+                    list.push(sec);
+                }
+            }
+            if list.is_empty() && kind == "history" {
+                s.set_empty_title("再生履歴がありません".into());
+                s.set_empty_text("このアプリで再生した曲がここに並びます。".into());
+            }
+            if list.is_empty() && kind == "library" {
+                s.set_empty_title("アイテムがありません".into());
+                s.set_empty_text(
+                    "このカテゴリにはまだ項目がありません。検索やホームから追加できます。".into(),
+                );
+            }
+        }
+        self.page.set_vec(list);
+        self.pages.borrow_mut().shown = v;
+        self.jump_soon(scroll);
+    }
+
+    pub fn jump_soon(self: &Rc<Self>, scroll: f32) {
+        let me = self.clone();
+        let turn = self.pages.borrow().turn;
+        // The list has its height only after it was laid out.
+        Timer::single_shot(Duration::from_millis(1), move || {
+            if me.pages.borrow().turn == turn {
+                me.ui.invoke_page_jump(scroll);
+            }
+        });
+        let me = self.clone();
+        Timer::single_shot(Duration::from_millis(1100), move || {
+            if me.pages.borrow().turn == turn {
+                me.s().set_intro(false);
+            }
+        });
+    }
+
+    fn page_art(&self, url: String, wide: bool, turn: u64) {
+        let (art, scale) = (self.back.art.clone(), self.scale());
+        self.back.rt.spawn(async move {
+            let mut urls = vec![url.clone()];
+            if !wide {
+                urls.insert(0, art::resized(&url, (146. * scale) as u32));
+            }
+            let Some(img) = art.picture(&urls).await else {
+                return;
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                let px = if wide {
+                    let w = img.width().min(1600);
+                    let img = image::imageops::resize(
+                        &img,
+                        w,
+                        w * img.height() / img.width(),
+                        image::imageops::FilterType::Triangle,
+                    );
+                    crate::backdrop::rounded(&img, img.width(), img.height(), 0.5)
+                } else {
+                    crate::backdrop::rounded(
+                        &img,
+                        (146. * scale) as u32,
+                        (146. * scale) as u32,
+                        15. * scale,
+                    )
+                };
+                on_ui(move |app| {
+                    if app.pages.borrow().turn == turn {
+                        app.s().set_page_art(Image::from_rgba8(px));
+                        app.s().set_page_ready(true);
+                    }
+                });
+            })
+            .await;
+        });
+    }
+
+    pub fn set_chip(self: &Rc<Self>, kind: &str) {
+        self.s().set_chip(kind.into());
+        let shown = self.pages.borrow().shown.clone();
+        let items: Vec<Value> = shown["sections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|s| s["items"].as_array().cloned().unwrap_or_default())
+            .filter(|v| kind == "all" || text(v, "kind") == kind)
+            .collect();
+        let none = items.is_empty();
+        self.page.set_vec(if none {
+            vec![]
+        } else {
+            vec![self.page_section("", &items, true, false)]
+        });
+        self.s().set_empty_title(
+            if none {
+                "アイテムがありません"
+            } else {
+                ""
+            }
+            .into(),
+        );
+        self.s().set_empty_text(
+            "このカテゴリにはまだ項目がありません。検索やホームから追加できます。".into(),
+        );
+        self.ui.invoke_page_jump(0.);
+    }
+
+    pub fn play_page(self: &Rc<Self>, shuffle: bool) {
+        let shown = self.pages.borrow().shown.clone();
+        let first = &shown["playAll"];
+        if first["id"].as_str().is_none() {
+            return;
+        }
+        let list = Some(text(first, "playlistId").to_string()).filter(|p| !p.is_empty());
+        let mut pick = first.clone();
+        if shuffle {
+            let songs: Vec<&Value> = if list.is_some() {
+                shown["sections"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|s| s["items"].as_array().into_iter().flatten())
+                    .filter(|v| is_song(v))
+                    .collect()
+            } else {
+                vec![]
+            };
+            if !songs.is_empty() {
+                pick =
+                    songs[self.start.elapsed().subsec_nanos() as usize / 7 % songs.len()].clone();
+            }
+            self.queue.borrow_mut().set_shuffle(true);
+            self.s().set_shuffle(true);
+        }
+        self.start(js_item_to_track(&pick), list, None);
+    }
+
+    // ---- search ----
+
+    fn search(self: &Rc<Self>, query: String, filter: String, turn: u64, scroll: f32) {
+        let kind = match filter.as_str() {
+            "song" => SearchFilter::Tracks,
+            "video" => SearchFilter::Videos,
+            "album" => SearchFilter::Albums,
+            "artist" => SearchFilter::Artists,
+            "playlist" => SearchFilter::Playlists,
+            _ => SearchFilter::All,
+        };
+        let key = Nav::Search {
+            query: query.clone(),
+            filter,
+        }
+        .key();
+        let back = self.back.clone();
+        self.back.rt.spawn(async move {
+            let Some(ytm) = &back.ytm else { return };
+            // The first page of each group is shown at once, the rest follows.
+            let (mut found, more) = match ytm.search_first(&query, kind).await {
+                Ok(r) => r,
+                Err(e) => {
+                    return on_ui(move |app| {
+                        if app.pages.borrow().turn == turn {
+                            app.failed("検索に失敗しました", &e)
+                        }
+                    })
+                }
+            };
+            let v = groups(&found);
+            let last = more.is_empty();
+            let k = key.clone();
+            on_ui(move |app| {
+                if last {
+                    app.keep(k, &v);
+                }
+                if app.pages.borrow().turn == turn {
+                    app.render(v, scroll);
+                }
+            });
+            if last {
+                return;
+            }
+            let whole = ytm.search_more(&mut found, more).await;
+            let v = groups(&found);
+            on_ui(move |app| {
+                if whole {
+                    app.keep(key, &v);
+                }
+                if app.pages.borrow().turn == turn {
+                    app.grow_search(v);
+                }
+            });
+        });
+    }
+
+    /// Adds what the full result has beyond the first pages, below what is shown.
+    fn grow_search(&self, v: Value) {
+        let mut total = 0;
+        for (key, label) in GROUPS {
+            let items = v[key].as_array().map_or(&[][..], |a| a);
+            total += items.len();
+            let Some(sec) = self.page.iter().find(|s| s.title == label) else {
+                continue;
+            };
+            let list = if matches!(key, "albums" | "playlists") {
+                &sec.cards
+            } else {
+                &sec.rows
+            };
+            if let Some(m) = list.as_any().downcast_ref::<VecModel<Item>>() {
+                m.extend(
+                    items
+                        .iter()
+                        .skip(m.row_count())
+                        .map(|v| self.page_item(v))
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        self.s().set_search_status(format!("{total}件").into());
+        self.pages.borrow_mut().shown = v;
+    }
+
+    pub fn start_search(self: &Rc<Self>, query: &str) {
+        let query = query.trim().to_string();
+        if query.is_empty() {
+            return;
+        }
+        let mut recent = self.recent_searches();
+        if self.set.borrow().record_search_history {
+            recent.retain(|r| *r != query);
+            recent.insert(0, query.clone());
+            recent.truncate(RECENT_SEARCHES);
+            self.save_searches(&recent);
+        }
+        self.s().set_query(query.as_str().into());
+        self.hide_suggest();
+        self.go(Nav::Search {
+            query,
+            filter: "all".into(),
+        });
+    }
+
+    pub fn set_filter(self: &Rc<Self>, filter: &str) {
+        let now = self.pages.borrow().now.clone();
+        if let Nav::Search { query, .. } = now {
+            self.show(
+                Nav::Search {
+                    query,
+                    filter: filter.into(),
+                },
+                0.,
+            );
+        }
+    }
+
+    fn recent_searches(&self) -> Vec<String> {
+        let read =
+            |f: &std::path::PathBuf| serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok();
+        self.back
+            .searches_file
+            .as_ref()
+            .and_then(read)
+            .unwrap_or_default()
+    }
+
+    pub fn clear_searches(&self) {
+        self.save_searches(&[]);
+    }
+
+    fn save_searches(&self, list: &[String]) {
+        if let Some(f) = &self.back.searches_file {
+            let _ = std::fs::write(f, json!(list).to_string());
+        }
+    }
+
+    // ---- suggestions ----
+
+    pub fn query_focus(self: &Rc<Self>, on: bool) {
+        self.searching.set(on);
+        if on {
+            self.suggest();
+        } else {
+            let me = self.clone();
+            self.suggest_timer.start(
+                TimerMode::SingleShot,
+                Duration::from_millis(180),
+                move || me.hide_suggest(),
+            );
+        }
+    }
+
+    pub fn query_edited(self: &Rc<Self>) {
+        let me = self.clone();
+        self.suggest_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(250),
+            move || me.suggest(),
+        );
+    }
+
+    pub fn hide_suggest(&self) {
+        self.suggest_timer.stop();
+        self.suggest_turn.set(self.suggest_turn.get() + 1);
+        self.s().set_suggest_open(false);
+        self.s().set_suggest_active(-1);
+        self.suggests.set_vec(vec![]);
+        self.suggest_items.borrow_mut().clear();
+    }
+
+    pub fn suggest(self: &Rc<Self>) {
+        self.suggest_timer.stop();
+        let turn = self.suggest_turn.get() + 1;
+        self.suggest_turn.set(turn);
+        let query = self.s().get_query().trim().to_string();
+        if query.is_empty() {
+            let recent = self.recent_searches();
+            let played = self
+                .back
+                .db
+                .as_ref()
+                .filter(|_| self.set.borrow().show_recent_plays)
+                .and_then(|d| d.recent_tracks(5).ok())
+                .unwrap_or_default();
+            let played: Vec<Value> = played.iter().map(|p| track_to_js_item(&p.track)).collect();
+            let mut rows = vec![];
+            if !recent.is_empty() {
+                rows.push(Suggest {
+                    label: "検索履歴".into(),
+                    clear: true,
+                    ..Default::default()
+                });
+                rows.extend(recent.iter().map(|r| term(r, "◷")));
+            }
+            self.show_suggest(
+                rows,
+                if played.is_empty() {
+                    None
+                } else {
+                    Some("最近再生した曲")
+                },
+                played,
+            );
+            return;
+        }
+        let back = self.back.clone();
+        self.back.rt.spawn(async move {
+            let Some(ytm) = &back.ytm else { return };
+            let (terms, rich) = ytm.search_suggestions(&query).await.unwrap_or_default();
+            let rich: Vec<Value> = rich
+                .iter()
+                .map(|r| match r {
+                    SearchResultItem::Track(t) => track_to_js_item(t),
+                    SearchResultItem::Album(a) => album(a),
+                    SearchResultItem::Artist(a) => artist(a),
+                    SearchResultItem::Playlist(p) => playlist(p),
+                })
+                .collect();
+            on_ui(move |app| {
+                if app.suggest_turn.get() == turn && app.searching.get() {
+                    app.show_suggest(terms.iter().map(|t| term(t, "⌕")).collect(), None, rich);
+                }
+            });
+        });
+    }
+
+    pub fn show_suggest(&self, mut rows: Vec<Suggest>, label: Option<&str>, items: Vec<Value>) {
+        if let Some(l) = label {
+            rows.push(Suggest {
+                label: l.into(),
+                ..Default::default()
+            });
+        }
+        let from = rows.len();
+        rows.extend(items.iter().map(|v| Suggest {
+            item: Self::make_item(v),
+            ..Default::default()
+        }));
+        self.s().set_suggest_active(-1);
+        self.s().set_suggest_open(!rows.is_empty());
+        self.suggests.set_vec(rows);
+        for (i, v) in items.iter().enumerate() {
+            let radius = if text(v, "kind") == "artist" { 18. } else { 8. };
+            self.load(
+                text(v, "thumbnail"),
+                Shape::Tile { side: 36., radius },
+                ModelKey::Suggest,
+                from + i,
+                text(v, "id"),
+            );
+        }
+        *self.suggest_items.borrow_mut() = items;
+    }
+
+    pub fn move_suggest(&self, by: i32) {
+        let n = self.suggests.row_count() as i32;
+        let pickable = |i: i32| {
+            self.suggests
+                .row_data(i as usize)
+                .is_some_and(|r| !r.term.is_empty() || !r.item.id.is_empty())
+        };
+        let mut at = self.s().get_suggest_active();
+        loop {
+            at += by;
+            if at < -1 {
+                at = n - 1;
+            }
+            if at >= n {
+                at = -1;
+            }
+            if at == -1 || pickable(at) {
+                break;
+            }
+        }
+        self.s().set_suggest_active(at);
+    }
+
+    pub fn submit(self: &Rc<Self>) {
+        let at = self.s().get_suggest_active();
+        if self.s().get_suggest_open() && at >= 0 {
+            self.pick_suggest(at as usize);
+        } else {
+            let query = self.s().get_query();
+            self.start_search(&query);
+        }
+    }
+
+    pub fn pick_suggest(self: &Rc<Self>, i: usize) {
+        let Some(row) = self.suggests.row_data(i) else {
+            return;
+        };
+        if !row.term.is_empty() {
+            self.start_search(&row.term);
+            return;
+        }
+        let v = self
+            .suggest_items
+            .borrow()
+            .iter()
+            .find(|v| text(v, "id") == row.item.id.as_str())
+            .cloned();
+        self.hide_suggest();
+        if let Some(v) = v {
+            self.open_value(&v);
+        }
+    }
+
+    pub fn drop_suggest(self: &Rc<Self>, i: usize) {
+        let Some(row) = self.suggests.row_data(i) else {
+            return;
+        };
+        let mut recent = self.recent_searches();
+        recent.retain(|r| *r != row.term.as_str());
+        self.save_searches(&recent);
+        self.suggest();
+    }
+
+    pub fn clear_recent(self: &Rc<Self>) {
+        self.save_searches(&[]);
+        self.suggest();
+    }
+
+    // ---- opening things, and their menu ----
+
+    pub fn open_value(self: &Rc<Self>, v: &Value) {
+        if is_song(v) {
+            if self.s().get_id() == text(v, "id") && !self.error_seen.get() {
+                self.toggle();
+                return;
+            }
+            let list = Some(text(v, "playlistId").to_string()).filter(|p| !p.is_empty());
+            self.start(js_item_to_track(v), list, None);
+            return;
+        }
+        self.go(Nav::Page {
+            kind: text(v, "kind").into(),
+            id: text(v, "id").into(),
+            title: text(v, "title").into(),
+            thumbnail: text(v, "thumbnail").into(),
+        });
+    }
+
+    pub fn open_menu(&self, item: &Item, index: i32, x: f32, y: f32) {
+        let v = if index >= 0 {
+            self.queue
+                .borrow()
+                .items
+                .get(index as usize)
+                .map(track_to_js_item)
+        } else {
+            self.known(&item.id)
+        };
+        let Some(v) = v else { return };
+        let id = text(&v, "id").to_string();
+        let kind = text(&v, "kind");
+        let mut list: Vec<(&str, Act)> = vec![];
+        if is_song(&v) {
+            list.extend([
+                ("再生", Act::Play),
+                ("ラジオを開始", Act::Radio),
+                ("次に再生", Act::Next),
+                ("キューに追加", Act::Enqueue),
+                ("プレイリストに追加", Act::AddTo),
+            ]);
+            if index >= 0 && index > self.s().get_queue_now() {
+                list.extend([("先頭に移動", Act::Front), ("キューから削除", Act::Remove)]);
+            }
+            if index < 0 && self.list_is_own() {
+                list.push(("プレイリストから削除", Act::DropFrom));
+            }
+            list.push(("ダウンロード", Act::Download));
+        }
+        let page = |kind: &str, id: &str| Act::Open(kind.into(), id.into());
+        let artist = if kind == "artist" {
+            &id
+        } else {
+            text(&v, "artistId")
+        };
+        if !artist.is_empty() {
+            list.push(("アーティストへ移動", page("artist", artist)));
+        }
+        let album = if kind == "album" {
+            &id
+        } else {
+            text(&v, "albumId")
+        };
+        if !album.is_empty() {
+            list.push(("アルバムへ移動", page("album", album)));
+        }
+        if kind == "playlist" {
+            list.push(("プレイリストを開く", page("playlist", &id)));
+            list.push((
+                if self.lists.borrow().has(&id) {
+                    "ライブラリから削除"
+                } else {
+                    "ライブラリに追加"
+                },
+                Act::Save,
+            ));
+        }
+        let site = "https://music.youtube.com";
+        list.push((
+            "リンクをコピー",
+            Act::Link(match kind {
+                "playlist" => format!("{site}/playlist?list={}", bare_playlist_id(&id)),
+                "album" => format!("{site}/browse/{id}"),
+                "artist" => format!("{site}/channel/{id}"),
+                _ => format!("{site}/watch?v={id}"),
+            }),
+        ));
+        let s = self.s();
+        s.set_menu(ModelRc::new(VecModel::from(
+            list.iter()
+                .map(|l| l.0.into())
+                .collect::<Vec<slint::SharedString>>(),
+        )));
+        s.set_menu_x(x);
+        s.set_menu_y(y);
+        s.set_menu_open(true);
+        *self.menu.borrow_mut() = (v, index, list.into_iter().map(|l| l.1).collect());
+    }
+
+    pub fn pick_menu(self: &Rc<Self>, i: usize) {
+        self.s().set_menu_open(false);
+        let (v, index, act) = {
+            let m = self.menu.borrow();
+            let Some(act) = m.2.get(i).cloned() else {
+                return;
+            };
+            (m.0.clone(), m.1, act)
+        };
+        let (title, pic) = (text(&v, "title"), text(&v, "thumbnail"));
+        let track = || js_item_to_track(&v);
+        let at = usize::try_from(index).ok();
+        match act {
+            Act::Play => match at {
+                Some(i) => self.play_at(i),
+                None => {
+                    let list = Some(text(&v, "playlistId").to_string()).filter(|p| !p.is_empty());
+                    self.start(track(), list, None);
+                }
+            },
+            Act::Radio => self.start(track(), Some(format!("RDAMVM{}", text(&v, "id"))), None),
+            Act::Next => {
+                let i = self.queue.borrow_mut().play_next(track());
+                self.queue_changed(Some(i));
+                self.toast("次に再生に追加しました", title, pic);
+            }
+            Act::Enqueue => {
+                let i = self.queue.borrow_mut().enqueue_end(track());
+                self.queue_changed(Some(i));
+                self.toast("キューに追加しました", title, pic);
+            }
+            Act::Front => {
+                let mut q = self.queue.borrow_mut();
+                let to = q
+                    .current_index
+                    .map_or(0, |c| (c + 1).min(q.items.len().saturating_sub(1)));
+                q.move_item(at.unwrap_or(0), to);
+                drop(q);
+                self.queue_changed(Some(to));
+            }
+            Act::Remove => self.queue_remove(at.unwrap_or(usize::MAX)),
+            Act::Download => self.download_value(&v),
+            Act::AddTo => self.ask_pick(v.clone()),
+            Act::DropFrom => self.drop_from_list(&v),
+            Act::Save => self.toggle_saved(text(&v, "id"), title, pic),
+            Act::Open(kind, id) => {
+                let same = text(&v, "id") == id;
+                self.go(Nav::Page {
+                    kind,
+                    id,
+                    title: if same { title.into() } else { String::new() },
+                    thumbnail: if same { pic.into() } else { String::new() },
+                });
+            }
+            Act::Link(url) => {
+                self.ui.invoke_copy_text(url.as_str().into());
+                self.toast("リンクをコピーしました", title, pic);
+            }
+        }
+    }
+
+    pub fn toast(self: &Rc<Self>, title: &str, sub: &str, pic: &str) {
+        let s = self.s();
+        s.set_toast_title(title.into());
+        s.set_toast_sub(sub.into());
+        s.set_toast_has_art(false);
+        s.set_toast_art(Image::default());
+        s.set_toast_open(true);
+        let turn = self.toast_turn.get() + 1;
+        self.toast_turn.set(turn);
+        let me = self.clone();
+        self.toast_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(4500),
+            move || me.s().set_toast_open(false),
+        );
+        if pic.is_empty() {
+            return;
+        }
+        let (art, url, scale) = (self.back.art.clone(), pic.to_string(), self.scale());
+        self.back.rt.spawn(async move {
+            let Some(px) = art
+                .thumb(
+                    url,
+                    Shape::Tile {
+                        side: 46.,
+                        radius: 11.,
+                    },
+                    scale,
+                )
+                .await
+            else {
+                return;
+            };
+            on_ui(move |app| {
+                if app.toast_turn.get() == turn {
+                    app.s().set_toast_art(Image::from_rgba8(px));
+                    app.s().set_toast_has_art(true);
+                }
+            });
+        });
+    }
+
+    /// Closes what a press beside it closes.
+    pub fn pressed_at(self: &Rc<Self>, x: f32, y: f32) {
+        let s = self.s();
+        let over = self.ui.invoke_over(x, y);
+        if over == 2 {
+            return;
+        }
+        s.set_menu_open(false);
+        if over != 6 && over != 5 {
+            s.set_more_open(false);
+        }
+        if over != 1 && self.searching.get() {
+            self.ui.invoke_blur();
+        }
+        if !s.get_panel().is_empty() && !s.get_panel_pinned() && over != 3 && over != 4 && over != 6
+        {
+            self.close_panel();
+        }
+    }
+}
+
+pub fn term(t: &str, icon: &str) -> Suggest {
+    Suggest {
+        label: t.into(),
+        term: t.into(),
+        icon: icon.into(),
+        ..Default::default()
+    }
+}

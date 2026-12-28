@@ -1,0 +1,85 @@
+// The windows behind the three dots of the player: pitch and sleep timer.
+import { S, Chip } from "parts.slint";
+import { Range } from "settings.slint";
+import { Sheet, Button } from "lists.slint";
+
+// Which key does what, to be changed.
+export component KeyModal inherits Sheet {
+    title: "キー設定";
+    tall: 179px + S.keys.length * 47px + 16px + 38px + 23px;
+    Text { x: 23px; y: 85.5px; width: root.inner; height: 16px; vertical-alignment: center; text: S.key-note; color: S.key-bad ? (S.light ? #b91c1c : #ff9a9a) : S.sub; font-size: 12.5px; overflow: elide; }
+    Text { x: 23px; y: 138.5px; width: root.inner; height: 16px; vertical-alignment: center; text: "Esc（閉じる）・Alt+←→（戻る／進む）・Ctrl/⌘+K（検索）は固定です。"; color: S.sub; font-size: 12.5px; }
+    for k[i] in S.keys: Rectangle {
+        property <bool> waits: S.key-wait == k.id;
+        x: 23px; y: 179px + i * 47px; width: root.inner; height: 47px; border-radius: 10px; background: waits ? S.accent.with-alpha(0.14) : transparent;
+        Rectangle { y: 46px; x: 5px; width: parent.width - 10px; height: 1px; background: S.light ? #221e2e1a : #ffffff12; }
+        Text { x: 6px; y: 14px; height: 18px; vertical-alignment: center; text: k.label; color: S.text; font-size: 13.5px; }
+        HorizontalLayout {
+            y: 9px; width: parent.width - 6px; height: 28px; spacing: 8px; alignment: end;
+            HorizontalLayout {
+                spacing: 4px;
+                for d in k.keys: Text { vertical-alignment: center; text: d; color: S.text; font-size: 13px; font-family: "Noto Sans Mono CJK JP"; }
+                if k.keys.length == 0: Text { vertical-alignment: center; text: "未設定"; color: S.sub; font-size: 12.5px; }
+            }
+            Chip { text: waits ? "キー入力待ち…" : "変更"; active: waits; clicked => { S.key-change(k.id, "wait"); } }
+            Chip { text: "解除"; clicked => { S.key-change(k.id, "none"); } }
+            Chip { text: "初期"; clicked => { S.key-change(k.id, "first"); } }
+        }
+    }
+    shut := Button { x: root.box-w - 23px - self.width; y: root.tall - 61px; look: 1; text: "閉じる"; clicked => { S.modal = ""; } }
+    Button { x: shut.x - 8px - self.width; y: root.tall - 61px; text: "すべてデフォルトに戻す"; clicked => { S.key-change("", "first"); } }
+}
+
+// A long text, already cut into lines. Only the lines in sight are there.
+export component TextModal inherits Sheet {
+    title: S.modal-title;
+    widest: 760px;
+    property <int> first: max(0, floor((root.gone - 76px) / 19px));
+    property <int> seen: ceil(S.win-h * 0.84 / 19px) + 2;
+    tall: 76px + S.text-lines.length * 19px + 24px;
+    for i in min(seen, max(0, S.text-lines.length - first)): Text {
+        x: 23px; y: 76px + (first + i) * 19px; width: root.inner; height: 19px; vertical-alignment: center;
+        text: S.text-lines[first + i]; color: S.sub; font-size: 12.5px; overflow: clip;
+    }
+}
+
+export component ToolModal inherits Sheet {
+    property <bool> sleep: S.modal == "sleep";
+    title: sleep ? "スリープタイマー" : "音程（キー変更）";
+    tall: sleep ? 408px : 466px;
+
+    if sleep: Rectangle {
+        for m[i] in [15, 30, 45, 60, 90, 0]: Rectangle {
+            property <string> words: m == 0 ? "この曲の終わりまで" : m + "分";
+            x: 23px; y: 73px + i * 45px; width: root.inner; height: 35px; border-radius: 12px;
+            background: t.has-hover ? (S.light ? S.mark : #ffffff1a) : transparent;
+            accessible-role: button; accessible-label: words; accessible-action-default => { S.set-sleep(m); }
+            Text { x: 10px; height: 100%; vertical-alignment: center; text: words; color: S.text; font-size: 14px; }
+            t := TouchArea { mouse-cursor: pointer; clicked => { S.set-sleep(m); } }
+        }
+        shut := Button { x: root.box-w - 23px - self.width; y: 349px; text: "閉じる"; clicked => { S.modal = ""; } }
+        if S.sleep-words != "": Button { x: shut.x - 8px - self.width; y: 349px; look: 2; text: "タイマーを解除"; clicked => { S.set-sleep(-1); } }
+    }
+    if !sleep: Rectangle {
+        Text { x: 23px; y: 85.5px; height: 18px; vertical-alignment: center; text: S.form-note; color: S.sub; font-size: 12.5px; }
+        Text { x: 23px; y: 130px; width: root.inner; height: 32px; horizontal-alignment: center; vertical-alignment: center; text: S.pitch == 0 ? "±0（原曲）" : (S.pitch > 0 ? "+" : "") + S.pitch + "半音"; color: S.text; font-size: 24px; font-weight: 700; }
+        Text { x: 23px; y: 174px; height: 16px; vertical-alignment: center; text: "音程（半音）"; color: S.sub; font-size: 12.5px; }
+        Range { x: 23px; y: 205px; width: root.inner; label: "音程（半音）"; value: (S.pitch + 12) / 24; moved(v) => { S.set-pitch(round(v * 24) - 12); } }
+        HorizontalLayout {
+            x: 23px; y: 245px; width: root.inner; height: 28px; spacing: 6px; alignment: center;
+            for v in [-2, -1, 0, 1, 2]: Chip { text: v == 0 ? "原曲" : (v > 0 ? "+" : "") + v; clicked => { S.set-pitch(v); } }
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: 299px; width: 24px + voice.preferred-width; height: 19px;
+            accessible-role: checkbox; accessible-label: voice.text; accessible-checked: S.formant; accessible-action-default => { S.set-formant(!S.formant); }
+            Rectangle {
+                x: 0; width: 13px; height: 13px; border-radius: 2.5px; border-width: S.formant ? 0px : 1px; border-color: #767676; background: S.formant ? S.accent : white;
+                if S.formant: Path { width: 9px; height: 7px; commands: "M 1 3.5 L 3.5 6 L 8 1"; viewbox-width: 9; viewbox-height: 7; stroke: white; stroke-width: 1.8px; }
+            }
+            voice := Text { x: 24px; height: 100%; vertical-alignment: center; text: "声質を保つ（フォルマント補正）"; color: S.text; font-size: 13px; }
+            TouchArea { mouse-cursor: pointer; clicked => { S.set-formant(!S.formant); } }
+        }
+        Text { x: 23px; y: 346.5px; width: root.inner; height: 32px; text: "音質を保ちながらリアルタイムでキーを変更します。ボーカルの声質変化を抑えたい場合はフォルマント補正をオンにしてください。"; color: S.sub; font-size: 12.5px; wrap: word-wrap; }
+        Button { x: root.box-w - 23px - self.width; y: 407px; look: 1; text: "閉じる"; clicked => { S.modal = ""; } }
+    }
+}

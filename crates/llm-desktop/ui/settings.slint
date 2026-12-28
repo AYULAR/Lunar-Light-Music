@@ -1,0 +1,378 @@
+import { S, Enter, Chip, SetCell, SetLine, SetGroup, StatTile, StatBar, StatRank } from "parts.slint";
+import { SectionTitle } from "list.slint";
+
+// A native-looking slider; it only reports, the value comes back through the model.
+export component Range inherits Rectangle {
+    in property <float> value;
+    in property <string> label;
+    callback moved(float);
+    height: 16px;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: round(value * 100);
+    function at(x: length) -> float { return clamp((x - 8px) / (root.width - 16px), 0, 1); }
+    Rectangle { x: 1px; y: 5px; width: parent.width - 2px; height: 8px; border-radius: 3px; background: #efefef; clip: true;
+        Rectangle { x: 0; width: 7px + (root.width - 16px) * root.value; background: S.accent; }
+    }
+    Rectangle { x: (root.width - 16px) * root.value; y: 1px; width: 16px; height: 16px; border-radius: 8px; background: S.accent; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => { if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { root.moved(root.at(self.mouse-x)); } }
+        moved => { root.moved(root.at(self.mouse-x)); }
+    }
+}
+
+export component GlassButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <color> ink: S.text;
+    in property <color> warn: ink;
+    callback clicked <=> t.clicked;
+    width: label.preferred-width + 26px;
+    height: 32px;
+    opacity: enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { t.clicked(); }
+    property <length> lift: t.has-hover && !t.pressed ? -1px : 0px;
+    animate lift { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    Rectangle {
+        y: root.lift; height: 32px; border-radius: 16px; border-width: 1px;
+        border-color: t.has-hover && root.warn != root.ink ? root.warn.with-alpha(0.45) : S.line;
+        background: t.has-hover ? (S.light ? S.mark : #ffffff24) : S.glass;
+        inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px;
+        animate background { duration: 250ms; easing: ease; }
+        label := Text { x: 13px; y: 8px; height: 16px; vertical-alignment: center; text: root.text; color: t.has-hover ? root.warn : root.ink; font-size: 12.5px; }
+    }
+    t := TouchArea { enabled: root.enabled; mouse-cursor: self.enabled ? pointer : default; }
+}
+
+export component Field inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    in property <bool> secret;
+    in property <bool> round;
+    in property <string> label;
+    in property <length> size: round ? 12px : 13.33px;
+    callback done(string);
+    width: round ? 200px : 320px;
+    height: round ? 26px : 34px;
+    border-radius: round ? 13px : 10px;
+    border-width: 1px;
+    border-color: input.has-focus ? S.accent.with-alpha(0.65) : S.line;
+    background: S.light ? #221e2e0d : round ? S.glass : #ffffff14;
+    clip: true;
+    if input.text == "" && input.preedit-text == "": Text { x: root.round ? 14px : 11px; width: parent.width - 24px; height: 100%; vertical-alignment: center; text: root.hint; color: #757575; font-size: root.size; overflow: clip; }
+    Rectangle { x: root.round ? 14px : 11px; width: parent.width - 24px; clip: true;
+        input := TextInput {
+            text: root.text;
+            property <int> reset: S.field-reset;
+            changed reset => { if (root.secret && root.text == "") { self.text = ""; } }
+            height: 100%; vertical-alignment: center; single-line: true; color: S.text; font-size: root.size;
+            input-type: root.secret ? InputType.password : InputType.text;
+            selection-background-color: S.accent.with-alpha(0.5); selection-foreground-color: white;
+            accessible-label: root.label;
+            accepted => { root.done(self.text); S.leave-field(); }
+            changed has-focus => { if (!self.has-focus) { root.done(self.text); } }
+            key-pressed(e) => { if (e.text == Key.Escape) { S.leave-field(); return accept; } return reject; }
+        }
+    }
+    TouchArea { mouse-cursor: MouseCursor.text; enabled: !input.has-focus; clicked => { input.focus(); } }
+}
+
+export component Select inherits Rectangle {
+    in property <SetCell> cell;
+    width: cell.w > 0px ? cell.w : max(cell.wmin, label.preferred-width + 51px);
+    height: 34px; border-radius: 10px; border-width: 1px;
+    property <bool> open: S.choice-for == cell.id && S.choice-for != "";
+    border-color: open ? S.accent.with-alpha(0.7) : t.has-hover ? S.accent.with-alpha(0.45) : S.line;
+    background: open ? S.accent.with-alpha(0.14) : S.light ? (t.has-hover ? #221e2e17 : #221e2e0d) : t.has-hover ? #ffffff21 : #ffffff14;
+    animate background, border-color { duration: 180ms; easing: ease; }
+    accessible-role: combobox;
+    accessible-label: cell.text;
+    accessible-action-default => { t.clicked(); }
+    label := Text { x: 13px; width: parent.width - 51px; height: 100%; vertical-alignment: center; text: root.cell.text; color: S.text; font-size: 13px; overflow: elide; }
+    Image { x: parent.width - 28px; width: 15px; height: 15px; source: @image-url("icons/chevron.svg"); colorize: S.text.with-alpha(0.75); }
+    t := TouchArea { mouse-cursor: pointer; clicked => { S.open-choice(root.cell.id, root.absolute-position.x, root.absolute-position.y, root.width, root.height); } }
+}
+
+component Swatch inherits Rectangle {
+    in property <SetCell> cell;
+    width: 52px; height: 34px; border-radius: 10px; border-width: 1px; border-color: S.line; background: S.light ? #221e2e0d : #ffffff14;
+    Rectangle { x: 5px; y: 7px; width: 42px; height: 20px; border-width: 1px; border-color: #767676; background: root.cell.color; }
+    accessible-role: button;
+    accessible-label: "色を選ぶ";
+    TouchArea { mouse-cursor: pointer; clicked => { S.open-choice(root.cell.id, root.absolute-position.x, root.absolute-position.y, root.width, root.height); } }
+}
+
+component Cell inherits Rectangle {
+    in property <SetCell> cell;
+    in property <string> label;
+    property <string> k: cell.kind;
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        HorizontalLayout {
+            alignment: center;
+            if k == "chip": VerticalLayout { alignment: center; Chip { text: root.cell.text; active: root.cell.on; clicked => { S.set-click(root.cell.id); } } }
+            if k == "button": VerticalLayout { alignment: center; GlassButton { text: root.cell.text; clicked => { S.set-click(root.cell.id); } } }
+            if k == "range": VerticalLayout { alignment: center; padding: 2px; Range { width: 320px; label: root.label; value: root.cell.at; moved(v) => { S.set-slide(root.cell.id, v); } } }
+            if k == "value": VerticalLayout { alignment: center; Text { width: max(66px, 0px); text: root.cell.text; color: root.cell.on ? #f87171 : S.sub; font-size: 12.5px; wrap: word-wrap; } }
+            if k == "text": VerticalLayout { alignment: center; Text { text: root.cell.text; max-width: 360px; color: root.cell.on ? #f87171 : S.sub; font-size: 12.5px; overflow: elide; } }
+            if k == "big": VerticalLayout { alignment: center; Text { height: 21px; text: root.cell.text; color: S.text; font-size: 16px; } }
+            if k == "select": VerticalLayout { alignment: center; Select { cell: root.cell; } }
+            if k == "color": VerticalLayout { alignment: center; Swatch { cell: root.cell; } }
+            if k == "field" || k == "pill": VerticalLayout { alignment: center; Field { round: k == "pill"; label: root.label; text: root.cell.text; hint: root.cell.hint; secret: root.cell.on; done(t) => { S.set-text(root.cell.id, t); } } }
+            if k == "note": VerticalLayout { alignment: center; Text { text: root.cell.text; color: root.cell.on ? #f87171 : S.accent; font-size: 11px; } }
+        }
+    }
+}
+
+component Row inherits VerticalLayout {
+    in property <SetLine> line;
+    if line.kind == "row": Rectangle {
+        HorizontalLayout {
+            padding-top: 8px; padding-bottom: 8px; spacing: 14px; alignment: start;
+            VerticalLayout { alignment: center; Text { width: 150px; text: root.line.label; color: S.sub; font-size: 13px; line-height-factor: 0.98; wrap: word-wrap; } }
+            HorizontalLayout { spacing: root.line.gap;
+                for c in root.line.cells: Cell { cell: c; label: root.line.label; }
+            }
+        }
+    }
+    if line.kind == "block": VerticalLayout {
+        padding-top: 8px; padding-bottom: 8px;
+        Text { height: 17px; text: root.line.label; color: S.sub; font-size: 13px; }
+        Rectangle { height: 8px; }
+        for c in root.line.cells: HorizontalLayout {
+            alignment: space-between;
+            Text { min-height: 18px; horizontal-stretch: 1; vertical-alignment: center; text: c.text; color: S.sub; font-size: 12.5px; wrap: word-wrap; }
+            if c.id != "": Chip { text: c.hint; clicked => { S.set-click(c.id); } }
+        }
+    }
+    if line.kind == "note": VerticalLayout { padding-top: 12.5px; padding-bottom: 12.5px; Text { min-height: 18px; text: root.line.label; color: S.sub; font-size: 12.5px; wrap: word-wrap; } }
+    if line.kind == "hint": VerticalLayout { padding-top: 7px; padding-bottom: 16px; Text { min-height: 21px; text: root.line.label; color: S.text; font-size: 16px; wrap: word-wrap; } }
+}
+
+export component Settings inherits VerticalLayout {
+    alignment: start;
+    for g in S.set-groups: VerticalLayout {
+        padding-bottom: 16px;
+        Rectangle {
+            border-radius: 20px; border-width: 1px; border-color: S.line; background: S.light ? #ffffffd1 : #181524c2;
+            inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px;
+            VerticalLayout {
+                padding: 17px; padding-left: 19px; padding-right: 19px;
+                SectionTitle { text: g.title; }
+                Rectangle { height: 9px; }
+                for l in g.lines: Row { line: l; }
+            }
+        }
+    }
+}
+
+component StatCard inherits Rectangle {
+    border-radius: 20px; border-width: 1px; border-color: S.light ? #221e2e1a : S.line; background: S.light ? #ffffffd1 : S.glass;
+    inner-shadow-color: S.light ? #ffffffd9 : #ffffff1a; inner-shadow-offset-y: 1px;
+}
+
+component CardHead inherits Rectangle {
+    in property <string> title;
+    in property <string> meta;
+    height: 21px;
+    SectionTitle { x: 0; width: parent.width - m.preferred-width - 10px; text: root.title; }
+    m := Text { x: parent.width - self.width; y: 4px; height: 16px; vertical-alignment: center; text: root.meta; color: S.sub; font-size: 12px; }
+}
+
+component Bars inherits StatCard {
+    in property <string> title;
+    in property <string> meta;
+    in property <[StatBar]> bars;
+    in property <length> gap;
+    in property <length> widest;
+    height: 199px;
+    CardHead { x: 19px; y: 17px; width: parent.width - 38px; title: root.title; meta: root.meta; }
+    for b[i] in bars: Rectangle {
+        property <length> w: (root.width - 38px - (root.bars.length - 1) * root.gap) / root.bars.length;
+        x: 19px + i * (self.w + root.gap); y: 50px; width: self.w; height: 132px;
+        Rectangle {
+            property <length> tall: b.share <= 0 ? 2px : 112px * max(0.06, b.share);
+            width: min(root.widest, parent.w); height: self.tall; y: 112px - self.tall;
+            border-radius: b.share <= 0 ? 2px : min(6px, self.width / 2);
+            opacity: b.share <= 0 ? 0.55 : 1;
+            background: b.share <= 0 ? S.line : b.peak ? @linear-gradient(180deg, S.accent, S.accent.with-alpha(0.65)) : @linear-gradient(180deg, S.accent.with-alpha(0.92), S.accent.with-alpha(0.42));
+            drop-shadow-color: b.peak ? S.accent.with-alpha(0.38) : transparent; drop-shadow-blur: b.peak ? 12px : 0px;
+        }
+        Text { y: 118px; height: 14px; vertical-alignment: center; text: b.label; color: b.peak ? S.text : S.sub; font-size: 10.5px; font-weight: b.peak ? 600 : 400; }
+        tip := TouchArea { }
+        if tip.has-hover: Rectangle { y: -24px; width: tt.preferred-width + 16px; height: 21px; x: (parent.width - self.width) / 2; border-radius: 6px; border-width: 1px; border-color: S.line; background: S.light ? #fffffff5 : #12101ceb; tt := Text { text: b.tip; color: S.text; font-size: 11px; } }
+    }
+}
+
+component Ranks inherits StatCard {
+    in property <string> title;
+    in property <string> meta;
+    in property <[StatRank]> ranks;
+    in property <bool> round;
+    callback chosen(int);
+    height: 50px + ranks.length * 65px - 6px + 17px;
+    CardHead { x: 19px; y: 17px; width: parent.width - 38px; title: root.title; meta: root.meta; }
+    for r[i] in ranks: Rectangle {
+        x: 19px; y: 50px + i * 65px; width: parent.width - 38px; height: 59px; border-radius: 12px;
+        background: t.has-hover ? (S.light ? #221e2e0f : #ffffff14) : transparent;
+        animate background { duration: 160ms; easing: ease; }
+        accessible-role: button;
+        accessible-label: r.title;
+        accessible-action-default => { root.chosen(i); }
+        Text { x: 8px; width: 22px; horizontal-alignment: center; text: i + 1; color: i < 3 ? S.accent : S.sub; font-size: 12.5px; font-weight: i < 3 ? 700 : 600; }
+        if r.ready: Image { x: 40px; width: 42px; height: 42px; source: r.img; image-fit: fill; }
+        if !r.ready: Rectangle { x: 40px; width: 42px; height: 42px; border-radius: root.round ? 21px : 10px; background: S.light ? #221e2e0f : #ffffff14; Text { text: r.mark; color: S.sub; font-size: 15px; font-weight: 600; } }
+        property <length> info: self.width - 92px - 10px - 8px - max(plays.preferred-width, secs.preferred-width);
+        Text { x: 92px; y: 8px; width: parent.info; height: 18px; vertical-alignment: center; text: r.title; color: S.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+        Text { x: 92px; y: 29px; width: parent.info; height: 16px; vertical-alignment: center; text: r.sub; color: S.sub; font-size: 12px; overflow: elide; }
+        Rectangle { x: 92px; y: 49px; width: parent.info; height: 3px; border-radius: 1.5px; background: S.seek-track; Rectangle { x: 0; width: parent.width * r.share; border-radius: 1.5px; background: S.accent.with-alpha(0.78); } }
+        plays := Text { x: parent.width - 8px - self.width; y: r.secs == "" ? 21px : 12.5px; height: 17px; vertical-alignment: center; text: r.plays; color: S.text; font-size: 13px; font-weight: 600; }
+        secs := Text { x: parent.width - 8px - self.width; y: 31.5px; height: 15px; vertical-alignment: center; text: r.secs; color: S.sub; font-size: 11px; }
+        t := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(i); } }
+    }
+}
+
+export component Stats inherits VerticalLayout {
+    in property <length> wide;
+    property <bool> two: S.win-w > 1020px;
+    property <length> half: two ? (wide - 14px) / 2 : wide;
+    property <int> cols: two ? 4 : 2;
+    property <length> tile: (wide - (cols - 1) * 12px) / cols;
+    alignment: start;
+    spacing: 16px;
+    padding-bottom: 18px;
+    Rectangle {
+        height: 32px;
+        HorizontalLayout { x: 0; y: 2px; height: 28px; spacing: 8px; alignment: start;
+            for c in [{ k: "7d", t: "今週" }, { k: "30d", t: "今月" }, { k: "365d", t: "今年" }, { k: "all", t: "全期間" }]:
+                Chip { text: c.t; active: S.stat-range == c.k; clicked => { S.set-range(c.k); } }
+        }
+        GlassButton { x: parent.width - self.width; text: "統計をリセット"; ink: S.sub; warn: S.light ? #b91c1c : #f87171; enabled: S.stat-tiles.length > 0; clicked => { S.clear-stats(); } }
+    }
+    if S.stat-tiles.length == 0 && !S.page-loading: StatCard {
+        height: 119px;
+        Text { y: 37px; height: 21px; vertical-alignment: center; text: "まだリスニングデータがありません"; color: S.text; font-size: 16px; font-weight: 600; }
+        Text { y: 64px; height: 17px; vertical-alignment: center; text: "10秒以上再生した曲はこの端末内だけに自動記録され、外部には送信されません。"; color: S.sub; font-size: 13px; }
+    }
+    if S.stat-tiles.length > 0: Rectangle {
+        height: (root.two ? 1 : 2) * 120px - 12px;
+        for k[i] in S.stat-tiles: StatCard {
+            x: mod(i, root.cols) * (root.tile + 12px); y: floor(i / root.cols) * 120px; width: root.tile; height: 108px;
+            Text { x: 19px; y: 17px; height: 16px; vertical-alignment: center; text: k.label; color: S.sub; font-size: 12px; }
+            Text { x: 19px; y: 39px; width: parent.width - 38px; height: 30px; vertical-alignment: center; text: k.value; color: S.text; font-size: 22px; font-weight: 700; letter-spacing: -0.22px; overflow: elide; }
+            Text { x: 19px; y: 75px; width: parent.width - 38px; height: 16px; vertical-alignment: center; text: k.sub; color: S.sub; font-size: 12px; overflow: elide; }
+        }
+    }
+    if S.stat-tiles.length > 0: Rectangle {
+        height: root.two ? 199px : 412px;
+        Bars { x: 0; y: 0; width: root.half; title: "時間帯リズム"; meta: S.stat-hours-note; bars: S.stat-hours; gap: 4px; widest: 14px; }
+        Bars { x: root.two ? root.half + 14px : 0px; y: root.two ? 0px : 213px; width: root.half; title: "曜日バランス"; meta: S.stat-days-note; bars: S.stat-days; gap: 10px; widest: 24px; }
+    }
+    if S.stat-tiles.length > 0: Rectangle {
+        property <length> a: 61px + S.stat-tracks.length * 65px;
+        property <length> b: 61px + S.stat-artists.length * 65px;
+        height: root.two ? max(self.a, self.b) : self.a + self.b + 14px;
+        Ranks { x: 0; y: 0; width: root.half; height: root.two ? parent.height : parent.a; title: "よく聴いた曲 TOP 10"; meta: "クリックで再生"; ranks: S.stat-tracks; chosen(i) => { S.stat-track(i); } }
+        Ranks { x: root.two ? root.half + 14px : 0px; y: root.two ? 0px : parent.a + 14px; width: root.half; height: root.two ? parent.height : parent.b; round: true; title: "よく聴いたアーティスト TOP 8"; meta: "クリックで検索"; ranks: S.stat-artists; chosen(i) => { S.stat-artist(i); } }
+    }
+}
+
+// The list a select opens, or the colours of a swatch.
+export component Choice inherits Enter {
+    rise: 8px; time: 150ms;
+    property <bool> colours: S.choice-swatches.length > 0;
+    property <length> tall: colours ? 40px + ceil(S.choice-swatches.length / 6) * 35px + 53px : S.choices.length * 33px + 12px;
+    property <length> below: S.win-h - S.choice-y - S.choice-h - 10px;
+    property <length> above: S.choice-y - 10px;
+    property <bool> up: below < min(min(tall, 280px), 160px) && above > below;
+    width: colours ? 232px : max(S.choice-w, 160px);
+    height: min(tall, max(120px, (up ? above : below) - 6px));
+    x: clamp(S.choice-x, 8px, S.win-w - self.width - 8px);
+    y: (up ? S.choice-y - 6px - self.height : S.choice-y + S.choice-h + 6px) + self.dy;
+    border-radius: 14px; background: S.light ? #fbfbfd : #12101c;
+    drop-shadow-color: S.light ? #221e2e2e : #00000099; drop-shadow-offset-y: 20px; drop-shadow-blur: 54px;
+    Rectangle { border-radius: 14px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px; }
+    TouchArea { }
+    if !colours: Flickable {
+        x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px; content-height: S.choices.length * 33px; mouse-drag-pan-enabled: false;
+        for c[i] in S.choices: Rectangle {
+            x: 0; y: i * 33px; width: parent.width; height: 33px; border-radius: 9px;
+            background: i == S.choice-now ? S.accent.with-alpha(S.light ? 0.18 : 0.24) : t.has-hover || i == S.choice-at ? (S.light ? S.mark : #ffffff1a) : transparent;
+            Text { x: 11px; width: parent.width - 22px; height: 100%; vertical-alignment: center; text: c; color: i == S.choice-now ? (S.light ? #5b2fc4 : S.accent) : S.text; font-size: 13px; font-weight: i == S.choice-now ? 600 : 400; overflow: elide; }
+            t := TouchArea { mouse-cursor: pointer; clicked => { S.pick-choice(i); } }
+        }
+    }
+    if colours: Rectangle {
+        Text { x: 14px; y: 12px; text: "カラー"; color: S.sub; font-size: 12px; }
+        for c[i] in S.choice-swatches: Rectangle {
+            x: 14px + mod(i, 6) * 35px; y: 34px + floor(i / 6) * 35px; width: 29px; height: 29px; border-radius: 8px; border-width: i == S.choice-now ? 2px : 1px; border-color: i == S.choice-now ? S.text : S.line; background: c;
+            TouchArea { mouse-cursor: pointer; clicked => { S.pick-choice(i); } }
+        }
+        Text { x: 14px; y: parent.height - 45px; height: 26px; vertical-alignment: center; text: "カラーコード"; color: S.sub; font-size: 12px; }
+        Field { x: 100px; y: parent.height - 45px; width: 118px; round: true; label: "カラーコード"; text: S.choice-hex; hint: "#a78bfa"; done(t) => { S.pick-hex(t); } }
+    }
+}
+
+export component Modal inherits Rectangle {
+    if S.modal-back.width > 0: Image { width: 100%; height: 100%; source: S.modal-back; image-fit: fill; image-rendering: smooth; opacity: S.modal-back-t; }
+    Rectangle { background: #05040a8c; }
+    TouchArea { clicked => { S.modal = ""; } }
+    enter := Enter {
+        rise: 8px; time: 220ms;
+        width: min(460px, S.win-w * 0.92);
+        height: S.modal == "keys" ? S.win-h * 0.84 : note.preferred-height + 128px;
+        y: (parent.height - self.height) / 2 + self.dy;
+        border-radius: 22px; background: S.flat ? (S.light ? #ffffff : #191827) : S.light ? #fffffff7 : #141220f5;
+        drop-shadow-color: S.light ? #221e2e47 : #000000a6; drop-shadow-offset-y: 30px; drop-shadow-blur: 80px;
+        TouchArea { }
+        if S.modal == "keys": Rectangle {
+            x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; clip: true; border-radius: 21px;
+            Flickable {
+                content-height: 72px + S.keys-tall + 17px + 38px + 22px;
+                mouse-drag-pan-enabled: false;
+                for k[i] in S.keys: Rectangle {
+                    x: 22px; y: 72px + k.y; width: parent.width - 44px; height: k.h;
+                    Text { x: 6px; height: k.h - 1px; vertical-alignment: center; text: k.label; color: S.sub; font-size: 13.5px; }
+                    HorizontalLayout { x: 180px; y: (k.h - 23px) / 2; height: 22px; spacing: 4px; alignment: start;
+                        for d in k.keys: Rectangle { width: kt.preferred-width + 18px; border-radius: 6px; border-width: 1px; border-color: S.line; background: S.light ? S.mark : #ffffff1a; kt := Text { text: d; color: S.text; font-size: 12px; } }
+                        if k.keys.length == 0: Text { vertical-alignment: center; text: k.note != "" ? k.note : "—（未設定）"; color: S.text; font-size: 13.5px; }
+                    }
+                    Rectangle { y: k.h - 1px; height: 1px; background: S.light ? #221e2e1a : #ffffff12; }
+                }
+                Rectangle {
+                    x: shut.x - 8px - self.width; y: shut.y; width: cht.preferred-width + 34px; height: 38px; border-radius: 19px; border-width: 1px; border-color: S.line; background: S.light ? S.mark : #ffffff1a;
+                    cht := Text { text: "キーを変更する"; color: S.text; font-size: 13.5px; }
+                    TouchArea { mouse-cursor: pointer; clicked => { S.key-change("", "open"); } }
+                }
+                shut := Rectangle {
+                    x: parent.width - 22px - self.width; y: 72px + S.keys-tall + 17px; width: ct.preferred-width + 34px; height: 38px; border-radius: 19px; background: S.accent;
+                    ct := Text { text: "閉じる"; color: #14101d; font-size: 13.5px; font-weight: 700; }
+                    TouchArea { mouse-cursor: pointer; clicked => { S.modal = ""; } }
+                }
+            }
+        }
+        if S.modal == "keys": Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: 70px; border-radius: 21px; background: S.light ? #ffffff : #141220; }
+        Rectangle { border-radius: 22px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px; }
+        Text { x: 23px; y: S.modal == "keys" ? 32px : 22px; height: 23px; vertical-alignment: center; text: S.modal == "keys" ? "キーボードショートカット" : S.modal-title; color: S.text; font-size: 17px; font-weight: 700; }
+        note := Text { x: 23px; y: 58px; width: parent.width - 46px; visible: S.modal == "ask"; text: S.modal-text; color: S.sub; font-size: 13.5px; line-height-factor: 1.15; wrap: word-wrap; }
+        if S.modal == "ask": HorizontalLayout {
+            x: 23px; y: parent.height - 56px; width: parent.width - 46px; height: 36px; spacing: 8px; alignment: end;
+            for b in [{ t: "キャンセル", go: false }, { t: S.modal-action, go: true }]: Rectangle {
+                width: bt.preferred-width + 34px; border-radius: 18px; border-width: 1px;
+                border-color: b.go ? (S.light ? #dc262659 : #ff545473) : S.line;
+                background: b.go ? (S.light ? #dc26261a : #ff545429) : S.light ? S.mark : #ffffff1a;
+                bt := Text { text: b.t; color: b.go ? (S.light ? #b91c1c : #ff9a9a) : S.text; font-size: 13.5px; }
+                TouchArea { mouse-cursor: pointer; clicked => { S.modal = ""; if (b.go) { S.modal-yes(); } } }
+            }
+        }
+        if S.modal == "keys": Rectangle {
+            x: parent.width - 70px; y: 17px; width: 50px; height: 50px; border-radius: 25px;
+            background: xt.has-hover ? (S.light ? S.mark : #ffffff24) : transparent;
+            Image { width: 17px; height: 17px; source: @image-url("icons/close.svg"); colorize: S.text; }
+            xt := TouchArea { mouse-cursor: pointer; clicked => { S.modal = ""; } }
+        }
+    }
+}

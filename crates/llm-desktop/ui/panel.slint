@@ -1,0 +1,292 @@
+import { S, Item, Hit, LyricLine, Glass, GhostButton, TextButton } from "parts.slint";
+import { Scroll, SectionTitle, SubLine, Picture, DotsButton, Bone, Skeleton } from "list.slint";
+
+component QueueRow inherits Rectangle {
+    in property <Item> item;
+    in property <int> index;
+    in property <bool> hover;
+    in property <bool> held;
+    property <bool> now: index == S.queue-now;
+    height: 68px;
+    border-radius: held ? 12px : 16px;
+    border-width: 1px;
+    border-color: held ? S.accent.with-alpha(0.35) : now ? S.accent.with-alpha(0.4) : hover ? S.line : transparent;
+    background: held ? (S.light ? #ffffff : #1d1b2c) : now ? @linear-gradient(90deg, S.accent.with-alpha(0.22), S.accent.with-alpha(0.07)) : hover ? S.glass : transparent;
+    opacity: held ? 0.96 : S.queue-now >= 0 && index < S.queue-now ? (hover ? 0.85 : 0.55) : 1;
+    drop-shadow-color: held ? (S.light ? #221e2e33 : #00000073) : transparent; drop-shadow-offset-y: held ? 14px : 0px; drop-shadow-blur: held ? 34px : 0px;
+    if S.queue-flash == index && S.queue-flash >= 0: Rectangle {
+        property <float> t: mod(animation-tick(), 1.5s) / 1.5s;
+        border-radius: 12px; border-width: 2px; border-color: S.accent.with-alpha(0.95 * (1 - self.t));
+    }
+    if now: Rectangle {
+        x: 11px; width: 24px; height: 14px; clip: true;
+        for h[i] in S.eq: Rectangle { x: 8px + i * 5.5px; y: 14px * (1 - h); width: 3px; height: 14px; border-radius: 1.5px; background: S.accent; }
+    }
+    if !now: Text { x: 11px; width: 24px; horizontal-alignment: right; text: (root.index < 9 ? "0" : "") + (root.index + 1); color: S.sub; font-size: 11px; opacity: 0.7; }
+    pic := Picture { x: 45px; y: 10px; item: root.item; rad: 12px; }
+    if !root.item.thumb: Text { x: 45px; width: 48px; horizontal-alignment: center; text: "♪"; color: S.sub; font-size: 13px; }
+    property <length> text-x: 55px + pic.width;
+    property <length> end-x: root.width - 11px - (now ? 0px : dur.preferred-width + 10px) - (hover ? (now ? 0px : 60px) : 0px);
+    Text { x: root.text-x; y: 15px; width: root.end-x - self.x; height: 20px; vertical-alignment: center; text: root.item.title; color: root.now ? S.accent : S.text; font-size: 15px; font-weight: 600; overflow: elide; }
+    if !root.hover || held: Text { x: root.text-x; y: 37px; width: root.end-x - self.x; height: 16px; vertical-alignment: center; text: root.item.sub; color: S.sub; font-size: 12.5px; overflow: elide; }
+    if root.hover && !held: SubLine { x: root.text-x; y: 37px; width: root.end-x - self.x; item: root.item; }
+    dur := Text { x: root.end-x + 10px; height: 16px; vertical-alignment: center; text: root.now ? "" : root.item.dur; color: S.sub; font-size: 12.5px; }
+    if root.hover && !root.now && !held: DotsButton { x: root.width - 65px; size: 28px; item: root.item; index: root.index; }
+    if root.hover && !root.now && !held: Rectangle {
+        x: root.width - 37px; width: 26px; height: 26px; border-radius: 8px;
+        background: del.has-hover ? #f8717129 : transparent;
+        Text { text: "×"; color: del.has-hover ? #f87171 : S.sub; font-size: 16px; }
+        del := TouchArea { mouse-cursor: pointer; clicked => { S.queue-remove(root.index); } }
+    }
+}
+
+component QueueView inherits Rectangle {
+    private property <bool> dragging;
+    property <int> from: -1;
+    property <int> to: -1;
+    property <length> grab-y;
+    property <length> wide: root.width - 24px;
+    property <int> room: ceil((root.height + 400px) / 76px) + 1;
+    property <int> first: clamp(floor((-scroll.offset - 232px) / 76px), 0, max(0, S.queue.length - room));
+    property <int> ask: first + S.queue.length * 10000;
+    changed ask => { S.want-queue(first, room); }
+    init => { S.want-queue(first, room); }
+    public function show-now(smooth: bool) {
+        if (S.queue-now < 0) { return; }
+        if (smooth) { scroll.reach(-(38px + S.queue-now * 76px - 90px), 10); } else { scroll.jump(-(38px + S.queue-now * 76px - 90px)); }
+    }
+    scroll := Scroll {
+        content-h: 38px + S.queue.length * 76px + 16px;
+        bar-x: root.width - 6px;
+        bar-color: S.accent.with-alpha(0.45);
+        Rectangle {
+            x: 12px; y: 6px; width: root.wide; height: 23px;
+            SectionTitle { x: 0; y: 1px; width: parent.width - 145px; text: S.queue.length > 0 ? "キュー (" + S.queue.length + "曲)" : "キュー"; }
+            HorizontalLayout {
+                x: parent.width - self.preferred-width; width: self.preferred-width; spacing: 6px;
+                if S.queue-now >= 0: TextButton { height: 23px; border-radius: 8px; fill: transparent; hover-fill: (S.light ? S.mark : #ffffff1a); ink: S.sub; text: "現在位置へ"; clicked => { root.show-now(true); } }
+                if S.queue-now >= 0: TextButton { height: 23px; border-radius: 8px; fill: transparent; hover-fill: (S.light ? S.mark : #ffffff1a); ink: S.sub; text: "すべて削除"; clicked => { S.queue-clear(); } }
+            }
+        }
+        area := TouchArea {
+            x: 12px; y: 38px; width: root.wide; height: S.queue.length * 76px;
+            property <int> over: self.has-hover ? floor(self.mouse-y / 76px) : -1;
+            mouse-cursor: root.dragging ? grabbing : over == S.queue-now ? pointer : grab;
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down && self.over >= 0 && self.over < S.queue.length) {
+                    S.open-menu(S.queue[self.over], self.over, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+                if (e.button != PointerEventButton.left) { return; }
+                if (e.kind == PointerEventKind.down) { root.from = self.over < S.queue.length ? self.over : -1; root.grab-y = self.mouse-y; root.to = root.from; }
+                if (e.kind == PointerEventKind.up) {
+                    if (root.dragging) {
+                        if (root.to != root.from) { S.queue-move(root.from, root.to); }
+                    } else if (root.from >= 0 && root.from == floor(self.mouse-y / 76px)) {
+                        if (root.from == S.queue-now) { S.toggle(); } else { S.queue-play(root.from); }
+                    }
+                    root.dragging = false; root.from = -1; root.to = -1;
+                }
+                if (e.kind == PointerEventKind.cancel) { root.dragging = false; root.from = -1; root.to = -1; }
+            }
+            moved => {
+                if (root.from < 0 || (root.from == S.queue-now && !root.dragging)) { return; }
+                if (!root.dragging && abs(self.mouse-y - root.grab-y) < 6px) { return; }
+                root.dragging = true;
+                if (38px + self.mouse-y + scroll.offset < 36px) { scroll.jump(scroll.offset + 14px); }
+                if (38px + self.mouse-y + scroll.offset > root.height - 36px) { scroll.jump(scroll.offset - 14px); }
+                // A row changes places once the pointer passes the middle of its neighbour.
+                root.to = clamp(self.mouse-y > root.grab-y ? floor((self.mouse-y + 42px) / 76px) - (self.mouse-y >= root.from * 76px + 34px ? 0 : 0) : ceil((self.mouse-y - 34px) / 76px), 0, S.queue.length - 1);
+                if (self.mouse-y > root.grab-y) { root.to = max(root.from, floor((self.mouse-y - 34px) / 76px)); } else { root.to = min(root.from, ceil((self.mouse-y - 34px) / 76px)); }
+                root.to = clamp(root.to, 0, S.queue.length - 1);
+            }
+            for n in min(root.room, S.queue.length): QueueRow {
+                property <int> i: root.first + n;
+                visible: i < S.queue.length && !(root.dragging && i == root.from);
+                y: (i + (!root.dragging ? 0 : i > root.from && i <= root.to ? -1 : i < root.from && i >= root.to ? 1 : 0)) * 76px;
+                width: root.wide;
+                item: S.queue[i];
+                index: i;
+                hover: !root.dragging && area.over == i;
+            }
+            if root.dragging: Rectangle { y: root.to * 76px; height: 68px; border-radius: 12px; border-width: 1.5px; border-color: S.accent.with-alpha(0.8); background: S.accent.with-alpha(0.10); }
+            if root.dragging: QueueRow { y: root.from * 76px + area.mouse-y - root.grab-y; width: root.wide; item: S.queue[root.from]; index: root.from; held: true; }
+        }
+    }
+    if S.queue.length == 0 && S.id != "": Skeleton { x: 12px; y: 6px; width: root.wide; }
+}
+
+component LyricText inherits Rectangle {
+    in property <string> text;
+    in property <bool> now;
+    in property <bool> timed;
+    property <bool> bright: !timed;
+    callback clicked <=> t.clicked;
+    property <int> lines: max(1, round(label.preferred-height / (S.lyrics-size * 1.818)));
+    height: lines * S.lyrics-size * 1.95 + 18px;
+    property <float> k: now ? 1.06 : 0.985;
+    property <float> a: bright ? 0.92 : now ? 1 : t.has-hover ? 0.92 : 0.58;
+    animate k { duration: 450ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate a { duration: 450ms; easing: ease; }
+    property <float> glow: now ? 0.16 : 0;
+    animate glow { duration: 450ms; easing: ease; }
+    if root.glow > 0: Rectangle { width: parent.width * root.k; height: parent.height * root.k; border-radius: 14px; background: @linear-gradient(90deg, S.accent.with-alpha(0), S.accent.with-alpha(root.glow), S.accent.with-alpha(0)); }
+    if root.glow == 0 && t.has-hover: Rectangle { width: parent.width * root.k; border-radius: 14px; background: S.accent.with-alpha(0.1); }
+    label := Text {
+        x: 14px; y: 9px; width: parent.width - 28px; height: root.lines * S.lyrics-size * 1.95; vertical-alignment: center;
+        transform-scale: root.k;
+        text: root.text == "" ? " " : root.text;
+        color: root.now || root.bright ? S.text : S.sub;
+        opacity: root.a;
+        font-size: S.lyrics-size; font-weight: root.now ? 650 : 400; line-height-factor: root.line;
+        wrap: word-wrap; horizontal-alignment: center;
+    }
+    // 1.95 times the size in the versions before 0.3; the factor here counts from the font's own line.
+    in property <float> line: 1.466;
+    t := TouchArea { enabled: root.timed; mouse-cursor: pointer; }
+}
+
+component LyricsView inherits Rectangle {
+    property <length> wide: root.width - 36px;
+    property <float> since;
+    property <bool> hand;
+    Timer { interval: 4s; running: root.hand; triggered => { root.hand = false; } }
+    property <length> now-y;
+    public function show-now(smooth: bool) {
+        if (smooth) { scroll.reach(-(now-y - root.height / 2), 9); } else { scroll.jump(-(now-y - root.height / 2)); }
+    }
+    in-out property <bool> fresh: true;
+    changed now-y => { if (fresh || (!hand && S.lyrics-follow)) { show-now(!fresh); fresh = false; } }
+
+    if !S.lyrics-search: Rectangle {}
+    scroll := Scroll {
+        visible: !S.lyrics-search && S.lyrics.length > 0;
+        bar-x: root.width - 6px;
+        bar-color: S.accent.with-alpha(0.45);
+        content-h: body.preferred-height;
+        touched => { root.hand = true; }
+        body := VerticalLayout {
+            x: 18px; y: 0; width: root.wide; alignment: start;
+            padding-top: (S.lyrics-timed ? 72px + S.win-h * 0.10 : 72px - 27px + 14px);
+            padding-bottom: S.lyrics-timed ? S.win-h * 0.34 : 32px;
+            for l[i] in S.lyrics: line := LyricText {
+                property <bool> on: S.lyrics-timed && i == S.lyric-now;
+                text: l.text; now: self.on; timed: S.lyrics-timed;
+                changed on => { if (self.on) { root.now-y = self.y; } }
+                init => { if (self.on) { root.now-y = self.y; } }
+                changed y => { if (self.on) { root.now-y = self.y; } }
+                clicked => { root.hand = false; S.lyric-seek(i); }
+            }
+        }
+    }
+    if !S.lyrics-search && S.lyrics.length > 0: Rectangle {
+        x: 18px; y: 16px; width: root.wide; height: S.lyrics-timed ? 62px : 35px;
+        border-radius: 14px; border-width: 1px; border-color: S.light ? #221e2e1f : #ffffff1a; background: S.flat ? (S.light ? #f7f5fc : #151420) : S.light ? #faf9fdf7 : #12101cf0;
+        Rectangle {
+            x: 11px; y: 8px; width: badge.preferred-width + 16px; height: 19px; border-radius: 9.5px; background: S.light ? S.mark : #ffffff12;
+            badge := Text { text: S.lyrics-timed ? "同期歌詞" : "テキスト歌詞"; color: S.sub; font-size: 11px; letter-spacing: 0.38px; }
+        }
+        if S.lyrics-timed: HorizontalLayout {
+            x: 91.5px; y: 7px; width: self.preferred-width; height: 21px; spacing: 4px;
+            TextButton { text: "−0.25s"; clicked => { S.lyric-shift(-1); } }
+            TextButton { width: 52px; text: S.lyrics-offset; clicked => { S.lyric-shift(0); } }
+            TextButton { text: "+0.25s"; clicked => { S.lyric-shift(1); } }
+        }
+        if S.lyrics-timed: TextButton { x: parent.width - 11px - self.width; y: 7px; text: "現在位置へ"; clicked => { root.hand = false; root.show-now(true); } }
+        copy := TextButton { x: S.lyrics-timed ? 11px : (parent.width - self.width) / 2; y: S.lyrics-timed ? 34px : 7px; text: "コピー"; clicked => { S.lyric-copy(); } }
+        TextButton { x: parent.width - 11px - self.width; y: S.lyrics-timed ? 34px : 7px; text: "歌詞を検索"; clicked => { S.lyric-search(); } }
+    }
+    if S.lyrics-loading && !S.lyrics-search: VerticalLayout {
+        x: 18px; y: 10px; width: root.wide; spacing: 18px; alignment: start;
+        for w in [0.82, 0.64, 0.75, 0.48, 0.70, 0.58, 0.85, 0.52, 0.68, 0.44, 0.76, 0.60]: Rectangle { height: 14px; Bone { x: 0; width: parent.width * w; border-radius: 6px; } }
+    }
+    if S.lyrics-failed && !S.lyrics-search: HorizontalLayout {
+        y: 28px; height: 21px; spacing: 10px; alignment: center;
+        TextButton { text: "再試行"; clicked => { S.lyric-retry(); } }
+        TextButton { text: "歌詞を検索"; clicked => { S.lyric-search(); } }
+    }
+    if S.lyrics-search: Scroll {
+        content-h: found.preferred-height;
+        bar-x: root.width - 6px;
+        found := VerticalLayout {
+            x: 18px; y: 0; width: root.wide; alignment: start; padding-top: 14px; padding-bottom: 32px;
+            HorizontalLayout {
+                height: 54px; padding-bottom: 12px; spacing: 8px;
+                TextButton { height: 42px; pad: 14px; size: 13px; text: "戻る"; clicked => { S.lyric-back(); } }
+                Rectangle {
+                    border-radius: 21px; border-width: 1px; border-color: box.has-focus ? S.accent.with-alpha(0.7) : S.line; background: S.light ? S.mark : #ffffff12;
+                    if box.text == "" && box.preedit-text == "": Text { x: 17px; text: "曲名、歌手名"; color: S.sub; font-size: 15px; }
+                    Rectangle { x: 17px; width: parent.width - 34px; clip: true;
+                        box := TextInput { height: 100%; vertical-alignment: center; single-line: true; color: S.text; font-size: 15px; font-family: "Noto Sans CJK JP"; text <=> S.lyrics-query; accepted => { S.lyric-find(); } accessible-label: "歌詞を検索"; }
+                    }
+                }
+            }
+            if S.lyrics-note != "": Text { height: 48px; vertical-alignment: center; text: S.lyrics-note; color: S.sub; font-size: 13px; wrap: word-wrap; }
+            for h[i] in S.lyrics-hits: VerticalLayout {
+                padding-bottom: 8px;
+                Rectangle {
+                    height: 104px; border-radius: 16px; border-width: 1px; border-color: S.line;
+                    background: pick.pressed ? S.accent.with-alpha(0.2) : pick.has-hover ? S.accent.with-alpha(0.12) : S.light ? #221e2e0d : #ffffff0d;
+                    VerticalLayout {
+                        padding: 11px; padding-left: 15px; padding-right: 15px; spacing: 2px; alignment: center;
+                        Text { text: h.title; color: S.text; font-size: 14.5px; font-weight: 600; overflow: elide; }
+                        Text { text: h.artist; color: S.sub; font-size: 12.5px; overflow: elide; }
+                        Text { text: h.facts; color: h.near ? S.text : S.sub; font-size: 12.5px; overflow: elide; }
+                        Text { text: h.first; color: S.sub; font-size: 12.5px; overflow: elide; }
+                    }
+                    pick := TouchArea { mouse-cursor: pointer; clicked => { S.lyric-pick(i); } }
+                }
+            }
+        }
+    }
+}
+
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked <=> t.clicked;
+    width: label.preferred-width + 28px; height: 26px; border-radius: 13px;
+    background: active ? S.accent.with-alpha(0.22) : transparent;
+    animate background { duration: 160ms; easing: ease; }
+    label := Text { text: root.text; color: root.active || t.has-hover ? S.text : S.sub; font-size: 12px; font-weight: 600; }
+    t := TouchArea { mouse-cursor: pointer; }
+}
+
+export component SidePanel inherits Rectangle {
+    property <bool> here;
+    property <float> t: here && !S.panel-closing ? 1 : 0;
+    animate t { duration: S.panel-closing ? 140ms : 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    Timer { interval: 1ms; running: !root.here; triggered => { root.here = true; } }
+    opacity: t;
+    in property <int> show-now-turn;
+    changed show-now-turn => { queue-now-timer.running = true; }
+    queue-now-timer := Timer { interval: 1ms; running: true; triggered => { self.running = false; if (S.panel == "queue") { queue.show-now(false); } } }
+
+    Rectangle { x: -48px + (1 - root.t) * 28px; width: 48px; background: @linear-gradient(90deg, #00000000 0%, S.light ? #221e2e0a : #0000001c 45%, S.light ? #221e2e26 : #0000006b 100%); }
+    Glass {
+        x: (1 - root.t) * 28px;
+        width: root.width;
+        tint: S.light ? #faf9fdeb : #0d0c14e6;
+        solid: S.light ? #f7f5fc : #151420;
+        TouchArea { }
+        // Kept while it closes.
+        queue := QueueView { y: 91px; width: root.width - 1px; x: 1px; height: root.height - 91px; visible: S.panel == "queue"; }
+        LyricsView { y: 91px; width: root.width - 1px; x: 1px; height: root.height - 91px; visible: S.panel == "lyrics"; }
+        Rectangle {
+            x: 15px; y: 17px; width: tabs.preferred-width; height: 34px; border-radius: 17px; border-width: 1px; border-color: S.line; background: S.light ? #221e2e0d : #ffffff0f;
+            tabs := HorizontalLayout {
+                padding: 4px; spacing: 2px;
+                Tab { text: "キュー"; active: S.panel == "queue"; clicked => { if (S.panel != "queue") { S.open-panel("queue"); } } }
+                Tab { text: "歌詞"; active: S.panel == "lyrics"; clicked => { if (S.panel != "lyrics") { S.open-panel("lyrics"); } } }
+            }
+        }
+        Rectangle {
+            x: root.width - 94px; y: 18px; width: 32px; height: 32px; border-radius: 10px;
+            background: S.panel-pinned ? S.accent.with-alpha(0.22) : pin.has-hover ? (S.light ? S.mark : #ffffff1f) : transparent;
+            Image { width: 17px; height: 17px; source: S.panel-pinned ? @image-url("icons/pinned.svg") : @image-url("icons/pin.svg"); colorize: S.panel-pinned ? S.accent : S.text; }
+            pin := TouchArea { mouse-cursor: pointer; clicked => { S.panel-pinned = !S.panel-pinned; } }
+        }
+        GhostButton { x: root.width - 58px; y: 12px; icon: @image-url("icons/close.svg"); label: "閉じる"; clicked => { S.close-panel(); } }
+        Text { x: 17px; y: 64px; width: root.width - 33px; height: 17px; vertical-alignment: center; text: S.panel-status; color: S.sub; font-size: 12.5px; overflow: elide; }
+        Rectangle { x: 0; width: 1px; background: S.panel-pinned ? S.accent.with-alpha(0.5) : S.line; }
+    }
+}

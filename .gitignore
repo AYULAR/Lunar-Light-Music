@@ -39,5 +39,8 @@ Thumbs.db
 scripts/
 
 # Bundled yt-dlp / ffmpeg binaries (fetched in CI / local packaging)
-crates/llm-tauri/resources/yt-dlp/yt-dlp*
-crates/llm-tauri/resources/yt-dlp/ffmpeg*
+crates/llm-desktop/resources/yt-dlp/yt-dlp*
+crates/llm-desktop/resources/yt-dlp/ffmpeg*
+
+# The login window, put here for the bundler
+crates/llm-desktop/bin/

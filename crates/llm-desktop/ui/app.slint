@@ -1,0 +1,439 @@
+import { Palette } from "std-widgets.slint";
+import { S, Item, Part, Section, Suggest, Hit, LyricLine, Star, Mote, SetCell, SetLine, SetGroup, StatTile, StatBar, StatRank, KeyLine, Glass, Enter, GhostButton, PlayButton, PillButton, Slider } from "parts.slint";
+import { Home } from "home.slint";
+import { Page } from "page.slint";
+import { SidePanel } from "panel.slint";
+import { Choice, Modal } from "settings.slint";
+import { ListModal, SideLists } from "lists.slint";
+import { ToolModal, TextModal, KeyModal } from "tools.slint";
+import { Player, Bars, RepeatButton, MoreMenu } from "player.slint";
+export { S, Item, Part, Section, Suggest, Hit, LyricLine, Star, Mote, SetCell, SetLine, SetGroup, StatTile, StatBar, StatRank, KeyLine }
+
+component NavItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> active;
+    callback clicked <=> touch.clicked;
+    height: 44px;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { touch.clicked(); }
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: active ? S.accent.with-alpha(0.4) : transparent;
+    background: active ? @linear-gradient(120deg, S.accent.with-alpha(0.30), S.accent.with-alpha(0.12)) : touch.has-hover ? (S.light ? S.mark : #ffffff17) : transparent;
+    inner-shadow-color: active ? #ffffff1f : transparent;
+    inner-shadow-offset-y: active ? 1px : 0px;
+    property <color> ink: active || touch.has-hover ? S.text : S.sub;
+    animate ink { duration: 220ms; easing: ease; }
+    Image { x: S.side < 100px ? (parent.width - 21px) / 2 : 14px; width: 21px; height: 21px; source: root.icon; colorize: root.ink; }
+    if S.side > 100px: Text { x: 48px; height: 100%; vertical-alignment: center; text: root.text; color: root.ink; font-size: 14px; font-weight: 600; }
+    touch := TouchArea { mouse-cursor: pointer; }
+}
+
+component Sidebar inherits Glass {
+    tint: S.light ? #ffffff85 : #0a0910a3;
+    TouchArea { height: 64px; y: 0; pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { S.drag-window(); } } }
+    if S.side > 100px: Image { x: 24px; y: 20px; width: 26px; height: 26px; source: @image-url("icons/app.png"); image-fit: contain; }
+    if S.side > 100px: Text { x: 59px; y: 21px; width: 154px; height: 22px; vertical-alignment: center; text: "Lunar"; font-size: 17px; font-weight: 700; letter-spacing: 3.06px; color: @linear-gradient(100deg, S.light ? #221e2e : #ffffff 3%, S.accent.with-alpha(0.95) 87%); }
+    if S.side < 100px: Image { x: 10.4px; y: 20px; width: 26px; height: 26px; source: @image-url("icons/app.png"); image-fit: contain; }
+    if S.side < 100px: Text { x: 45.4px; y: 21px; height: 22px; vertical-alignment: center; text: "L"; color: S.sub; font-size: 17px; font-weight: 700; }
+    VerticalLayout {
+        x: S.side > 100px ? 14px : 9px; y: 64px; width: parent.width - 2 * self.x - 1px; spacing: 4px; alignment: start;
+        NavItem { icon: @image-url("icons/home.svg"); text: "Home"; active: S.nav == "home"; clicked => { S.go("home"); } }
+        NavItem { icon: @image-url("icons/search.svg"); text: "Search"; active: S.nav == "search"; clicked => { S.go("search"); } }
+        NavItem { icon: @image-url("icons/library.svg"); text: "Library"; active: S.nav == "library"; clicked => { S.go("library"); } }
+        NavItem { icon: @image-url("icons/history.svg"); text: "History"; active: S.nav == "history"; clicked => { S.go("history"); } }
+        NavItem { icon: @image-url("icons/stats.svg"); text: "Stats"; active: S.nav == "stats"; clicked => { S.go("stats"); } }
+        NavItem { icon: @image-url("icons/settings.svg"); text: "Settings"; active: S.nav == "settings"; clicked => { S.go("settings"); } }
+    }
+    if S.lists.length > 0: SideLists { x: S.side > 100px ? 14px : 9px; y: 368px; width: parent.width - 2 * self.x - 1px; height: max(0px, parent.height - self.y - (S.side < 100px ? 18px : S.show-moon ? 98px : 62px)); }
+    if S.side > 100px && S.show-moon: Rectangle {
+        x: 24px; y: parent.height - (S.show-note ? 77px : 42px); width: parent.width - 38px; height: 22px;
+        accessible-role: text; accessible-label: "今日の月齢: " + S.moon-words;
+        Rectangle {
+            x: 2.75px; y: 2.75px; width: 16.5px; height: 16.5px; border-radius: 8.25px; drop-shadow-color: #fff0c859; drop-shadow-blur: 12px;
+            background: S.moon-grows ? @linear-gradient(90deg, #6b6472 S.moon-edge * 100%, #f2e3bb 100%) : @linear-gradient(90deg, #f2e3bb 0%, #6b6472 S.moon-edge * 100%);
+        }
+        Text { x: 31px; height: 100%; width: parent.width - 31px; vertical-alignment: center; text: S.moon-words; color: S.sub; font-size: 11px; letter-spacing: 0.66px; overflow: elide; }
+    }
+    if S.side > 100px && S.show-note: Text { x: 24px; y: parent.height - 44px; height: 15px; vertical-alignment: center; text: "Unofficial client"; color: S.sub; font-size: 11px; letter-spacing: 0.88px; }
+    Rectangle { x: parent.width - 1px; width: 1px; background: S.line; }
+}
+
+component Toolbar inherits Glass {
+    public function focus-search() { field.focus(); field.select-all(); }
+    tint: S.light ? #ffffff80 : #0d0c148a;
+    TouchArea {
+        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { S.drag-window(); } }
+        double-clicked => { S.maximize(); }
+    }
+    GhostButton { x: 14px; y: 1.5px; icon-size: 19px; icon: @image-url("icons/back.svg"); enabled: S.can-back || S.expanded; label: "戻る"; clicked => { S.go-back(); } }
+    GhostButton { x: 64px; y: 1.5px; icon-size: 19px; icon: @image-url("icons/forward.svg"); enabled: S.can-forward; label: "進む"; clicked => { S.go-forward(); } }
+    Rectangle {
+        x: 124px; y: 7.5px; height: 32px; width: min(460px, parent.width - 290px);
+        border-radius: 16px; border-width: 1px;
+        border-color: field.has-focus ? S.accent.with-alpha(0.65) : S.line;
+        background: field.has-focus ? (S.light ? S.mark : #ffffff1c) : S.glass;
+        inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px;
+        animate background, border-color { duration: 250ms; easing: ease; }
+        Image { x: 13px; y: 8.5px; width: 15px; height: 15px; source: @image-url("icons/search.svg"); colorize: S.sub; }
+        if field.text == "" && field.preedit-text == "": Text { x: 37px; height: 100%; width: parent.width - 79px; vertical-alignment: center; text: "曲・アーティスト・アルバムを検索"; font-family: "Noto Sans CJK JP"; color: S.sub; font-size: 13px; overflow: elide; }
+        Rectangle { x: 37px; width: parent.width - 79px; clip: true;
+            field := TextInput {
+                text <=> S.query;
+                edited => { S.query-edited(); }
+                accepted => { S.submit(); }
+                changed has-focus => { S.query-focus(self.has-focus); }
+                key-pressed(e) => {
+                    if (e.text == Key.Escape) { S.hide-suggest(); return accept; }
+                    if (S.suggest-open && e.text == Key.DownArrow) { S.move-suggest(1); return accept; }
+                    if (S.suggest-open && e.text == Key.UpArrow) { S.move-suggest(-1); return accept; }
+                    return reject;
+                }
+ height: 100%; vertical-alignment: center; single-line: true; font-family: "Noto Sans CJK JP"; color: S.text; font-size: 13px; selection-background-color: S.accent.with-alpha(0.5); selection-foreground-color: white; accessible-label: "検索"; }
+        }
+    }
+    if S.query != "": Rectangle {
+        x: 549px + min(0px, parent.width - 750px); y: 12.5px; width: 22px; height: 22px; border-radius: 11px;
+        background: wipe.has-hover ? (S.light ? S.mark : #ffffff1f) : transparent;
+        Text { y: 0.5px; height: 21px; vertical-alignment: center; text: "×"; color: wipe.has-hover ? S.text : S.sub; font-size: 16px; }
+        wipe := TouchArea { mouse-cursor: pointer; clicked => { S.clear-query(); field.focus(); } }
+    }
+    PillButton { x: parent.width - 140px; y: 7.5px; width: 38px; height: 32px; icon-size: 15px; icon: @image-url("icons/winmin.svg"); label: "最小化"; clicked => { S.minimize(); } }
+    PillButton { x: parent.width - 96px; y: 7.5px; width: 38px; height: 32px; icon-size: 15px; icon: @image-url("icons/winmax.svg"); label: "最大化"; clicked => { S.maximize(); } }
+    PillButton { x: parent.width - 52px; y: 7.5px; width: 38px; height: 32px; icon-size: 15px; icon: @image-url("icons/winclose.svg"); hover-fill: #e81123; label: "閉じる"; clicked => { S.close(); } }
+    Rectangle { y: parent.height - 1px; height: 1px; background: S.line; }
+}
+
+component MiniBar inherits Glass {
+    solid: S.light ? #f3f1fa : #161522;
+    tint: S.light ? #ffffff9e : #0d0c14b8;
+    TouchArea { mouse-cursor: pointer; clicked => { S.show-player(); } }
+    Rectangle { y: 0; height: 1px; background: S.line; }
+    Rectangle { y: 1px; height: 1px; background: S.light ? #ffffff99 : #ffffff14; }
+    if S.has-art: Image { x: 18px; y: 13.5px; width: 46px; height: 46px; source: S.mini-art; image-fit: cover; }
+    VerticalLayout {
+        x: 76px; y: 18px; width: parent.width / 2 - 123px - 14px - 76px; alignment: start;
+        Text { height: 20px; vertical-alignment: top; text: S.id == "" ? "—" : S.title; color: S.text; font-size: 14px; font-weight: 600; overflow: elide; }
+        Text { height: 16px; vertical-alignment: center; text: S.artist; color: S.sub; font-size: 12px; overflow: elide; }
+    }
+    Rectangle {
+        x: (parent.width - self.width) / 2; y: 13.5px; width: 246px; height: 46px;
+        GhostButton { x: 0; y: 1px; icon: @image-url("icons/shuffle.svg"); active: S.shuffle; label: "シャッフル"; clicked => { S.toggle-shuffle(); } }
+        GhostButton { x: 50px; y: 1px; icon: @image-url("icons/prev.svg"); label: "前へ"; clicked => { S.prev(); } }
+        PlayButton { x: 100px; y: 0; size: 46px; icon-size: 21px; }
+        GhostButton { x: 152px; y: 1px; icon: @image-url("icons/next.svg"); label: "次へ"; clicked => { S.next(); } }
+        RepeatButton { x: 202px; y: 1px; }
+    }
+    Rectangle {
+        x: parent.width - 351px; y: 14.5px; width: 333px; height: 44px;
+        GhostButton { x: 0; icon: @image-url("icons/mini.svg"); label: "ミニプレイヤー"; clicked => { S.mini = true; } }
+        GhostButton { x: 50px; icon: @image-url("icons/like.svg"); icon-size: 19px; active: S.liked; active-ink: #ff6b9d; active-fill: #ff6b9d29; label: "いいね"; clicked => { S.toggle-like(); } }
+        GhostButton { x: 100px; icon: @image-url("icons/lyrics.svg"); active: S.panel == "lyrics"; label: "歌詞"; clicked => { S.open-panel("lyrics"); } }
+        GhostButton { x: 150px; icon: @image-url("icons/queue.svg"); active: S.panel == "queue"; label: "キュー"; clicked => { S.open-panel("queue"); } }
+        Image { x: 208px; y: 13px; width: 18px; height: 18px; colorize: S.sub; source: S.volume > 0.001 ? @image-url("icons/volume.svg") : @image-url("icons/muted.svg"); }
+        Slider { x: 236px; y: 13px; width: 92px; label: "音量"; value <=> S.volume; moved(v) => { S.set-volume(v); } }
+    }
+}
+
+// Nothing but the bar, in the whole window.
+component MiniMode inherits Glass {
+    solid: S.light ? #f3f1fa : #161522;
+    tint: S.light ? #ffffff9e : #0d0c14b8;
+    TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { S.drag-window(); } } }
+    Rectangle { y: 0; height: 1px; background: S.line; }
+    property <length> mid: self.height / 2 + 0.5px;
+    property <length> main: min(84px + max(name.preferred-width, who.preferred-width), self.width - 554px);
+    Rectangle {
+        x: 18px; y: root.mid - 36px; width: root.main; height: 72px;
+        accessible-role: button; accessible-label: "もとの大きさに戻す"; accessible-action-default => { S.mini = false; }
+        Rectangle { x: 0; width: 72px; height: 72px; border-radius: 14px; background: #ffffff0f; }
+        if S.has-art: Image { x: 0; width: 72px; height: 72px; source: S.mini-art; image-fit: cover; image-rendering: smooth; }
+        name := Text { x: 84px; y: 18px; width: parent.width - 84px; height: 20px; vertical-alignment: top; text: S.id == "" ? "—" : S.title; color: S.text; font-size: 14px; font-weight: 600; overflow: elide; }
+        who := Text { x: 84px; y: 37.5px; width: parent.width - 84px; height: 16px; vertical-alignment: center; text: S.artist; color: S.sub; font-size: 12px; overflow: elide; }
+        TouchArea { mouse-cursor: pointer; clicked => { S.mini = false; } }
+    }
+    Rectangle {
+        x: 32px + root.main; y: root.mid - 23px; width: 246px; height: 46px;
+        GhostButton { x: 0; y: 1px; icon: @image-url("icons/shuffle.svg"); active: S.shuffle; label: "シャッフル"; clicked => { S.toggle-shuffle(); } }
+        GhostButton { x: 50px; y: 1px; icon: @image-url("icons/prev.svg"); label: "前へ"; clicked => { S.prev(); } }
+        PlayButton { x: 100px; y: 0; size: 46px; icon-size: 21px; }
+        GhostButton { x: 152px; y: 1px; icon: @image-url("icons/next.svg"); label: "次へ"; clicked => { S.next(); } }
+        RepeatButton { x: 202px; y: 1px; }
+    }
+    Rectangle {
+        x: 292px + root.main; y: root.mid - 22px; width: 244px; height: 44px;
+        GhostButton { x: 0; icon: @image-url("icons/minipin.svg"); active: S.pinned; label: S.pinned ? "常に最前面を解除" : "常に最前面に固定"; clicked => { S.toggle-pin(); } }
+        GhostButton { x: 50px; icon: @image-url("icons/mini.svg"); label: "もとの大きさに戻す"; clicked => { S.mini = false; } }
+        GhostButton { x: 100px; icon: @image-url("icons/like.svg"); icon-size: 19px; active: S.liked; active-ink: #ff6b9d; active-fill: #ff6b9d29; label: "いいね"; clicked => { S.toggle-like(); } }
+        GhostButton { x: 150px; icon: @image-url("icons/lyrics.svg"); active: S.panel == "lyrics"; label: "歌詞"; clicked => { S.mini = false; S.open-panel("lyrics"); } }
+        GhostButton { x: 200px; icon: @image-url("icons/queue.svg"); active: S.panel == "queue"; label: "キュー"; clicked => { S.mini = false; S.open-panel("queue"); } }
+    }
+}
+
+// The thin seek bar on top of the mini bar.
+component MiniSeek inherits Rectangle {
+    height: 13px;
+    property <bool> drag: touch.pressed;
+    property <float> at: clamp(touch.mouse-x / self.width, 0, 1);
+    line := Rectangle { y: 6px; height: touch.has-hover ? 5px : 3px; background: S.light ? #221e2e1f : #ffffff1a; Rectangle { x: 0; width: parent.width * S.position; background: S.accent; } }
+    Rectangle { x: parent.width * S.position - 4px; y: 6px + line.height / 2 - 3.5px; width: 7px; height: 7px; border-radius: 3.5px; background: white; drop-shadow-blur: 8px; drop-shadow-color: S.accent.with-alpha(0.95); }
+    if touch.has-hover && S.dur-time != "0:00": Rectangle {
+        x: parent.width * clamp(root.at, 0.03, 0.97) - self.width / 2; y: -20px; width: tip.preferred-width + 16px; height: 21px;
+        border-radius: 6px; border-width: 1px; border-color: S.line; background: S.light ? #fffffff5 : #12101ceb;
+        tip := Text { text: S.time-at(root.at); color: S.text; font-size: 11px; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.button != PointerEventButton.left) { return; }
+            if (e.kind == PointerEventKind.down) { S.seek-start(); S.position = root.at; }
+            if (e.kind == PointerEventKind.up) { S.seek(root.at); }
+        }
+        moved => { S.position = root.at; }
+    }
+}
+
+component SuggestPanel inherits Rectangle {
+    property <length> tall: list.preferred-height + 18px;
+    height: min(380px, tall);
+    drop-shadow-color: S.light ? #221e2e2e : #0000008c; drop-shadow-offset-y: 26px; drop-shadow-blur: 60px;
+    background: S.light ? #f8f7fb : #100e18;
+    border-radius: 18px;
+    Glass { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; border-radius: 17px; tint: S.light ? #ffffffeb : #100e18e0; solid: S.light ? #ffffff : #181726; }
+    Rectangle { border-radius: 18px; border-width: 1px; border-color: S.line; }
+    TouchArea { }
+    Flickable {
+        x: 9px; y: 9px; width: parent.width - 18px; height: parent.height - 18px;
+        content-height: list.preferred-height;
+        mouse-drag-pan-enabled: false;
+        list := VerticalLayout {
+            x: 0; y: 0; width: parent.width; alignment: start;
+            for g[i] in S.suggests: Rectangle {
+                property <bool> rich: g.item.id != "";
+                height: g.term == "" && !self.rich ? 28px : self.rich ? 52.4px : 36px;
+                border-radius: 11px;
+                background: (g.term != "" || self.rich) && (t.has-hover || S.suggest-active == i) ? (S.light ? S.mark : #ffffff1c) : transparent;
+                t := TouchArea { enabled: g.term != "" || rich; mouse-cursor: self.enabled ? pointer : default; clicked => { S.pick-suggest(i); } }
+                if g.term == "" && !rich: Text { x: 10px; y: 9px; height: 14px; vertical-alignment: center; text: g.label; color: S.sub; font-size: 10.5px; letter-spacing: 1.68px; }
+                if g.clear: Rectangle {
+                    x: parent.width - self.width - 10px; y: 4px; width: c.preferred-width + 16px; height: 23px; border-radius: 8px;
+                    background: ct.has-hover ? (S.light ? S.mark : #ffffff1a) : transparent;
+                    c := Text { text: "すべて削除"; color: ct.has-hover ? S.text : S.sub; font-size: 11px; }
+                    ct := TouchArea { mouse-cursor: pointer; clicked => { S.clear-recent(); } }
+                }
+                if g.icon != "": Text { x: 10px; y: 8px; width: 18px; height: 20px; horizontal-alignment: center; vertical-alignment: center; text: g.icon; color: S.sub; font-size: 15px; }
+                if g.term != "": Text { x: 39px; y: 8.9px; width: parent.width - 80px; height: 18px; vertical-alignment: center; text: g.label; color: S.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                if rich && !g.item.ready: Rectangle { x: 10px; y: 8.2px; width: 36px; height: 36px; border-radius: 8px; background: S.glass; }
+                if rich && g.item.ready: Image { x: 10px; y: 8.2px; width: 36px; height: 36px; source: g.item.img; image-fit: fill; }
+                if rich: Text { x: 57px; y: 8px; width: parent.width - 67px; height: 18px; vertical-alignment: center; text: g.item.title; color: S.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+                if rich: Text { x: 57px; y: 28.2px; width: parent.width - 67px; height: 16px; vertical-alignment: center; text: g.item.sub; color: S.sub; font-size: 12px; overflow: elide; }
+                if g.icon == "◷": Rectangle {
+                    x: parent.width - 38px; width: 28px; height: 28px; border-radius: 14px; background: d.has-hover ? (S.light ? S.mark : #ffffff21) : transparent;
+                    Text { text: "×"; color: d.has-hover ? S.text : S.sub; font-size: 16px; }
+                    d := TouchArea { mouse-cursor: pointer; clicked => { S.drop-suggest(i); } }
+                }
+            }
+        }
+    }
+}
+
+component Menu inherits Enter {
+    rise: 6px; time: 180ms;
+    width: 214px;
+    height: S.menu.length * 36px + 14px;
+    y: clamp(S.menu-y, 8px, S.win-h - self.height - 8px) + self.dy;
+    x: clamp(S.menu-x, 8px, S.win-w - 230px);
+    border-radius: 16px; background: S.flat ? (S.light ? #ffffff : #1a1929) : S.light ? #fefeff : #12101c;
+    drop-shadow-color: S.light ? #221e2e38 : #00000099; drop-shadow-offset-y: 24px; drop-shadow-blur: 60px;
+    Rectangle { border-radius: 16px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px; }
+    TouchArea { }
+    for m[i] in S.menu: Rectangle {
+        x: 7px; y: 7px + i * 36px; width: parent.width - 14px; height: 36px; border-radius: 10px;
+        background: t.has-hover ? (S.light ? S.mark : #ffffff1f) : transparent;
+        Text { x: 11px; height: 100%; width: parent.width - 22px; vertical-alignment: center; text: m; color: S.text; font-size: 13.5px; overflow: elide; }
+        t := TouchArea { mouse-cursor: pointer; clicked => { S.pick-menu(i); } }
+    }
+}
+
+component Toast inherits Enter {
+    rise: 14px; time: 350ms;
+    height: 68px;
+    width: min(340px, max(a.preferred-width, b.preferred-width) + (S.toast-has-art ? 86px : 28px));
+    border-radius: 18px; background: S.flat ? (S.light ? #ffffff : #191827) : S.light ? #fcfbfe : #14121c;
+    drop-shadow-color: S.light ? #221e2e2e : #00000080; drop-shadow-offset-y: 22px; drop-shadow-blur: 54px;
+    Rectangle { border-radius: 18px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1f; inner-shadow-offset-y: 1px; }
+    if S.toast-has-art: Image { x: 11px; y: 11px; width: 46px; height: 46px; source: S.toast-art; image-fit: fill; }
+    property <length> tx: S.toast-has-art ? 69px : 11px;
+    a := Text { x: root.tx; y: 15px; width: root.width - self.x - 17px; height: 20px; vertical-alignment: center; text: S.toast-title; color: S.text; font-size: 14px; font-weight: 600; overflow: elide; }
+    b := Text { x: root.tx; y: 36px; width: root.width - self.x - 17px; height: 16px; vertical-alignment: center; text: S.toast-sub; color: S.sub; font-size: 12px; overflow: elide; }
+    TouchArea { mouse-cursor: pointer; clicked => { S.toast-clicked(); } }
+}
+
+// What plays next, shown during the last seconds.
+component NextUp inherits Enter {
+    rise: 12px; time: 500ms;
+    property <length> words: min(320px, max(a.preferred-width, max(b.preferred-width, 48px)));
+    width: 11px + 42px + 12px + words + 19px; height: 64px;
+    x: (S.win-w - self.width) / 2;
+    y: S.win-h - (S.expanded ? 28px : 92px) - self.height + self.dy;
+    border-radius: 32px; background: S.light ? #fbfafdf2 : #151320f2;
+    drop-shadow-color: S.light ? #221e2e2e : #00000073; drop-shadow-offset-y: 18px; drop-shadow-blur: 44px;
+    Rectangle { border-radius: 32px; border-width: 1px; border-color: S.line; }
+    if S.next-has-art: Image { x: 11px; y: 11px; width: 42px; height: 42px; source: S.next-art; image-fit: fill; }
+    Text { x: 65px; y: 9px; height: 13px; vertical-alignment: center; text: "NEXT"; color: S.accent; font-size: 9px; font-weight: 700; letter-spacing: 3.06px; }
+    a := Text { x: 65px; y: 22px; width: root.words; height: 18px; vertical-alignment: center; text: S.next-title; color: S.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+    b := Text { x: 65px; y: 40px; width: root.words; height: 16px; vertical-alignment: center; text: S.next-artist; color: S.sub; font-size: 11.5px; overflow: elide; }
+}
+
+// Shown at the start, if that is switched on: the logo, a word and five small bars.
+component Splash inherits Rectangle {
+    width: 100%; height: 100%;
+    background: S.light ? @linear-gradient(160deg, #f8f6fc 0%, #efedf6 55%, #e7e3f0 100%) : @linear-gradient(160deg, #17141f 0%, #0d0c13 55%, #090910 100%);
+    opacity: S.splash-out ? 0 : 1;
+    animate opacity { duration: 650ms; easing: ease; }
+    TouchArea { clicked => { S.splash-done(); } }
+    property <duration> since;
+    init => { since = animation-tick(); }
+    property <float> now: (animation-tick() - since) / 1s;
+    pure function part(from: float, long: float) -> float { return clamp((now - from) / long, 0, 1); }
+    pure function out(t: float) -> float { return 1 - pow(1 - t, 4); }
+    property <float> come: out(part(0, 0.95));
+    Image { width: parent.width * 1.2; height: parent.height * 0.9; y: parent.height * 0.4 - self.height / 2; source: S.splash-wash; colorize: S.accent; opacity: S.light ? 0.18 : 0.14; image-rendering: smooth; }
+    Rectangle {
+        y: (parent.height - self.height) / 2 + (S.splash-out ? -10px : 0px); width: 200px; height: 124px + 16px + 15px + 16px + 15px;
+        animate y { duration: 650ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        Image { x: (parent.width - self.width) / 2; y: -62px + (1 - come) * 10px; width: 248px; height: 248px; source: S.splash-glow; colorize: S.accent; opacity: come * (0.41 + 0.11 * sin(now * 360deg / 5.2 - 90deg)); }
+        Image { x: (parent.width - self.width) / 2; y: (1 - come) * 10px + (124px - self.height) / 2; width: 124px * (0.94 + 0.06 * come); height: self.width; source: S.splash-logo; image-rendering: smooth; opacity: min(1, part(0, 0.52)); }
+        Image { x: (parent.width - self.width) / 2; y: 0; width: 124px; height: 124px; source: S.splash-glint; }
+        Text { x: 0; y: 140px; width: parent.width + 6.8px; height: 15px; horizontal-alignment: center; vertical-alignment: center; text: "MUSIC"; font-size: 11px; letter-spacing: 6.82px; color: S.sub; opacity: part(0.8, 0.8); }
+        for m[i] in [{ long: 0.82, wait: 0.0 }, { long: 1.02, wait: 0.1 }, { long: 0.74, wait: 0.05 }, { long: 0.95, wait: 0.16 }, { long: 1.1, wait: 0.08 }]: Rectangle {
+            property <float> at: mod(max(0, now - m.wait), m.long) / m.long;
+            property <float> up: self.at < 0.45 ? self.at / 0.45 : (1 - self.at) / 0.55;
+            x: (parent.width - 31px) / 2 + i * 7px; width: 3px; height: 15px * (0.26 + 0.74 * (0.5 - 0.5 * cos(self.up * 180deg))); y: 186px - self.height; border-radius: 1.5px;
+            background: @linear-gradient(0deg, S.accent.with-alpha(0.45) 0%, S.accent 100%);
+            opacity: part(0.7, 0.5);
+        }
+    }
+}
+
+export component Main inherits Window {
+    title: "Lunar Light Music";
+    icon: @image-url("icons/app.png");
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    min-width: 820px;
+    min-height: 560px;
+    no-frame: true;
+    always-on-top: S.mini && S.pinned;
+    resize-border-width: 5px;
+    background: S.win-opacity < 0.995 ? transparent : ground;
+    property <color> ground: S.light ? #efedf6 : #0d0c13;
+    default-font-family: "Segoe UI";
+    default-font-size: 14px;
+    default-font-weight: 400;
+    init => { S.win-w = self.width; S.win-h = self.height; keys.focus(); }
+    changed width => { S.win-w = self.width; S.more-open = false; root.resized(); }
+    changed height => { S.win-h = self.height; S.more-open = false; root.resized(); }
+    callback resized();
+    // The system's own setting, for the automatic theme.
+    out property <bool> system-light: Palette.color-scheme == ColorScheme.light;
+    callback system-changed();
+    changed system-light => { root.system-changed(); }
+    public function test-scroll(by: length) { if (S.view == "home") { home.wheel(-by); } else { page.wheel(-by); } }
+    public function page-jump(y: length) { page.jump(y); }
+    public function blur() { keys.focus(); }
+    public function focus-search() { bar.focus-search(); }
+    public function queue-to-now() { panel-turn += 1; }
+    property <int> panel-turn;
+    // What lies above the rest at a point: 1 the suggestions, 2 the menu, 3 the panel, 4 what leaves the panel open.
+    public pure function over(x: length, y: length) -> int {
+        if (S.choice-for != "" || S.modal != "") { return 5; }
+        if (S.menu-open && x >= S.menu-x - 230px && x <= S.menu-x + 230px && x >= clamp(S.menu-x, 8px, S.win-w - 230px) && x <= clamp(S.menu-x, 8px, S.win-w - 230px) + 214px && y >= clamp(S.menu-y, 8px, S.win-h - S.menu.length * 36px - 22px) && y <= clamp(S.menu-y, 8px, S.win-h - S.menu.length * 36px - 22px) + S.menu.length * 36px + 14px) { return 2; }
+        if (S.more-open && ((y >= S.more-y - 116px && y <= S.more-y && x >= (S.theater ? S.more-x + 27px - S.more-w / 2 : S.more-x + 54px - S.more-w) && x <= (S.theater ? S.more-x + 27px + S.more-w / 2 : S.more-x + 54px)) || (x >= S.more-x && x <= S.more-x + 54px && y >= S.more-y && y <= S.more-y + 38px))) { return 6; }
+        if (!S.theater && !S.mini && x >= S.side + 124px && x <= S.side + 585px && ((y <= 40px && y >= 7px) || (S.suggest-open && y >= 48px && y <= 430px))) { return 1; }
+        if (S.panel != "" && x >= S.win-w - panel-w && y >= (S.theater ? 0px : 48px) && y <= (S.expanded ? S.win-h : S.win-h - 72px)) { return 3; }
+        if (S.expanded ? x > S.side + (S.win-w - S.side) * 0.42 + 36px && y > S.win-h * 0.45 : y > S.win-h - 78px) { return 4; }
+        return 0;
+    }
+    property <length> panel-w: min(384px, S.win-w * 0.88);
+    // The clipboard is reached through a text field.
+    clip-field := TextInput { x: -100px; y: -100px; width: 1px; height: 1px; opacity: 0; accessible-role: none; }
+    public function copy-text(t: string) { clip-field.text = t; clip-field.select-all(); clip-field.copy(); clip-field.text = ""; }
+
+    // All that is seen; it is drawn aside first only while it is see-through.
+    Rectangle {
+    width: 100%; height: 100%; opacity: S.win-opacity < 0.995 ? S.win-opacity : 1;
+    background: S.win-opacity < 0.995 ? root.ground : transparent;
+    Image { width: 100%; height: 100%; source: S.old-back; image-fit: fill; image-rendering: smooth; visible: S.back-fade < 1; }
+    Image { width: 100%; height: 100%; source: S.back; image-fit: fill; image-rendering: smooth; opacity: S.back-fade; }
+    for s in S.stars: Rectangle { visible: !S.flat; x: s.x * root.width; y: s.y * root.height; width: s.size; height: s.size; border-radius: s.size / 2; background: white.with-alpha(S.light ? s.alpha * 0.16 : s.alpha); }
+
+    if S.expanded && !S.closing: Bars { x: S.side; y: S.theater ? 0px : 48px; width: root.width - S.side; height: root.height - self.y; }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (S.splash && !S.splash-out) { S.splash-done(); }
+            if (S.key-wait != "") { S.key-take(e.text, e.modifiers.control || e.modifiers.alt || e.modifiers.meta); return accept; }
+            if (e.modifiers.control && e.text == "k") { bar.focus-search(); return accept; }
+            if (e.modifiers.alt && e.text == Key.LeftArrow) { S.go-back(); return accept; }
+            if (e.modifiers.alt && e.text == Key.RightArrow) { S.go-forward(); return accept; }
+            if (e.modifiers.control || e.modifiers.alt || e.modifiers.meta) { return reject; }
+            if (e.text == Key.Escape) {
+                if (S.choice-for != "") { S.close-choice(); } else if (S.modal != "") { S.modal = ""; } else if (S.menu-open) { S.menu-open = false; } else if (S.more-open) { S.more-open = false; } else if (S.panel != "" && !S.mini) { S.close-panel(); } else if (S.mini) { S.mini = false; } else if (S.theater && !S.closing) { S.toggle-theater(); } else { S.hide-player(); }
+                return accept;
+            }
+            return S.key(e.text, e.repeat) ? accept : reject;
+        }
+    }
+
+    home := Home {
+        x: S.side + 36px; y: 115px; width: root.width - S.side - 72px; height: root.height - 72px - 26px - 115px;
+        visible: !S.expanded && !S.mini && S.view == "home";
+        background-clicked => { keys.focus(); }
+    }
+    page := Page {
+        x: S.side + 36px; y: 74px; width: root.width - S.side - 72px; height: root.height - 72px - 26px - 74px;
+        visible: !S.expanded && !S.mini && S.view != "home";
+        background-clicked => { keys.focus(); }
+    }
+    if S.expanded: Player { x: S.side; y: S.theater ? 0px : 48px; width: root.width - S.side; height: root.height - self.y; }
+
+    if !S.theater && !S.mini: Sidebar { x: 0; y: 0; width: S.side; height: root.height; }
+    bar := Toolbar { x: S.side; y: 0; width: root.width - S.side; height: 48px; visible: !S.theater && !S.mini; }
+    if !S.expanded && !S.mini && !S.flat: Rectangle { x: S.side; y: root.height - 72px - 42px; width: root.width - S.side; height: 42px; background: @linear-gradient(0deg, S.light ? #221e2e17 : #00000042 0%, S.light ? #221e2e10 : #0000002d 24%, S.light ? #221e2e06 : #00000011 57%, #00000000 100%); }
+    if !S.expanded && !S.mini: MiniBar { x: S.side; y: root.height - 72px; width: root.width - S.side; height: 72px; }
+    if S.mini: MiniMode { }
+    if S.mini: MiniSeek { x: 0; y: -6px; width: root.width; }
+    if !S.expanded && !S.mini: MiniSeek { x: S.side; y: root.height - 78px; width: root.width - S.side; }
+
+    if S.panel != "" && !S.mini: SidePanel { x: root.width - self.width; y: S.theater ? 0px : 48px; width: root.panel-w; height: root.height - self.y - (S.expanded ? 0px : 72px); show-now-turn: root.panel-turn; }
+    if S.suggest-open: SuggestPanel { x: S.side + 125px; y: 48.5px; width: min(458px, root.width - S.side - 292px); }
+    if S.next-open: NextUp { }
+    if S.toast-open: Toast { x: 18px; y: root.height - 88px - self.height + self.dy; }
+    if S.menu-open: Menu { }
+    if S.more-open && S.expanded: MoreMenu { }
+    property <bool> list-modal: S.modal == "new" || S.modal == "pick" || S.modal == "manage";
+    property <bool> tool-modal: S.modal == "pitch" || S.modal == "sleep";
+    if S.modal != "" && !list-modal && !tool-modal && S.modal != "keyset" && S.modal != "text": Modal { }
+    if S.modal == "text": TextModal { }
+    if S.modal == "keyset": KeyModal { }
+    if tool-modal: ToolModal { }
+    if list-modal: ListModal { }
+    // A press or a turn of the wheel anywhere else closes the list.
+    if S.choice-for != "": TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { S.close-choice(); } } scroll-event(e) => { S.close-choice(); return reject; } }
+    if S.choice-for != "": Choice { }
+    if S.splash: Splash { }
+    }
+    property <bool> theater: S.theater;
+    changed theater => { S.shape-changed(); }
+    property <bool> mini: S.mini;
+    changed mini => { S.shape-changed(); }
+    property <string> waits: S.key-wait;
+    changed waits => { if (waits != "") { keys.focus(); } }
+    property <bool> asking: S.modal != "";
+    changed asking => { if (!asking) { S.key-wait = ""; S.modal-gone(); } }
+
+    Timer { interval: 190ms; running: S.closing; triggered => { S.expanded = false; S.closing = false; S.theater = false; S.more-open = false; } }
+}

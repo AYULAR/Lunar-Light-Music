@@ -1,0 +1,101 @@
+import { S, Item, Enter } from "parts.slint";
+import { Scroll, SectionTitle, SectionBlock, Skeleton } from "list.slint";
+
+component QuickTile inherits Rectangle {
+    in property <Item> item;
+    in property <int> index;
+    height: 64px;
+    accessible-role: button;
+    accessible-label: item.title;
+    accessible-action-default => { S.open(item); }
+    property <length> lift: touch.has-hover ? -1px : 0px;
+    animate lift { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    property <length> pic: item.ready ? min(96px, 48px * item.img.width / max(item.img.height, 1)) : 48px;
+    enter := Enter {
+        y: self.dy + root.lift;
+        height: parent.height;
+        wait: min(root.index * 45ms, 400ms);
+        skip: !S.intro;
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: S.line;
+        background: touch.has-hover ? (S.light ? S.mark : #ffffff21) : S.glass;
+        inner-shadow-color: #ffffff14;
+        inner-shadow-offset-y: 1px;
+        animate background { duration: 220ms; easing: ease; }
+        if !root.item.ready: Rectangle { x: 8px; y: 8px; width: 48px; height: 48px; border-radius: 9px; background: S.light ? #221e2e0f : #ffffff0f; }
+        if root.item.ready: Image { x: 8px; y: 8px; width: root.pic; height: 48px; source: root.item.img; image-fit: fill; }
+        Text { x: 20px + root.pic; y: 12.5px; width: parent.width - self.x - 13px; height: 19px; vertical-alignment: center; text: root.item.title; color: S.text; font-size: 14px; font-weight: 600; overflow: elide; }
+        Text { x: 20px + root.pic; y: 34.4px; width: parent.width - self.x - 13px; height: 16px; vertical-alignment: center; text: root.item.sub; color: S.sub; font-size: 12px; overflow: elide; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { S.open(root.item); }
+    }
+}
+
+export component Home inherits Rectangle {
+    callback background-clicked();
+    property <length> title-size: clamp(S.win-w * 0.026, 22px, 32px);
+    property <length> top: title-size * 1.2 + 6px;
+    property <length> wide: root.width - 4px;
+    clip: true;
+    public function wheel(dy: length) { scroll.wheel(dy); }
+
+    hero := Enter {
+        x: 0; y: self.dy; height: root.title-size * 1.2; rise: 10px;
+        Text { x: 0; y: -1px; height: 100%; vertical-alignment: center; text: S.greeting; color: S.text; font-size: root.title-size; font-weight: 700; }
+    }
+
+    scroll := Scroll {
+        y: root.top;
+        height: root.height - root.top;
+        content-h: body.preferred-height;
+        moved => { S.scroll-y = -self.offset; S.scrolled(-self.offset, self.content-h - self.height); }
+        background-clicked => { root.background-clicked(); }
+        body := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: root.wide;
+            alignment: start;
+            if S.quick.length > 0: VerticalLayout {
+                property <int> cols: max(1, floor((root.wide + 8px) / 258px));
+                property <length> tile: (root.wide - (cols - 1) * 8px) / cols;
+                padding-bottom: 14px;
+                spacing: 9px;
+                SectionTitle { text: "クイックピック"; }
+                Rectangle {
+                    height: ceil(S.quick.length / cols) * 72px - 8px;
+                    for it[i] in S.quick: QuickTile {
+                        x: mod(i, cols) * (tile + 8px);
+                        y: floor(i / cols) * 72px;
+                        width: tile;
+                        item: it;
+                        index: i;
+                    }
+                }
+            }
+            for sec[i] in S.sections: SectionBlock {
+                data: sec;
+                where: 0;
+                index: i;
+                wide: root.wide;
+                row-cols: S.win-w <= 980px ? 1 : 2;
+                offset: scroll.offset;
+                view-h: scroll.height;
+            }
+        }
+    }
+
+    if S.loading-home: Skeleton { y: root.top; width: root.wide; }
+    if S.home-error != "": VerticalLayout {
+        y: root.top + 40px; spacing: 10px; alignment: start;
+        Text { text: "ホームを読み込めませんでした"; color: S.text; font-size: 17px; font-weight: 700; horizontal-alignment: center; }
+        Text { text: S.home-error; color: S.sub; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
+        HorizontalLayout { alignment: center;
+            Rectangle { width: 96px; height: 36px; border-radius: 18px; background: S.accent.with-alpha(0.6);
+                Text { text: "再試行"; color: white; font-size: 13px; font-weight: 600; }
+                TouchArea { mouse-cursor: pointer; clicked => { S.reload(); } } }
+        }
+    }
+}

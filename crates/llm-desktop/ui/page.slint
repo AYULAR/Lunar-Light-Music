@@ -1,0 +1,148 @@
+import { S, Item, Enter, Chip, TextButton } from "parts.slint";
+import { Scroll, SectionBlock, Skeleton } from "list.slint";
+import { Settings, Stats } from "settings.slint";
+
+component ActionButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> strong;
+    callback clicked <=> t.clicked;
+    property <length> lift: t.has-hover && !t.pressed ? -1px : 0px;
+    animate lift { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    width: strong ? label.preferred-width + 56px : label.preferred-width + 52px;
+    height: 36px;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { t.clicked(); }
+    Rectangle {
+        y: root.lift;
+        height: 36px;
+        border-radius: 18px;
+        border-width: 1px;
+        border-color: root.strong ? S.accent.with-alpha(0.55) : S.line;
+        property <float> more: t.has-hover ? 0.10 : 0;
+        background: root.strong ? @linear-gradient(135deg, S.accent.with-alpha(0.78 + self.more), S.accent.with-alpha(0.48 + self.more)) : t.has-hover ? (S.light ? S.mark : #ffffff24) : S.glass;
+        inner-shadow-color: root.strong ? #ffffff38 : #ffffff1a; inner-shadow-offset-y: 1px;
+        drop-shadow-color: root.strong ? S.accent.with-alpha(0.28) : transparent; drop-shadow-offset-y: root.strong ? 6px : 0px; drop-shadow-blur: root.strong ? 18px : 0px;
+        Image { x: root.strong ? 15px : 14px; y: 10.5px; width: 15px; height: 15px; source: root.icon; colorize: root.strong ? white : S.text; }
+        label := Text { x: root.strong ? 37px : 35px; y: 9.5px; height: 17px; vertical-alignment: center; text: root.text; color: root.strong ? white : S.text; font-size: root.strong ? 13px : 12.5px; font-weight: root.strong ? 600 : 400; letter-spacing: root.strong ? 0.26px : 0px; }
+    }
+    t := TouchArea { mouse-cursor: pointer; }
+}
+
+component PlainButton inherits Rectangle {
+    in property <string> text;
+    callback clicked <=> t.clicked;
+    width: label.preferred-width + 26px; height: 36px;
+    accessible-role: button; accessible-label: text; accessible-action-default => { t.clicked(); }
+    Rectangle { y: 2px; height: 32px; border-radius: 16px; border-width: 1px; border-color: S.line; background: t.has-hover ? (S.light ? S.mark : #ffffff24) : S.glass; inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px; }
+    label := Text { height: 100%; vertical-alignment: center; text: root.text; color: S.text; font-size: 12.5px; }
+    t := TouchArea { mouse-cursor: pointer; }
+}
+
+component EmptyCard inherits Rectangle {
+    height: col.preferred-height;
+    border-radius: 20px; border-width: 1px; border-color: S.line; background: S.light ? #ffffffd1 : #181524b8;
+    col := VerticalLayout {
+        padding: 24px; padding-left: 26px; padding-right: 26px;
+        Text { text: S.empty-title; color: S.text; font-size: 16px; font-weight: 700; horizontal-alignment: center; }
+        Rectangle { height: 8px; }
+        Text { text: S.empty-text; color: S.sub; font-size: 13px; line-height-factor: 1.16; horizontal-alignment: center; wrap: word-wrap; }
+        if S.empty-action != "": Rectangle { height: 16px; }
+        if S.empty-action != "": HorizontalLayout { alignment: center; Chip { text: S.empty-action; active: true; clicked => { S.empty-clicked(); } } }
+    }
+}
+
+// Search results, and the pages of albums, playlists, artists and the library.
+export component Page inherits Rectangle {
+    callback background-clicked();
+    property <bool> search: S.view == "search";
+    property <bool> artist: S.page-kind == "artist";
+    property <bool> root-page: S.page-kind == "library" || S.page-kind == "history" || S.page-kind == "settings" || S.page-kind == "stats";
+    property <length> title-size: clamp(S.win-w * 0.026, 22px, 32px);
+    property <length> meta-h: meta.preferred-height;
+    property <length> list-y: search ? 104px : artist ? 41px + (S.page-thumb ? 234px : 0px) + meta-h + 18px
+        : root-page ? 41px + title-size * 1.2 + 6px + (S.page-kind == "library" ? 38px : 0px)
+        : 41px + max(S.page-thumb ? 148px : 0px, meta-h) + 18px;
+    public function wheel(dy: length) { scroll.wheel(dy); }
+    public function jump(y: length) { scroll.jump(-y); }
+
+    whole := Enter {
+        y: self.dy; height: parent.height; rise: 10px; turn: S.turn;
+
+        if root.search: Rectangle {
+            Text { x: 0; y: 0; width: 100%; height: 27px; vertical-alignment: center; text: S.search-title; color: S.text; font-size: 20px; font-weight: 700; letter-spacing: 0.2px; overflow: elide; }
+            HorizontalLayout {
+                x: 0; y: 39px; height: 28px; spacing: 6px; alignment: start;
+                for c in [{ k: "all", t: "すべて" }, { k: "song", t: "曲" }, { k: "video", t: "ビデオ" }, { k: "album", t: "アルバム" }, { k: "artist", t: "アーティスト" }, { k: "playlist", t: "プレイリスト" }]:
+                    Chip { text: c.t; active: S.filter == c.k; clicked => { S.set-filter(c.k); } }
+            }
+            Text { x: 0; y: 77px; height: 16px; vertical-alignment: center; text: S.search-status; color: S.sub; font-size: 12.5px; }
+        }
+
+        if !root.search: Rectangle {
+            Text { x: 0; y: 0; width: 100%; height: 17px; vertical-alignment: center; text: S.page-status; color: S.sub; font-size: 12.5px; overflow: elide; }
+            if S.page-thumb: Rectangle {
+                x: 0; y: 41px; width: root.artist ? parent.width : 148px; height: root.artist ? 220px : 148px;
+                Rectangle { border-radius: root.artist ? 20px : 16px; background: #14121c; drop-shadow-color: #00000080; drop-shadow-offset-y: 14px; drop-shadow-blur: 36px; }
+                Rectangle { border-radius: root.artist ? 20px : 16px; background: #14121c; drop-shadow-color: S.accent.with-alpha(0.32); drop-shadow-offset-y: 18px; drop-shadow-blur: 44px; }
+                if S.page-ready && !root.artist: Image { x: 1px; y: 1px; width: 146px; height: 146px; source: S.page-art; image-fit: fill; }
+                if S.page-ready && root.artist: Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: 218px; clip: true; border-radius: 19px; Image { width: 100%; height: 100%; source: S.page-art; image-fit: cover; image-rendering: smooth; } }
+                Rectangle { border-radius: root.artist ? 20px : 16px; border-width: 1px; border-color: S.edge; }
+            }
+        }
+        if !root.search && S.page-kind == "library" && !S.page-loading && S.empty-action == "": HorizontalLayout {
+            x: 0; y: 41px + root.title-size * 1.2 + 6px; height: 28px; spacing: 6px; alignment: start;
+            for c in [{ k: "all", t: "すべて" }, { k: "playlist", t: "プレイリスト" }, { k: "album", t: "アルバム" }, { k: "artist", t: "アーティスト" }, { k: "song", t: "曲" }]:
+                Chip { text: c.t; active: S.chip == c.k; clicked => { S.set-chip(c.k); } }
+            Chip { text: "＋ 新規プレイリスト"; clicked => { S.new-list(false); } }
+        }
+        meta := VerticalLayout {
+            visible: !root.search;
+            property <bool> beside: S.page-thumb && !root.artist;
+            x: self.beside ? 166px : 0px;
+            y: 41px + (root.artist && S.page-thumb ? 234px : self.beside ? max(0px, (148px - self.preferred-height) / 2) : 0px);
+            width: parent.width - self.x;
+            alignment: start;
+            Rectangle {
+                height: root.title-size * 1.2;
+                Text { x: 0; y: -1px; width: 100%; height: 100%; vertical-alignment: center; text: S.page-title; color: S.text; font-size: root.title-size; font-weight: 700; overflow: elide; }
+            }
+            if !root.root-page: Text { preferred-height: 24px; max-height: 42px; min-height: 24px; vertical-alignment: bottom; text: S.page-sub; color: S.sub; font-size: 13.5px; wrap: word-wrap; overflow: elide; }
+            if !root.root-page: Rectangle { height: 12px; }
+            if !root.root-page && S.page-desc != "": Text { max-height: 42px; text: S.page-desc; color: S.sub; font-size: 13.5px; line-height-factor: 1.155; wrap: word-wrap; overflow: elide; }
+            if !root.root-page && S.page-desc != "": Rectangle { height: 12px; }
+            if S.page-playable || S.can-manage || S.can-save: HorizontalLayout {
+                spacing: 10px; alignment: start;
+                if S.page-playable: ActionButton { strong: true; text: "Play"; icon: @image-url("icons/playall.svg"); clicked => { S.play-page(false); } }
+                if S.page-playable: ActionButton { text: "Shuffle"; icon: @image-url("icons/shuffle.svg"); clicked => { S.play-page(true); } }
+                if S.can-manage: PlainButton { text: "管理"; clicked => { S.manage-list(); } }
+                if S.can-save: PlainButton { text: S.saved ? "✓ ライブラリに追加済み" : "＋ ライブラリに追加"; clicked => { S.save-list(); } }
+            }
+        }
+
+        scroll := Scroll {
+            y: root.list-y;
+            height: max(0px, parent.height - self.y);
+            content-h: body.preferred-height;
+            moved => { S.page-scroll = -self.offset; }
+            background-clicked => { root.background-clicked(); }
+            body := VerticalLayout {
+                x: 0; y: 0; width: root.width - 4px; alignment: start;
+                if S.page-kind == "settings" && !root.search: Settings { }
+                if S.page-kind == "stats" && !root.search: Stats { wide: root.width - 4px; }
+                for sec[i] in S.page-sections: SectionBlock {
+                    data: sec;
+                    where: 1;
+                    gap: root.search ? 25px : 20px;
+                    index: i;
+                    wide: root.width - 4px;
+                    offset: scroll.offset;
+                    view-h: scroll.height;
+                }
+            }
+        }
+        if S.page-loading: Skeleton { y: root.list-y; width: root.width - 4px; height: max(0px, parent.height - self.y); count: root.search ? 8 : 6; }
+        if S.empty-title != "": EmptyCard { width: min(520px, root.width); x: (root.width - self.width) / 2; y: root.list-y + 28px; }
+    }
+}

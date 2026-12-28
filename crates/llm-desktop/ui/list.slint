@@ -1,0 +1,355 @@
+import { S, Item, Part, Section, Enter } from "parts.slint";
+
+// A scrolling area. The wheel glides to its goal like in the versions before 0.3 (rate 16 per second).
+export component Scroll inherits Rectangle {
+    in property <length> content-h;
+    in property <length> bar-x: root.width - 4px;
+    in property <bool> bar: true;
+    in property <color> bar-color: S.light ? #221e2e38 : #ffffff33;
+    out property <length> offset: flick.content-y;
+    out property <bool> by-hand;
+    callback moved();
+    callback touched();
+    callback background-clicked();
+    property <length> goal;
+    property <length> at;
+    property <float> pace: 16;
+    property <bool> gliding;
+    property <duration> last;
+    clip: true;
+
+    public function reach(to: length, rate: float) {
+        if (!gliding) { at = flick.content-y; last = animation-tick(); }
+        goal = clamp(to, min(0px, flick.height - root.content-h), 0px);
+        pace = rate;
+        gliding = true;
+    }
+    public function wheel(dy: length) { reach((gliding ? goal : flick.content-y) + clamp(dy, -360px, 360px), 16); }
+    public function jump(to: length) { gliding = false; flick.content-y = clamp(to, min(0px, flick.height - root.content-h), 0px); }
+
+    Timer {
+        interval: 16ms;
+        running: root.gliding;
+        triggered => {
+            root.at += (root.goal - root.at) * (1 - exp(-root.pace * clamp((animation-tick() - root.last) / 1s, 0.001, 0.05)));
+            root.last = animation-tick();
+            if (abs(root.goal / 1px - root.at / 1px) < 0.5) { root.at = root.goal; root.gliding = false; }
+            flick.content-y = round(root.at / 1px) * 1px;
+        }
+    }
+    flick := Flickable {
+        mouse-drag-pan-enabled: false;
+        content-width: self.width;
+        content-height: max(root.content-h, self.height);
+        changed content-y => { root.moved(); }
+        TouchArea {
+            x: 0; y: 0; width: flick.width; height: flick.content-height;
+            clicked => { root.background-clicked(); }
+            scroll-event(e) => {
+                // Fine steps come from touchpads and move the page directly. A notch of the wheel
+                // arrives as 60px; how far it goes in the versions before 0.3 is not measured yet.
+                root.touched();
+                if (abs(e.delta-y / 1px) < 40 || e.modifiers.control || e.modifiers.shift) { return reject; }
+                root.wheel(e.delta-y * 2);
+                return accept;
+            }
+            @children
+        }
+    }
+    if root.bar && root.content-h > root.height + 1px: Rectangle {
+        x: root.bar-x; width: 4px;
+        Rectangle {
+            y: -flick.content-y / root.content-h * parent.height;
+            height: max(24px, parent.height * root.height / root.content-h);
+            border-radius: 2px;
+            background: root.bar-color;
+        }
+    }
+}
+
+export component SectionTitle inherits Rectangle {
+    in property <string> text;
+    height: 21px;
+    Rectangle { x: 0; y: 12.5px; width: 18px; height: 3px; border-radius: 1.5px; background: S.accent; drop-shadow-blur: 10px; drop-shadow-color: S.accent.with-alpha(0.8); }
+    Text { x: 28px; width: parent.width - 28px; height: 100%; vertical-alignment: center; text: root.text; color: S.text; font-size: 16px; font-weight: 700; letter-spacing: 0.64px; overflow: elide; }
+}
+
+// The line under a title. Artist and album in it open their pages.
+export component SubLine inherits Rectangle {
+    in property <Item> item;
+    in property <length> size: 12.5px;
+    height: 16px;
+    clip: true;
+    if item.parts.length == 0: Text { x: 0; width: 100%; height: 100%; vertical-alignment: center; text: root.item.sub; color: S.sub; font-size: root.size; overflow: elide; }
+    if item.parts.length > 0: HorizontalLayout {
+        x: 0; width: 100%; height: 100%; alignment: start;
+        for p[i] in root.item.parts: Rectangle {
+            property <bool> on: p.id != "" && link.has-hover;
+            min-width: 0px;
+            preferred-width: t.preferred-width;
+            t := Text { x: 0; width: 100%; height: 100%; vertical-alignment: center; text: p.text; color: parent.on ? S.accent : S.sub; font-size: root.size; overflow: elide; }
+            if self.on: Rectangle { x: 0; y: 15px; height: 1px; width: 100%; background: S.accent; }
+            link := TouchArea { enabled: p.id != ""; mouse-cursor: pointer; clicked => { S.open-part(p); } }
+        }
+    }
+}
+
+export component DotsButton inherits Rectangle {
+    in property <Item> item;
+    in property <int> index: -1;
+    in property <length> size: 34px;
+    in property <color> fill: transparent;
+    width: size; height: size; border-radius: size / 2;
+    background: t.has-hover ? (S.light ? S.mark : #ffffff24) : fill;
+    Image { width: 18px; height: 18px; source: @image-url("icons/dots.svg"); colorize: t.has-hover ? S.text : S.sub; }
+    t := TouchArea { mouse-cursor: pointer; clicked => { S.open-menu(root.item, root.index, root.absolute-position.x, root.absolute-position.y + root.height + 6px); } }
+}
+
+export component Picture inherits Rectangle {
+    in property <Item> item;
+    in property <length> rad: item.kind == "artist" ? 24px : item.kind == "video" ? 8px : 10px;
+    width: item.kind == "video" ? 88px : item.ready && item.kind != "artist" ? min(96px, 48px * item.img.width / max(item.img.height, 1)) : 48px;
+    height: 48px;
+    if !root.item.ready: Rectangle { border-radius: root.rad; background: S.light ? #221e2e0f : #ffffff0f; }
+    if root.item.ready: Image { width: 100%; height: 100%; source: root.item.img; image-fit: fill; }
+}
+
+export component SongRow inherits Rectangle {
+    in property <Item> item;
+    in property <int> index: -1;
+    property <bool> current: item.id != "" && item.id == S.id;
+    property <bool> hover: touch.has-hover;
+    property <length> text-y: (root.height - 38px) / 2;
+    height: 66px;
+    accessible-role: button;
+    accessible-label: item.title;
+    accessible-action-default => { S.open(item); }
+    property <length> shift: hover ? 3px : 0px;
+    animate shift { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    enter := Enter {
+        x: root.shift;
+        y: self.dy;
+        width: parent.width;
+        height: parent.height;
+        skip: !S.intro;
+        wait: root.index < 0 ? 1ms : min(root.index * 35ms, 400ms);
+        border-radius: 15px;
+        border-width: 1px;
+        border-color: root.current ? S.accent.with-alpha(0.45) : root.hover ? S.line : transparent;
+        background: root.current ? S.accent.with-alpha(0.16) : root.hover ? S.glass : transparent;
+        animate background, border-color { duration: 220ms; easing: ease; }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { S.open(root.item); }
+            pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { S.open-menu(root.item, -1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+            pic := Picture { x: 13px; y: 9px; item: root.item; visible: root.item.thumb; }
+            if root.item.thumb && root.hover: Rectangle {
+                x: 13px; y: 9px; width: pic.width; height: 48px; border-radius: pic.rad; background: #08080c85;
+                Image { width: 18px; height: 18px; source: @image-url("icons/play.svg"); colorize: white; }
+            }
+            if !root.item.thumb: Text { x: 13px; width: 48px; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: root.hover ? "▶" : root.index < 0 ? "♪" : root.index + 1; color: root.hover ? S.accent : S.sub; font-size: 13px; }
+            property <length> text-x: 26px + (root.item.thumb ? pic.width : 48px);
+            Text { x: parent.text-x; y: root.text-y; width: end.x - self.x - 13px; height: 20px; vertical-alignment: center; text: root.item.title; color: root.current ? (S.light ? S.accent.mix(#17131f, 0.45) : S.accent) : S.text; font-size: 15px; font-weight: 600; overflow: elide; }
+            SubLine { x: parent.text-x; y: root.text-y + 22px; width: end.x - self.x - 13px; item: root.item; }
+            end := Rectangle {
+                width: root.item.badge != "" ? badge.preferred-width + 18px : dur.preferred-width;
+                x: parent.width - 99px - self.width; height: 24px;
+                border-radius: 12px; border-width: root.item.badge != "" ? 1px : 0px;
+                border-color: S.accent.with-alpha(0.5);
+                background: root.item.badge != "" ? S.accent.with-alpha(0.14) : transparent;
+                dur := Text { height: 16px; vertical-alignment: center; text: root.item.badge != "" ? "" : root.item.dur; color: S.sub; font-size: 12.5px; }
+                badge := Text { x: 9px; height: 14px; vertical-alignment: center; text: root.item.badge; color: S.accent; font-size: 10px; letter-spacing: 1.2px; }
+            }
+            if root.current: Rectangle {
+                x: parent.width - 78px; width: 14px; height: 14px; clip: true;
+                for h[i] in S.eq: Rectangle { x: i * 5.5px; y: 14px * (1 - h); width: 3px; height: 14px; border-radius: 1.5px; background: S.accent; }
+            }
+            if root.hover: DotsButton { x: parent.width - 47px; item: root.item; }
+        }
+    }
+}
+
+// Rows of one height, of which only the ones near the window exist.
+export component RowList inherits Rectangle {
+    in property <[Item]> rows;
+    in property <int> cols: 1;
+    in property <length> row-h: 66px;
+    in property <bool> numbered;
+    // Where the list begins, seen from the top of the scrolling area, and how high that is.
+    in property <length> top;
+    in property <length> view-h;
+    callback want(int, int);
+    property <length> pitch: row-h + 4px;
+    property <length> col-w: (root.width - (cols - 1) * 30px) / cols;
+    property <int> lines: ceil(rows.length / cols);
+    property <int> room: ceil((view-h + 500px) / pitch) + 1;
+    property <int> first: clamp(floor((-top - 250px) / pitch), 0, max(0, lines - room));
+    property <int> count: min(room, lines) * cols;
+    property <int> ask: first + rows.length * 10000;
+    height: max(0px, lines * pitch - 4px);
+    init => { want(first * cols, count); }
+    changed ask => { want(first * cols, count); }
+    changed count => { want(first * cols, count); }
+    for n in root.count: SongRow {
+        property <int> i: root.first * root.cols + n;
+        visible: i < root.rows.length;
+        x: mod(n, root.cols) * (root.col-w + 30px);
+        y: floor(i / root.cols) * root.pitch;
+        width: root.col-w;
+        height: root.row-h;
+        item: root.rows[i];
+        index: root.numbered ? i : -1;
+    }
+}
+
+export component Card inherits VerticalLayout {
+    in property <Item> item;
+    in property <int> index;
+    in property <length> size;
+    property <bool> circle: item.kind == "artist";
+    width: size;
+    spacing: 8px;
+    alignment: start;
+    accessible-role: button;
+    accessible-label: item.title;
+    accessible-action-default => { S.open(item); }
+    property <length> lift: touch.has-hover ? -3px : 0px;
+    animate lift { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    Rectangle {
+        width: root.size;
+        height: root.size;
+        touch := TouchArea {
+            y: 0; height: parent.height + 45px; mouse-cursor: pointer;
+            clicked => { S.open(root.item); }
+            pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { S.open-menu(root.item, -1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+            enter := Enter {
+                y: self.dy + root.lift;
+                height: root.size;
+                time: 500ms;
+                wait: min(root.index * 40ms, 480ms);
+                skip: !S.intro;
+                border-radius: root.circle ? root.size / 2 : 16px;
+                background: #14121c;
+                drop-shadow-color: touch.has-hover ? #0000008c : #00000057;
+                drop-shadow-offset-y: touch.has-hover ? 18px : 10px;
+                drop-shadow-blur: touch.has-hover ? 44px : 24px;
+                if root.item.ready: Image { x: round(parent.absolute-position.x / 1px) * 1px - parent.absolute-position.x + 1px; y: round(parent.absolute-position.y / 1px) * 1px - parent.absolute-position.y + 1px; width: round(root.size / 1px) * 1px - 2px; height: self.width; source: root.item.img; image-fit: fill; }
+                Rectangle { border-radius: parent.border-radius; border-width: 1px; border-color: S.edge; background: root.item.ready ? transparent : root.item.thumb ? #ffffff0f : S.accent.with-alpha(0.18); }
+                if !root.item.thumb: Text { text: root.item.dur; color: S.accent; font-size: 34px; }
+                if touch.has-hover: DotsButton { x: parent.width - 42px; y: 8px; item: root.item; fill: #0a09108c; }
+            }
+        }
+    }
+    Text { min-height: 18.9px; max-height: 37.8px; vertical-alignment: center; text: root.item.title; color: root.item.id == S.id ? S.accent : S.text; font-size: 14px; font-weight: 600; wrap: word-wrap; overflow: elide; opacity: enter.t; }
+    Text { height: 16px; vertical-alignment: center; text: root.item.sub; color: S.sub; font-size: 12px; overflow: elide; opacity: enter.t; }
+}
+
+component RoundButton inherits Rectangle {
+    in property <string> text;
+    callback clicked <=> t.clicked;
+    width: 30px; height: 30px; border-radius: 15px; border-width: 1px; border-color: S.line;
+    background: t.has-hover ? (S.light ? S.mark : #ffffff24) : S.glass;
+    animate background { duration: 250ms; easing: ease; }
+    Text { y: 5px; height: 20px; vertical-alignment: center; text: root.text; color: S.text; font-size: 15px; }
+    t := TouchArea { mouse-cursor: pointer; }
+}
+
+export component SectionBlock inherits VerticalLayout {
+    in property <Section> data;
+    in property <int> where;
+    in property <int> index;
+    in property <length> wide;
+    in property <int> row-cols: 1;
+    // Offset of the page and height of the window onto it.
+    in property <length> offset;
+    in property <length> view-h;
+    property <length> top: self.y + offset;
+    property <bool> near: top < view-h + 500px;
+    property <int> card-cols: max(1, floor((wide + 18px) / 176px));
+    property <length> card-w: (wide - (card-cols - 1) * 18px) / card-cols;
+    // Cards of a long grid follow as the page is scrolled.
+    property <int> shown: 36;
+    property <bool> grow: data.cards.length > shown && top + self.height < view-h + 600px;
+    changed grow => { if (grow) { shown += 40; ask-cards(); } }
+    function ask-cards() { if (near && data.cards.length > 0) { S.want-items(where, index, true, 0, data.carousel ? data.cards.length : shown); } }
+    init => { ask-cards(); }
+    changed near => { ask-cards(); }
+    in property <length> gap: 20px;
+    padding-bottom: gap;
+    if data.title != "" || (data.carousel && data.cards.length > 0): VerticalLayout {
+        padding-bottom: 9px;
+        Rectangle {
+            height: root.data.carousel && root.data.cards.length > 0 ? 30px : 21px;
+            SectionTitle { x: 0; width: parent.width - 80px; text: root.data.title; }
+            if root.data.carousel && root.data.cards.length > 0: RoundButton { x: parent.width - 66px; text: "‹"; clicked => { root.page(-1); } }
+            if root.data.carousel && root.data.cards.length > 0: RoundButton { x: parent.width - 30px; text: "›"; clicked => { root.page(1); } }
+        }
+    }
+    property <length> goal;
+    function page(dir: int) {
+        // 560px further, and on to the edge of a card.
+        goal = clamp(round((goal + dir * 560px) / 190px) * 190px, 0px, max(0px, data.cards.length * 190px - 18px - wide));
+    }
+    if data.cards.length > 0 && data.carousel: Rectangle {
+        height: 230.9px;
+        property <length> at: root.goal;
+        animate at { duration: 380ms; easing: ease-in-out; }
+        changed at => { strip.content-x = -at; }
+        strip := Flickable {
+            mouse-drag-pan-enabled: false;
+            content-height: self.height;
+            content-width: max(self.width, row.preferred-width);
+            row := HorizontalLayout {
+                x: 0; y: 0; spacing: 18px; alignment: start;
+                for c[i] in root.data.cards: Card { index: i; item: c; size: 172px; }
+            }
+        }
+        if strip.content-width > strip.width: Rectangle {
+            y: parent.height - 4px; height: 4px;
+            Rectangle { x: -strip.content-x / strip.content-width * parent.width; width: parent.width * strip.width / strip.content-width; border-radius: 2px; background: S.light ? #221e2e38 : #ffffff2e; }
+        }
+    }
+    if data.cards.length > 0 && !data.carousel: VerticalLayout {
+        padding-bottom: 6px;
+        spacing: 18px;
+        property <int> n: min(root.shown, root.data.cards.length);
+        for r in ceil(self.n / root.card-cols): HorizontalLayout {
+            spacing: 18px;
+            alignment: start;
+            for c in min(root.card-cols, root.data.cards.length - r * root.card-cols): Card {
+                index: r * root.card-cols + c;
+                item: root.data.cards[r * root.card-cols + c];
+                size: root.card-w;
+            }
+        }
+    }
+    if data.rows.length > 0: list := RowList {
+        rows: root.data.rows;
+        cols: root.row-cols;
+        row-h: root.data.thumbs ? 66px : 56px;
+        numbered: root.data.numbered;
+        top: root.top + self.y;
+        view-h: root.view-h;
+        want(first, count) => { S.want-items(root.where, root.index, false, first, count); }
+    }
+}
+
+// Grey stripes with a light passing over them, while a list is on its way.
+export component Bone inherits Rectangle {
+    property <color> dim: S.light ? #221e2e0f : #ffffff12;
+    property <float> p: mod(animation-tick(), 1.5s) / 1.5s * 180 - 40;
+    background: @linear-gradient(100deg, root.dim 0%, root.dim clamp(root.p - 14, 0.1, 99.7) * 1%, S.light ? #221e2e1f : #ffffff2b clamp(root.p, 0.2, 99.8) * 1%, root.dim clamp(root.p + 14, 0.3, 99.9) * 1%, root.dim 100%);
+    border-radius: self.height / 2;
+}
+
+export component Skeleton inherits VerticalLayout {
+    in property <int> count: 6;
+    alignment: start;
+    property <[float]> widths: [0.88, 0.62, 0.74, 0.50, 0.81, 0.66, 0.58, 0.77];
+    for i in count: Rectangle {
+        height: 66px;
+        Bone { x: 10px; y: 9px; width: 48px; height: 48px; border-radius: 10px; }
+        Bone { x: 72px; y: 18px; width: (parent.width - 82px) * root.widths[mod(i, 8)]; height: 12px; }
+        Bone { x: 72px; y: 39px; width: (parent.width - 82px) * max(0.34, root.widths[mod(i + 3, 8)] - 0.18); height: 10px; }
+    }
+}

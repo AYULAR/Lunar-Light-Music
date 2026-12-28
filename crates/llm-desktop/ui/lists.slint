@@ -1,0 +1,173 @@
+// The windows for the account's own playlists, and their list in the sidebar.
+import { S, Item, Enter } from "parts.slint";
+import { Scroll } from "list.slint";
+import { Select } from "settings.slint";
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <int> look; // 0 plain, 1 main, 2 danger
+    in property <bool> enabled: true;
+    callback clicked <=> t.clicked;
+    width: label.preferred-width + 34px; height: 38px;
+    opacity: enabled ? 1 : 0.45;
+    accessible-role: button; accessible-label: text;
+    accessible-action-default => { if (root.enabled) { t.clicked(); } }
+    Rectangle {
+        border-radius: 19px; border-width: 1px;
+        border-color: root.look == 1 ? transparent : root.look == 2 ? (S.light ? #dc262659 : #ff545473) : S.line;
+        background: root.look == 1 ? S.accent : root.look == 2 ? (S.light ? #dc26261a : #ff545429) : S.light ? S.mark : #ffffff1a;
+    }
+    label := Text { text: root.text; color: root.look == 1 ? #14101d : root.look == 2 ? (S.light ? #b91c1c : #ff9a9a) : S.text; font-size: 13.5px; font-weight: root.look == 1 ? 700 : 400; }
+    t := TouchArea { mouse-cursor: pointer; enabled: root.enabled; }
+}
+
+component Label inherits Text { height: 16px; vertical-alignment: center; color: S.sub; font-size: 12.5px; }
+
+component Entry inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> hint;
+    in property <string> label;
+    in property <bool> lines;
+    in property <bool> first;
+    callback done();
+    height: lines ? 64px : 41px;
+    Rectangle { border-radius: 12px; border-width: 1px; border-color: S.line; background: S.light ? #221e2e0d : #ffffff14; }
+    if input.has-focus: Rectangle { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; border-radius: 16px; border-width: 2px; border-color: S.accent; }
+    if input.text == "" && input.preedit-text == "": Text { x: 13px; y: root.lines ? 11px : 0px; width: parent.width - 26px; height: root.lines ? 19px : 41px; vertical-alignment: center; text: root.hint; color: #757575; font-size: 14px; overflow: clip; }
+    TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
+    area := Rectangle {
+        x: 13px; y: 11px; width: parent.width - 26px; height: parent.height - 22px; clip: true;
+        input := TextInput {
+            y: root.lines ? min(0px, max(parent.height - self.height, area.top)) : 0px;
+            width: 100%; height: root.lines ? max(parent.height, self.preferred-height) : 19px;
+            single-line: !root.lines; wrap: root.lines ? TextWrap.word-wrap : TextWrap.no-wrap; vertical-alignment: root.lines ? TextVerticalAlignment.top : TextVerticalAlignment.center;
+            color: S.text; font-size: 14px; selection-background-color: S.accent.with-alpha(0.5); selection-foreground-color: white;
+            accessible-label: root.label;
+            accepted => { root.done(); }
+            // Keeps the line being written in sight.
+            cursor-position-changed(at) => {
+                if (at.y + area.top < 0px) { area.top = -at.y; }
+                if (at.y + 19px + area.top > area.height) { area.top = area.height - at.y - 19px; }
+            }
+            key-pressed(e) => {
+                if (e.text == Key.Escape) { if (S.choice-for != "") { S.close-choice(); } else { S.modal = ""; } return accept; }
+                return reject;
+            }
+            init => { if (root.first) { self.focus(); } }
+        }
+        property <length> top;
+    }
+}
+
+// A window in the middle, over everything else.
+export component Sheet inherits Rectangle {
+    in property <string> title;
+    in property <length> tall;
+    in property <length> widest: 460px;
+    /// How far the contents are scrolled.
+    out property <length> gone: -scroll.offset;
+    out property <length> box-w: min(root.widest, S.win-w * 0.92);
+    out property <length> inner: box-w - 46px;
+    if S.modal-back.width > 0: Image { width: 100%; height: 100%; source: S.modal-back; image-fit: fill; image-rendering: smooth; opacity: S.modal-back-t; }
+    Rectangle { background: #05040a8c; }
+    TouchArea { clicked => { S.modal = ""; } }
+    Enter {
+        rise: 8px; time: 220ms;
+        width: root.box-w;
+        height: min(root.tall, S.win-h * 0.84);
+        y: (parent.height - self.height) / 2 + self.dy;
+        border-radius: 22px; background: S.flat ? (S.light ? #ffffff : #191827) : S.light ? #fffffff7 : #141220f5;
+        drop-shadow-color: S.light ? #221e2e47 : #000000a6; drop-shadow-offset-y: 30px; drop-shadow-blur: 80px;
+        TouchArea { }
+        scroll := Scroll {
+            x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; border-radius: 21px;
+            content-h: root.tall - 2px; bar: root.tall > parent.height;
+            Rectangle {
+                x: -1px; y: -1px; width: parent.width + 2px; height: root.tall;
+                Text { x: 23px; y: 32px; height: 22px; vertical-alignment: center; text: root.title; color: S.text; font-size: 17px; font-weight: 700; }
+                Rectangle {
+                    x: parent.width - 67px; y: 21px; width: 44px; height: 44px; border-radius: 22px;
+                    background: xt.has-hover ? (S.light ? S.mark : #ffffff1f) : transparent;
+                    accessible-role: button; accessible-label: "閉じる"; accessible-action-default => { S.modal = ""; }
+                    Image { width: 21px; height: 21px; source: @image-url("icons/close.svg"); colorize: S.text; }
+                    xt := TouchArea { mouse-cursor: pointer; clicked => { S.modal = ""; } }
+                }
+                @children
+            }
+        }
+        Rectangle { border-radius: 22px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px; }
+    }
+}
+
+export component ListModal inherits Sheet {
+    property <bool> pick: S.modal == "pick";
+    property <bool> new: S.modal == "new";
+    property <length> list-h: S.picks.length > 0 ? S.picks.length * 60px : 43px;
+    title: new ? "新しいプレイリスト" : pick ? "プレイリストに追加" : "プレイリストを管理";
+    // Everything in it, from the top edge of the window.
+    tall: pick ? (S.form-loading ? 147px : 73px + list-h + 16px + 38px + 21px) : new ? 427px : 416px;
+
+    if !root.pick: Rectangle {
+        Label { x: 23px; y: 73px; text: "名前"; }
+        Entry { x: 23px; y: 94px; width: root.inner; label: "名前"; hint: root.new ? "プレイリスト名" : ""; first: root.new; text <=> S.form-name; done => { if (!S.form-busy) { S.form-go(); } } }
+        Label { x: 23px; y: 145px; text: "説明"; }
+        Entry { x: 23px; y: 166px; width: root.inner; label: "説明"; hint: "説明（任意・プレイリストページに表示されます）"; lines: true; text <=> S.form-desc; }
+        if root.new: Label { x: 23px; y: 244px; text: "公開設定"; }
+        if root.new: Select { x: 23px; y: 265px; cell: { id: "privacy", text: S.form-privacy, w: 320px }; }
+        Text { x: 23px; y: root.new ? 321px : 256px; width: root.inner; height: root.new ? 40px : 40px; text: S.form-note; color: S.form-bad ? (S.light ? #b91c1c : #ff9a9a) : S.sub; font-size: 12.5px; wrap: word-wrap; overflow: elide; }
+        go := Button { x: root.box-w - 23px - self.width; y: root.new ? 368px : 303px; text: root.new ? "作成" : "保存"; look: 1; enabled: !S.form-busy; clicked => { S.form-go(); } }
+        Button { x: go.x - 8px - self.width; y: go.y; text: root.new ? "キャンセル" : "閉じる"; clicked => { S.modal = ""; } }
+        if !root.new: Button { x: root.box-w - 23px - self.width; y: 357px; look: 2; enabled: !S.form-busy; text: S.form-armed ? "本当に削除しますか？（もう一度クリック）" : "このプレイリストを削除"; clicked => { S.form-delete(); } }
+    }
+
+    if root.pick && (S.form-loading || S.picks.length == 0): Text { x: 23px; y: 85px; width: root.inner; height: 36px; text: S.form-loading ? "読み込み中…" : S.form-note; color: S.form-bad ? (S.light ? #b91c1c : #ff9a9a) : S.sub; font-size: 12.5px; wrap: word-wrap; overflow: elide; }
+    if root.pick && !S.form-loading: Rectangle {
+        for it[i] in S.picks: Rectangle {
+            x: 23px; y: 73px + i * 60px; width: root.inner; height: 60px; border-radius: 12px; opacity: S.form-busy ? 0.6 : 1;
+            background: pt.has-hover ? (S.light ? S.mark : #ffffff1a) : transparent;
+            accessible-role: button; accessible-label: it.title; accessible-action-default => { S.pick-list(i); }
+            if it.thumb: Rectangle { x: 10px; y: 8px; width: 44px; height: 44px; border-radius: 8px; background: #ffffff14; if it.ready: Image { width: 100%; height: 100%; source: it.img; } }
+            Text { x: it.thumb ? 66px : 10px; width: parent.width - self.x - 10px; height: 100%; vertical-alignment: center; text: it.title; color: S.text; font-size: 14px; overflow: elide; }
+            pt := TouchArea { mouse-cursor: pointer; enabled: !S.form-busy; clicked => { S.pick-list(i); } }
+        }
+        no := Button { x: root.box-w - 23px - self.width; y: 73px + root.list-h + 16px; text: "キャンセル"; clicked => { S.modal = ""; } }
+        Button { x: no.x - 8px - self.width; y: no.y; text: "新しいプレイリストを作成"; clicked => { S.new-list(true); } }
+    }
+}
+
+export component SideLists inherits Rectangle {
+    property <bool> narrow: S.side < 100px;
+    property <length> head: narrow ? 79px : 23px;
+    Rectangle {
+        height: root.head; y: 0;
+        TouchArea { mouse-cursor: pointer; clicked => { S.fold-lists(); } }
+        Text { x: 10px; y: 0; height: 14px; vertical-alignment: center; text: S.lists-folded ? "▸" : "▾"; color: S.sub; font-size: 10px; }
+        if !root.narrow: Text { x: 25.5px; y: 0; height: 14px; vertical-alignment: center; text: "プレイリスト"; color: S.sub; font-size: 10.5px; letter-spacing: 1.89px; }
+        if root.narrow: Text { x: 25.5px; y: 0; height: 14px; vertical-alignment: center; text: "プ"; color: S.sub; font-size: 10.5px; }
+        if root.narrow: Text { x: 10px; y: 14px; text: "レイ\nリス\nト"; color: S.sub; font-size: 10.5px; letter-spacing: 1.89px; }
+        Rectangle {
+            x: root.narrow ? 15px : parent.width - 32px; y: root.narrow ? 57px : 0px; width: 22px; height: 22px; border-radius: 11px;
+            background: at.has-hover ? S.accent.with-alpha(0.4) : S.light ? S.mark : #ffffff1a;
+            accessible-role: button; accessible-label: "新しいプレイリスト"; accessible-action-default => { S.new-list(false); }
+            Rectangle { width: 8px; height: 1px; background: S.text; }
+            Rectangle { width: 1px; height: 8px; background: S.text; }
+            at := TouchArea { mouse-cursor: pointer; clicked => { S.new-list(false); } }
+        }
+    }
+    if !S.lists-folded: Scroll {
+        y: root.head; width: 100%; height: max(0px, parent.height - self.y);
+        content-h: S.lists.length * 48px; bar: false;
+        for it[i] in S.lists: Rectangle {
+            x: 0; y: i * 48px; width: root.width; height: 48px; border-radius: 11px;
+            background: t.has-hover ? (S.light ? S.mark : #ffffff17) : transparent;
+            accessible-role: button; accessible-label: it.title; accessible-action-default => { S.open-list(i); }
+            Rectangle {
+                x: 8px; y: 6px; width: 36px; height: 36px; border-radius: 8px; background: it.thumb ? #ffffff12 : S.accent.with-alpha(0.22);
+                if it.ready: Image { width: 100%; height: 100%; source: it.img; }
+                if !it.thumb: Text { text: "♪"; color: S.accent; font-size: 15px; }
+            }
+            if !root.narrow: Text { x: 55px; width: parent.width - 63px; height: 100%; vertical-alignment: center; text: it.title; color: S.text; font-size: 13px; overflow: elide; }
+            t := TouchArea { mouse-cursor: pointer; clicked => { S.open-list(i); } }
+        }
+    }
+}

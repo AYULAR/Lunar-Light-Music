@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Lunar Light Music",
+  "identifier": "com.ayular.lunar-light-music",
+  "build": {},
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "resources": [
+      "resources/yt-dlp/*"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "externalBin": [
+      "bin/lunar-login"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/AYULAR/Lunar-Light-Music/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ5MzIwMzI2MkIwNDEwNUMKUldSY0VBUXJKZ015U1lzYzd4UlJKVTlrMStkVjh5RUZORkhmVk5SME55UXI2RzNvVHVOL2N1U1EK"
+    }
+  },
+  "mainBinaryName": "lunar-light-music-tauri"
+}
