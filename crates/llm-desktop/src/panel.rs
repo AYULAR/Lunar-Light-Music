@@ -175,8 +175,25 @@ impl App {
     }
 
     pub fn queue_clear(self: &Rc<Self>) {
-        self.queue.borrow_mut().clear_upcoming();
+        let gone = self.queue.borrow_mut().clear_upcoming();
         self.queue_changed(None);
+        if gone.is_empty() {
+            return;
+        }
+        self.finish_drop();
+        self.toast("キューの曲を削除しました", &format!("{}曲", gone.len()), "");
+        self.offer_undo(gone);
+    }
+
+    /// Puts back what was cleared last. False when nothing was.
+    pub fn undo_clear(self: &Rc<Self>) -> bool {
+        let gone = std::mem::take(&mut *self.cleared.borrow_mut());
+        if gone.is_empty() {
+            return false;
+        }
+        self.queue.borrow_mut().put_back(gone);
+        self.queue_changed(None);
+        true
     }
 
     // ---- lyrics ----

@@ -162,6 +162,8 @@ struct App {
     toast_turn: Cell<u64>,
     toast_timer: Timer,
     queue_list: RefCell<Option<String>>,
+    /// Taken out of the queue at once, as long as that can be undone.
+    cleared: RefCell<Vec<Track>>,
     queue_items: Rc<VecModel<Item>>,
     lyrics: RefCell<panel::Lyrics>,
     lyric_lines: Rc<VecModel<LyricLine>>,
@@ -2440,6 +2442,7 @@ fn main() {
         toast_turn: Cell::new(0),
         toast_timer: Timer::default(),
         queue_list: RefCell::new(None),
+        cleared: RefCell::default(),
         queue_items: Rc::new(VecModel::default()),
         lyrics: RefCell::default(),
         lyric_lines: Rc::new(VecModel::default()),

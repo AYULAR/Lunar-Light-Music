@@ -437,16 +437,31 @@ impl App {
             text(song, "title"),
             text(song, "thumbnail"),
         );
+        self.offer_undo(vec![]);
+    }
+
+    /// The message that is shown gets a button to take back a removal: these songs of
+    /// the queue, or without any the one from a playlist.
+    pub fn offer_undo(self: &Rc<Self>, cleared: Vec<llm_core::Track>) {
+        *self.cleared.borrow_mut() = cleared;
         self.s().set_toast_undo(true);
         let me = self.clone();
-        self.drop_timer
-            .start(TimerMode::SingleShot, UNDO, move || me.finish_drop());
+        self.drop_timer.start(TimerMode::SingleShot, UNDO, move || {
+            me.cleared.borrow_mut().clear();
+            me.finish_drop();
+            if me.s().get_toast_undo() {
+                me.s().set_toast_open(false);
+            }
+        });
     }
 
     /// Puts back what was taken off the screen last.
     pub fn undo_drop(self: &Rc<Self>) {
         self.drop_timer.stop();
         self.s().set_toast_open(false);
+        if self.undo_clear() {
+            return;
+        }
         let Some(d) = self.lists.borrow_mut().dropping.take() else {
             return;
         };

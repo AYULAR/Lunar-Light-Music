@@ -636,14 +636,17 @@ impl QueueState {
     }
 
     /// Clears all upcoming tracks while keeping the currently playing track (and history before it).
-    pub fn clear_upcoming(&mut self) {
-        if let Some(cur) = self.current_index {
-            if cur < self.items.len() {
-                self.items.truncate(cur + 1);
-            }
-        } else {
-            self.items.clear();
-        }
+    /// Returns what was taken out.
+    pub fn clear_upcoming(&mut self) -> Vec<Track> {
+        let keep = self.current_index.map_or(0, |cur| cur + 1);
+        self.items.split_off(keep.min(self.items.len()))
+    }
+
+    /// Puts songs back right behind the current one.
+    pub fn put_back(&mut self, tracks: Vec<Track>) {
+        let at = self.current_index.map_or(0, |cur| cur + 1);
+        let at = at.min(self.items.len());
+        self.items.splice(at..at, tracks);
     }
 
     /// Clears the entire queue and resets `current_index`.
@@ -1451,8 +1454,15 @@ mod tests {
 
         // clear_upcoming keeps current
         q.enqueue_end(dummy_track("d"));
-        q.clear_upcoming();
+        q.enqueue_end(dummy_track("e"));
+        let gone = q.clear_upcoming();
         assert_eq!(q.items.len(), 1);
+
+        // Taken back, they come before what was lined up meanwhile.
+        q.enqueue_end(dummy_track("new"));
+        q.put_back(gone);
+        let ids: Vec<_> = q.items.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["c", "d", "e", "new"]);
     }
 
     #[test]
