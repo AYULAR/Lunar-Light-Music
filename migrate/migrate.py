@@ -95,6 +95,20 @@ try:
 except subprocess.TimeoutExpired as e:
     shot("3-hangs"); check("starts again and ends by itself", False, str((e.stderr or b"")[-2000:]))
 kept("after the restart")
+# The new app must be able to update itself as well: to the same file, called a later version.
+later = json.load(open(serve / "latest.json")); later["version"] = "9.9.9"; json.dump(later, open(serve / "later.json", "w"))
+mark = len(seen); stamp = exe.stat().st_mtime_ns
+p2 = subprocess.Popen(start + ["--script", "8000 set update-get; 60000 log; 100 set update-restart"], stdout=subprocess.DEVNULL, stderr=open(f"{out}/again.log", "wb"), cwd=str(HOME), env=dict(env, LUNAR_UPDATE_URL="http://127.0.0.1:8123/later.json"))
+time.sleep(60); shot("4-downloading"); time.sleep(50); now = running(); say("after its own update:", now, seen[mark:])
+check("the new app downloads", any("new.bin" in x for x in seen[mark:]))
+check("the program file is new", exe.stat().st_mtime_ns != stamp or OS == "Windows")
+check("the first one has ended", p2.poll() is not None, str(p2.poll()))
+check("another one runs", bool(now) and not any(l.split()[0] == str(p2.pid) for l in now))
+shot("5-updated-itself"); kept("after its own update")
+say(re.sub("(?m)^.*(ALSA|recovery attempt).*\n", "", open(f"{out}/again.log", "rb").read().decode("utf-8", "replace"))[-1500:])
+if OS == "Windows": subprocess.run(["taskkill", "/IM", "lunar-light-music-tauri.exe", "/F"])
+else: subprocess.run(["pkill", "-f", "lunar-light-music-tauri"])
+time.sleep(2)
 log.close(); say("\n".join(l for l in open(f"{out}/app.log", "rb").read().decode("utf-8", "replace").splitlines() if not re.search("ALSA|recovery attempt", l))[-4000:])
 shutil.rmtree(serve)
 say("failed:", failed); sys.exit(bool(failed))
