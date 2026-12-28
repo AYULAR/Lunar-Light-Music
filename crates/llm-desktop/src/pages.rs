@@ -1599,13 +1599,8 @@ impl App {
                 self.toast("キューに追加しました", title, pic);
             }
             Act::Front => {
-                let mut q = self.queue.borrow_mut();
-                let to = q
-                    .current_index
-                    .map_or(0, |c| (c + 1).min(q.items.len().saturating_sub(1)));
-                q.move_item(at.unwrap_or(0), to);
-                drop(q);
-                self.queue_changed(Some(to));
+                let to = self.queue.borrow_mut().move_next(at.unwrap_or(0));
+                self.queue_changed(to);
             }
             Act::Remove => self.queue_remove(at.unwrap_or(usize::MAX)),
             Act::Download => self.download_value(&v),

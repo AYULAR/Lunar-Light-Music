@@ -345,6 +345,8 @@ pub struct QueueState {
     heard: std::collections::HashSet<String>,
     /// The song shuffle has settled on next, so that it can be loaded ahead.
     picked: Option<String>,
+    /// Songs put next by hand, the first one first. In shuffle, too, they come before the others.
+    promised: Vec<String>,
     /// The current song as of the last look, to notice jumps made from outside.
     seen: Option<String>,
 }
@@ -413,6 +415,25 @@ impl QueueState {
         self.heard.clear();
         self.heard.extend(self.current_id());
         self.picked = None;
+        self.promised.clear();
+    }
+
+    /// Lets shuffle play this song before the others, even if it was heard already.
+    fn promise(&mut self, id: String) {
+        if self.shuffle {
+            self.heard.remove(&id);
+            self.promised.retain(|p| *p != id);
+            self.promised.insert(0, id);
+        }
+    }
+
+    /// Finds a song other than the current one, rather behind it than before it.
+    fn other_position_of(&self, id: &str) -> Option<usize> {
+        let behind = self.current_index.map_or(0, |i| i + 1);
+        let is = |i: &usize| self.items[*i].id == id;
+        (behind..self.items.len())
+            .find(is)
+            .or_else(|| (0..behind.saturating_sub(1).min(self.items.len())).find(is))
     }
 
     /// Records the current song if it changed since the last look.
@@ -428,6 +449,7 @@ impl QueueState {
             }
         }
         if let Some(cur) = cur {
+            self.promised.retain(|p| *p != cur);
             if self.picked.as_deref() == Some(cur.as_str()) {
                 self.picked = None;
             }
@@ -444,6 +466,13 @@ impl QueueState {
     /// The index shuffle plays next: every song once, in random order.
     fn shuffle_next_index(&mut self) -> Option<usize> {
         let cur = self.current_index;
+        while let Some(id) = self.promised.first() {
+            if let Some(idx) = self.other_position_of(id) {
+                return Some(idx);
+            }
+            // It was taken out of the queue.
+            self.promised.remove(0);
+        }
         if let Some(idx) = self.picked.as_ref().and_then(|id| self.position_of(id)) {
             if Some(idx) != cur {
                 return Some(idx);
@@ -517,8 +546,26 @@ impl QueueState {
             Some(i) if i < self.items.len() => i + 1,
             _ => 0,
         };
+        self.promise(track.id.clone());
         self.items.insert(insert_idx, track);
         insert_idx
+    }
+
+    /// Moves the song at `from` right behind the current one and returns its new place.
+    pub fn move_next(&mut self, from: usize) -> Option<usize> {
+        let id = self.items.get(from)?.id.clone();
+        if self.current_index == Some(from) {
+            return None;
+        }
+        let to = match self.current_index {
+            // Taking it out from before the current song moves that one up.
+            Some(cur) if from < cur => cur,
+            Some(cur) => (cur + 1).min(self.items.len() - 1),
+            None => 0,
+        };
+        self.move_item(from, to);
+        self.promise(id);
+        Some(to)
     }
 
     /// Appends `track` to the end of the queue.
@@ -654,6 +701,9 @@ impl QueueState {
         if self.shuffle && len > 1 {
             let idx = self.shuffle_next_index()?;
             self.current_index = Some(idx);
+            // The same song once more is no change, but the promise is kept.
+            let id = self.current_id();
+            self.promised.retain(|p| Some(p) != id.as_ref());
             self.note_current();
             return self.current();
         }
@@ -1526,6 +1576,51 @@ mod tests {
             let before = q.current().unwrap().id.clone();
             assert_ne!(q.advance_next().unwrap().id, before);
         }
+    }
+
+    #[test]
+    fn next_is_next_in_shuffle_too() {
+        let track = |id: &str| Track {
+            id: id.into(),
+            ..queue_of(1).items[0].clone()
+        };
+        let mut q = queue_of(30);
+        q.set_shuffle(true);
+        // Shuffle had already settled on another one.
+        q.peek_next();
+        q.play_next(track("x"));
+        q.play_next(track("y"));
+        assert_eq!(q.peek_next().unwrap().id, "y");
+        assert_eq!(q.advance_next().unwrap().id, "y");
+        assert_eq!(q.advance_next().unwrap().id, "x");
+        // One of the queue moved up, and one that was heard already.
+        let far = q.position_of("t20").unwrap();
+        assert_eq!(q.move_next(far), q.current_index.map(|i| i + 1));
+        assert_eq!(q.advance_next().unwrap().id, "t20");
+        let before = q.position_of("t0").unwrap();
+        q.move_next(before);
+        assert_eq!(q.current().unwrap().id, "t20");
+        assert_eq!(q.items[q.current_index.unwrap() + 1].id, "t0");
+        assert_eq!(q.advance_next().unwrap().id, "t0");
+        // The song that plays, once more: the other row, and only once.
+        q.play_next(track("t0"));
+        let now = q.current_index;
+        assert_eq!(q.advance_next().unwrap().id, "t0");
+        assert_ne!(q.current_index, now);
+        assert_ne!(q.advance_next().unwrap().id, "t0");
+        // Taken out again it is not waited for, and a new round forgets it.
+        let at = q.play_next(track("z"));
+        q.remove(at);
+        assert_ne!(q.peek_next().unwrap().id, "z");
+        q.play_next(track("z"));
+        q.restart_shuffle();
+        assert!(q.promised.is_empty());
+        // Everything is still heard, each song once.
+        let mut left = std::collections::HashSet::new();
+        while let Some(t) = q.advance_next() {
+            assert!(left.insert(t.id.clone()));
+        }
+        assert!(left.len() >= 30);
     }
 
     #[test]
