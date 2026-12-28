@@ -1564,6 +1564,9 @@ impl App {
             ($f:ident, |$me:ident $(, $a:ident)*| $body:expr) => {{ let $me = self.clone(); s.$f(move |$($a),*| $body); }};
         }
         on!(on_open, |me, item| me.open(item));
+        on!(on_play_card, |me, item| if let Some(v) = me.known(&item) {
+            me.play_card(&v, false)
+        });
         on!(on_rest, |me, item, on| me.rest_on(&item, on));
         on!(on_toggle, |me| me.toggle());
         on!(on_next, |me| me.step_queue(true));

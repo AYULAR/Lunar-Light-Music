@@ -90,6 +90,8 @@ pub struct Pages {
     rests: String,
     /// Pages on their way before they were opened.
     ahead: Vec<String>,
+    /// The list to play once its page is here, mixed or not, and what `radio` was then.
+    wanted: Option<(String, bool, u64)>,
     /// What is on screen.
     pub shown: Value,
     last_query: String,
@@ -129,6 +131,7 @@ impl Default for Pages {
             dropped: 0,
             rests: String::new(),
             ahead: vec![],
+            wanted: None,
             shown: Value::Null,
             last_query: String::new(),
         }
@@ -139,6 +142,7 @@ impl Default for Pages {
 pub enum Act {
     Compare,
     Play,
+    PlayList(bool),
     Radio,
     Next,
     Enqueue,
@@ -715,6 +719,7 @@ impl App {
                     p.ahead.retain(|k| *k != key);
                     (p.turn, p.now.key() == key)
                 };
+                app.play_wanted(&key, &got);
                 // Opened meanwhile.
                 if waits && app.s().get_page_loading() {
                     match got {
@@ -1033,6 +1038,62 @@ impl App {
         } else {
             vec![]
         };
+        self.play_list(&songs, first, list, shuffle);
+    }
+
+    /// Plays the playlist or album of a card without opening it.
+    pub fn play_card(self: &Rc<Self>, v: &Value, shuffle: bool) {
+        let (kind, id) = (text(v, "kind").to_string(), text(v, "id").to_string());
+        let key = format!("{kind}:{id}");
+        // Whatever is played meanwhile counts on, and then this is not wanted any more.
+        self.radio.set(self.radio.get() + 1);
+        let (known, coming) = {
+            let mut p = self.pages.borrow_mut();
+            p.wanted = Some((key.clone(), shuffle, self.radio.get()));
+            let known = p
+                .cache
+                .iter()
+                .find(|c| c.0 == key && c.1.elapsed() < CACHE)
+                .map(|c| c.2.clone());
+            (known, p.ahead.contains(&key))
+        };
+        if let Some(v) = known {
+            self.play_wanted(&key, &Ok(v));
+        } else if !coming {
+            self.fetched(kind, id, move |app, got| app.play_wanted(&key, &got));
+        }
+    }
+
+    fn play_wanted(self: &Rc<Self>, key: &str, got: &Result<Value, String>) {
+        let wanted = self.pages.borrow_mut().wanted.take_if(|w| w.0 == key);
+        let Some((_, shuffle, _)) = wanted.filter(|w| w.2 == self.radio.get()) else {
+            return;
+        };
+        let page = match got {
+            Ok(v) => v,
+            Err(e) => return self.toast("再生できませんでした", e, ""),
+        };
+        let songs: Vec<Value> = page["sections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|s| s["items"].as_array().cloned().unwrap_or_default())
+            .filter(is_song)
+            .collect();
+        let Some(first) = songs.first() else {
+            return self.toast("再生できる曲がありません", text(page, "title"), "");
+        };
+        let list = Some(text(first, "playlistId").to_string()).filter(|p| !p.is_empty());
+        self.play_list(&songs, first, list, shuffle);
+    }
+
+    fn play_list(
+        self: &Rc<Self>,
+        songs: &[Value],
+        first: &Value,
+        list: Option<String>,
+        shuffle: bool,
+    ) {
         let mut at = 0;
         if shuffle {
             if !songs.is_empty() {
@@ -1046,7 +1107,7 @@ impl App {
                 self.start(js_item_to_track(first), list, None);
             }
         } else {
-            self.start_all(&songs, at, list);
+            self.start_all(songs, at, list);
         }
     }
 
@@ -1449,6 +1510,12 @@ impl App {
             }
             list.push(("ダウンロード", Act::Download));
         }
+        if matches!(kind, "playlist" | "album") {
+            list.extend([
+                ("再生", Act::PlayList(false)),
+                ("シャッフル再生", Act::PlayList(true)),
+            ]);
+        }
         let page = |kind: &str, id: &str| Act::Open(kind.into(), id.into());
         let artist = if kind == "artist" {
             &id
@@ -1519,6 +1586,7 @@ impl App {
                     self.start(track(), list, None);
                 }
             },
+            Act::PlayList(shuffle) => self.play_card(&v, shuffle),
             Act::Radio => self.start(track(), Some(format!("RDAMVM{}", text(&v, "id"))), None),
             Act::Next => {
                 let i = self.queue.borrow_mut().play_next(track());

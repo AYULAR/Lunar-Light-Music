@@ -246,6 +246,15 @@ export component Card inherits VerticalLayout {
                 Rectangle { border-radius: parent.border-radius; border-width: 1px; border-color: S.edge; background: root.item.ready ? transparent : root.item.thumb ? #ffffff0f : S.accent.with-alpha(0.18); }
                 if !root.item.thumb: Text { text: root.item.dur; color: S.accent; font-size: 34px; }
                 if touch.has-hover: DotsButton { x: parent.width - 42px; y: 8px; item: root.item; fill: #0a09108c; }
+                if touch.has-hover && (root.item.kind == "playlist" || root.item.kind == "album"): Rectangle {
+                    x: 8px; y: parent.height - 42px; width: 34px; height: 34px; border-radius: 17px;
+                    background: pt.has-hover ? S.accent : #0a0910bf;
+                    accessible-role: button;
+                    accessible-label: root.item.title + "を再生";
+                    accessible-action-default => { S.play-card(root.item); }
+                    Image { x: 9px; y: 8px; width: 18px; height: 18px; source: @image-url("icons/play.svg"); colorize: white; }
+                    pt := TouchArea { mouse-cursor: pointer; clicked => { S.play-card(root.item); } }
+                }
             }
         }
     }
