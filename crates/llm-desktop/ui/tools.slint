@@ -18,7 +18,7 @@ export component KeyModal inherits Sheet {
             y: 9px; width: parent.width - 6px; height: 28px; spacing: 8px; alignment: end;
             HorizontalLayout {
                 spacing: 4px;
-                for d in k.keys: Text { vertical-alignment: center; text: d; color: S.text; font-size: 13px; font-family: "Noto Sans Mono CJK JP"; }
+                for d in k.keys: Text { vertical-alignment: center; text: d; color: S.text; font-size: 13px; font-family: S.font-mono; }
                 if k.keys.length == 0: Text { vertical-alignment: center; text: "未設定"; color: S.sub; font-size: 12.5px; }
             }
             Chip { text: waits ? "キー入力待ち…" : "変更"; active: waits; clicked => { S.key-change(k.id, "wait"); } }

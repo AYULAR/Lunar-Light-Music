@@ -1963,6 +1963,19 @@ fn main() {
     });
 
     let ui = Main::new().expect("window");
+    let fonts = if cfg!(target_os = "macos") {
+        Some(["Hiragino Sans", "Hiragino Sans", "Menlo"])
+    } else if cfg!(windows) {
+        Some(["Segoe UI", "Yu Gothic UI", "Consolas"])
+    } else {
+        None
+    };
+    if let Some([all, japanese, fixed]) = fonts {
+        let s = ui.global::<S>();
+        s.set_font(all.into());
+        s.set_font_jp(japanese.into());
+        s.set_font_mono(fixed.into());
+    }
     if let Some((w, h)) = value("--size").and_then(|s| {
         s.split_once('x')
             .map(|(w, h)| (w.parse().unwrap_or(1180.), h.parse().unwrap_or(760.)))

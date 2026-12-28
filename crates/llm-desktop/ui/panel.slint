@@ -216,7 +216,7 @@ component LyricsView inherits Rectangle {
                     border-radius: 21px; border-width: 1px; border-color: box.has-focus ? S.accent.with-alpha(0.7) : S.line; background: S.light ? S.mark : #ffffff12;
                     if box.text == "" && box.preedit-text == "": Text { x: 17px; text: "曲名、歌手名"; color: S.sub; font-size: 15px; }
                     Rectangle { x: 17px; width: parent.width - 34px; clip: true;
-                        box := TextInput { height: 100%; vertical-alignment: center; single-line: true; color: S.text; font-size: 15px; font-family: "Noto Sans CJK JP"; text <=> S.lyrics-query; accepted => { S.lyric-find(); } accessible-label: "歌詞を検索"; }
+                        box := TextInput { height: 100%; vertical-alignment: center; single-line: true; color: S.text; font-size: 15px; font-family: S.font-jp; text <=> S.lyrics-query; accepted => { S.lyric-find(); } accessible-label: "歌詞を検索"; }
                     }
                 }
             }

@@ -78,7 +78,7 @@ component Toolbar inherits Glass {
         inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px;
         animate background, border-color { duration: 250ms; easing: ease; }
         Image { x: 13px; y: 8.5px; width: 15px; height: 15px; source: @image-url("icons/search.svg"); colorize: S.sub; }
-        if field.text == "" && field.preedit-text == "": Text { x: 37px; height: 100%; width: parent.width - 79px; vertical-alignment: center; text: "曲・アーティスト・アルバムを検索"; font-family: "Noto Sans CJK JP"; color: S.sub; font-size: 13px; overflow: elide; }
+        if field.text == "" && field.preedit-text == "": Text { x: 37px; height: 100%; width: parent.width - 79px; vertical-alignment: center; text: "曲・アーティスト・アルバムを検索"; font-family: S.font-jp; color: S.sub; font-size: 13px; overflow: elide; }
         Rectangle { x: 37px; width: parent.width - 79px; clip: true;
             field := TextInput {
                 text <=> S.query;
@@ -91,7 +91,7 @@ component Toolbar inherits Glass {
                     if (S.suggest-open && e.text == Key.UpArrow) { S.move-suggest(-1); return accept; }
                     return reject;
                 }
- height: 100%; vertical-alignment: center; single-line: true; font-family: "Noto Sans CJK JP"; color: S.text; font-size: 13px; selection-background-color: S.accent.with-alpha(0.5); selection-foreground-color: white; accessible-label: "検索"; }
+ height: 100%; vertical-alignment: center; single-line: true; font-family: S.font-jp; color: S.text; font-size: 13px; selection-background-color: S.accent.with-alpha(0.5); selection-foreground-color: white; accessible-label: "検索"; }
         }
     }
     if S.query != "": Rectangle {
@@ -330,7 +330,7 @@ export component Main inherits Window {
     resize-border-width: 5px;
     background: S.win-opacity < 0.995 ? transparent : ground;
     property <color> ground: S.light ? #efedf6 : #0d0c13;
-    default-font-family: "Segoe UI";
+    default-font-family: S.font;
     default-font-size: 14px;
     default-font-weight: 400;
     init => { S.win-w = self.width; S.win-h = self.height; keys.focus(); }
