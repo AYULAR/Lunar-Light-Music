@@ -67,34 +67,43 @@ export component Player inherits Rectangle {
     // This element covers everything right of the sidebar and below the toolbar.
     property <bool> th: S.theater;
     property <bool> low: S.win-h <= 760px;
-    property <length> inner: root.width - 72px;
+    // What the panel at the right leaves; where that is too little for two columns they go below each other.
+    property <float> aside: S.panel-there ? 1 : 0;
+    animate aside { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    property <length> room: root.width - S.panel-w * aside;
+    property <bool> stack: !th && S.panel-there && root.width - S.panel-w < 920px;
+    property <bool> mid: th || stack;
+    property <length> inner: room - 72px;
     property <length> col-w: max(280px, inner * 0.42);
     property <bool> narrow: S.win-w <= 880px;
     property <length> gap: narrow ? 22px : clamp(S.win-w * 0.04, 24px, 56px);
-    property <length> play: th && low ? 48px : S.win-w <= 980px ? 52px : 58px;
+    property <length> play: mid && low ? 48px : S.win-w <= 980px ? 52px : 58px;
     property <length> th-h: low ? min(S.win-h * 0.27, 420px) : S.win-h <= 900px ? min(S.win-h * 0.34, 480px) : min(S.win-h * 0.44, 600px);
-    property <length> art-w: th ? min(th-h * S.art-aspect, S.win-w * 0.92) : narrow ? min(S.win-w * 0.72, 320px) : min(col-w, 640px);
-    property <length> art-h: th ? th-h : art-w / max(S.art-aspect, 0.1);
+    property <length> mid-h: th ? min(th-h, room * 0.92 / max(S.art-aspect, 0.1)) : stack ? max(60px, min(min(440px, root.height - details.tall - th-gap - 48px), (room - 48px) / max(S.art-aspect, 0.1))) : 0px;
+    property <length> art-w: mid ? mid-h * S.art-aspect : narrow ? min(S.win-w * 0.72, 320px) : min(col-w, 640px);
+    property <length> art-h: mid ? mid-h : art-w / max(S.art-aspect, 0.1);
     property <length> th-gap: clamp(S.win-h * 0.026, 16px, 28px);
     property <length> th-top: (root.height - art-h - th-gap - details.tall) / 2;
     property <length> middle: 26px + (root.height - 52px) / 2;
-    property <length> h1: th && low ? clamp(S.win-h * 0.03, 24px, 34px) : clamp(S.win-w * 0.044, 30px, 50px);
+    property <length> h1: mid && low ? clamp(S.win-h * 0.03, 24px, 34px) : clamp(S.win-w * 0.044, 30px, 50px);
     property <length> h2: clamp(S.win-w * 0.017, 15px, 19px);
     property <length> h2-line: round(h2 * 1.36 / 1px) * 1px;
-    property <length> seek-gap: th ? (low ? 10px : clamp(S.win-h * 0.024, 16px, 22px)) : clamp(S.win-h * 0.026, 20px, 26px);
-    property <length> row-gap: th ? (low ? 10px : 18px) : 24px;
+    property <length> seek-gap: mid ? (low ? 10px : clamp(S.win-h * 0.024, 16px, 22px)) : clamp(S.win-h * 0.026, 20px, 26px);
+    property <length> row-gap: mid ? (low ? 10px : 18px) : 24px;
     property <float> out: S.closing ? 1 : 0;
     animate out { duration: 190ms; easing: cubic-bezier(0.4, 0, 1, 1); }
 
     stage := Enter {
-        x: root.th ? (root.width - root.art-w) / 2 : round((36px + (root.col-w - root.art-w) / 2) / 1px) * 1px;
-        y: (root.th ? root.th-top : round((root.middle - root.art-h / 2) / 1px) * 1px) + root.out * 7px;
+        x: root.mid ? (root.room - root.art-w) / 2 : round((36px + (root.col-w - root.art-w) / 2) / 1px) * 1px;
+        y: (root.mid ? root.th-top : round((root.middle - root.art-h / 2) / 1px) * 1px) + root.out * 7px;
         width: root.art-w;
         height: root.art-h;
-        time: root.th ? 550ms : 800ms;
-        turn: root.th ? 1 : 0;
+        time: root.mid ? 550ms : 800ms;
+        turn: root.th ? 1 : root.stack ? 2 : 0;
         opacity: self.t * (1 - root.out) * S.art-in;
-        Image { x: -105px; y: -77px; width: parent.width + 210px; height: parent.height + 210px; source: S.art-shadow; image-fit: fill; image-rendering: smooth; }
+        // The shadow leaves out the frame it was drawn for, at half the size, with 105px around it and 77px above.
+        property <float> grown: S.art-shadow.width > 105 ? self.width / 1px / (S.art-shadow.width * 2 - 210) : 1;
+        Image { x: -105px * stage.grown; y: -77px * stage.grown; width: parent.width + 210px * stage.grown; height: parent.height + 210px * stage.grown; source: S.art-shadow; image-fit: fill; image-rendering: smooth; }
         Rectangle {
             border-radius: 24px;
             border-width: 1px;
@@ -113,43 +122,48 @@ export component Player inherits Rectangle {
     }
 
     details := Enter {
-        in-out property <length> tall: root.th
+        in-out property <length> tall: root.mid
             ? 38px + 10px + root.h1 * 1.3 + 8px + root.h2-line + 5px + 19px + root.seek-gap + 22px + root.row-gap + root.play + root.row-gap + actions.height + 8px + (S.notice == "" ? 0px : 17px)
             : 184px + root.play + root.h1 * 1.2 + root.h2-line + root.seek-gap + actions.height;
-        turn: root.th ? 1 : 0;
-        time: root.th ? 550ms : 450ms;
+        turn: root.th ? 1 : root.stack ? 2 : 0;
+        time: root.mid ? 550ms : 450ms;
         property <length> mid-x: self.width / 2;
-        x: root.th ? (root.width - self.width) / 2 : 36px + root.col-w + root.gap;
-        y: (root.th ? root.th-top + root.art-h + root.th-gap : root.middle - self.tall / 2) + self.dy + root.out * 8px;
-        width: root.th ? min(720px, S.win-w * 0.92) : root.width - 72px - root.col-w - root.gap;
+        x: root.mid ? (root.room - self.width) / 2 : 36px + root.col-w + root.gap;
+        y: (root.mid ? root.th-top + root.art-h + root.th-gap : root.middle - self.tall / 2) + self.dy + root.out * 8px;
+        width: root.mid ? (root.stack ? min(720px, root.room - (root.room < 420px ? 16px : 48px)) : min(720px, root.room * 0.92)) : root.room - 72px - root.col-w - root.gap;
         height: self.tall;
         rise: 10px;
+        property <length> from-x: S.side + (root.mid ? 0px : min(self.x, root.width * 0.42 + 36px));
+        property <length> from-y: root.mid ? S.win-h - root.height + self.y : S.win-h * 0.45;
+        changed from-x => { S.player-x = self.from-x; }
+        changed from-y => { S.player-y = self.from-y; }
+        init => { S.player-x = self.from-x; S.player-y = self.from-y; }
         opacity: self.t * (1 - root.out);
 
-        property <length> lx: root.th ? max(0px, (self.width - 65px - state.preferred-width) / 2) : 0px;
+        property <length> lx: root.mid ? max(0px, (self.width - 65px - state.preferred-width) / 2) : 0px;
         GhostButton { x: details.lx; y: 0; width: 38px; height: 38px; icon-size: 19px; icon: @image-url("icons/down.svg"); fill: S.glass; edge: S.line; label: "閉じる"; clicked => { S.hide-player(); } }
         Rectangle { x: details.lx + 49px; y: 15.5px; width: 7px; height: 7px; border-radius: 3.5px; background: S.playing ? S.accent : #6f6a80; drop-shadow-blur: S.playing ? 12px : 0px; drop-shadow-color: S.playing ? S.accent.with-alpha(0.9) : transparent; animate background { duration: 400ms; easing: ease; } }
         state := Text { x: details.lx + 65px; y: 11.5px; height: 15px; vertical-alignment: center; text: S.status; color: S.sub; font-size: 11px; letter-spacing: 1.98px; width: parent.width - 65px - details.lx; overflow: elide; }
 
         title := Rectangle {
-            x: 0; y: root.th ? 48px : 47px; width: parent.width; height: root.h1 * (root.th ? 1.3 : 1.2); clip: root.th;
+            x: 0; y: root.mid ? 48px : 47px; width: parent.width; height: root.h1 * (root.mid ? 1.3 : 1.2); clip: root.mid;
             // Titles that are too long for one line go round.
-            property <bool> goes: root.th && !S.still && words.preferred-width > self.width + 6px;
+            property <bool> goes: root.mid && !S.still && words.preferred-width > self.width + 6px;
             property <length> loop: words.preferred-width + root.h1 * 2.5;
             property <float> since;
             property <float> gone: goes ? max(0, animation-tick() / 1s - since - 1) : 0;
             property <length> off: goes ? mod(gone * (loop / 1px) / max(7, loop / 42px), loop / 1px) * 1px : 0px;
             changed goes => { self.since = animation-tick() / 1s; }
             changed loop => { self.since = animation-tick() / 1s; }
-            words := Text { x: root.th ? (title.goes ? -title.off : max(0px, (parent.width - self.preferred-width) / 2)) : 0px; y: 0; width: title.goes ? self.preferred-width : parent.width - self.x; height: root.h1 * (root.th ? 1.15 : 1.2); vertical-alignment: center; text: S.title; color: S.text; font-size: root.h1; font-weight: 700; letter-spacing: root.h1 * 0.01; overflow: elide; }
+            words := Text { x: root.mid ? (title.goes ? -title.off : max(0px, (parent.width - self.preferred-width) / 2)) : 0px; y: 0; width: title.goes ? self.preferred-width : parent.width - self.x; height: root.h1 * (root.mid ? 1.15 : 1.2); vertical-alignment: center; text: S.title; color: S.text; font-size: root.h1; font-weight: 700; letter-spacing: root.h1 * 0.01; overflow: elide; }
             if title.goes: Text { x: title.loop - title.off; y: 0; height: words.height; vertical-alignment: center; text: S.title; color: S.text; font-size: root.h1; font-weight: 700; letter-spacing: root.h1 * 0.01; }
         }
         artist := Text {
-            x: root.th ? max(0px, (parent.width - self.preferred-width) / 2) : 0px; y: title.y + title.height + (root.th ? 8px : 9px); width: min(self.preferred-width, parent.width); height: root.h2-line; vertical-alignment: center; text: S.artist; color: at.has-hover ? S.accent : S.text; font-size: root.h2; overflow: elide;
+            x: root.mid ? max(0px, (parent.width - self.preferred-width) / 2) : 0px; y: title.y + title.height + (root.mid ? 8px : 9px); width: min(self.preferred-width, parent.width); height: root.h2-line; vertical-alignment: center; text: S.artist; color: at.has-hover ? S.accent : S.text; font-size: root.h2; overflow: elide;
             at := TouchArea { mouse-cursor: pointer; clicked => { S.open-artist(); } }
         }
         album := Text {
-            x: root.th ? max(0px, (parent.width - self.preferred-width) / 2) : 0px; y: artist.y + artist.height + 5px; width: min(self.preferred-width, parent.width); height: 19px; vertical-alignment: center; text: S.album; color: bt.has-hover ? S.accent : S.sub; font-size: 13.5px; overflow: elide;
+            x: root.mid ? max(0px, (parent.width - self.preferred-width) / 2) : 0px; y: artist.y + artist.height + 5px; width: min(self.preferred-width, parent.width); height: 19px; vertical-alignment: center; text: S.album; color: bt.has-hover ? S.accent : S.sub; font-size: 13.5px; overflow: elide;
             bt := TouchArea { mouse-cursor: pointer; clicked => { S.open-album(); } }
         }
 
@@ -166,34 +180,39 @@ export component Player inherits Rectangle {
             }
         }
         controls := Rectangle {
-            property <length> wide: root.play + (S.win-w <= 980px ? 252px : S.win-w <= 1150px ? 331px : 371px);
-            x: root.th ? (parent.width - self.wide) / 2 : 0px; y: row.y + 22px + root.row-gap; width: parent.width; height: root.play;
+            property <bool> loud: !root.stack || parent.width >= root.play + 252px;
+            property <length> wide: root.play + (!self.loud ? 216px : S.win-w <= 980px ? 252px : S.win-w <= 1150px ? 331px : 371px);
+            x: root.mid ? (parent.width - self.wide) / 2 : 0px; y: row.y + 22px + root.row-gap; width: parent.width; height: root.play;
             GhostButton { x: 0; y: (root.play - 44px) / 2; icon: @image-url("icons/shuffle.svg"); active: S.shuffle; label: "シャッフル"; clicked => { S.toggle-shuffle(); } }
             GhostButton { x: 54px; y: (root.play - 44px) / 2; icon: @image-url("icons/prev.svg"); label: "前へ"; clicked => { S.prev(); } }
             PlayButton { x: 108px; y: 0; size: root.play; icon-size: root.play * 24 / 58; }
             GhostButton { x: 118px + root.play; y: (root.play - 44px) / 2; icon: @image-url("icons/next.svg"); label: "次へ"; clicked => { S.next(); } }
             RepeatButton { x: 172px + root.play; y: (root.play - 44px) / 2; }
-            Image { x: 234px + root.play; y: (root.play - 18px) / 2; width: 18px; height: 18px; colorize: S.sub; source: S.volume > 0.001 ? @image-url("icons/volume.svg") : @image-url("icons/muted.svg"); }
+            Image { visible: controls.loud; x: 234px + root.play; y: (root.play - 18px) / 2; width: 18px; height: 18px; colorize: S.sub; source: S.volume > 0.001 ? @image-url("icons/volume.svg") : @image-url("icons/muted.svg"); }
             Slider { x: 262px + root.play; y: (root.play - 18px) / 2; width: S.win-w <= 1150px ? 64px : 104px; visible: S.win-w > 980px; label: "音量"; value <=> S.volume; moved(v) => { S.set-volume(v); } }
         }
         actions := Rectangle {
             // With everything laid out the buttons may need a second line.
             property <length> all: 310px + extras.wide;
-            property <bool> two: S.more-inline && all > parent.width;
-            property <length> wide: S.more-inline && !two ? all : 364px - (S.more-inline ? 62px : 0px);
-            x: root.th ? (parent.width - self.wide) / 2 : 0px; y: controls.y + root.play + root.row-gap; width: parent.width; height: two ? 84px : 38px;
-            PillButton { y: 0; x: 0; icon: @image-url("icons/like.svg"); icon-size: 17px; label: "いいね"; ink: S.liked ? #ff6b9d : S.text; edge: S.liked ? #ff6b9d8c : S.line; fill: S.liked ? #ff6b9d29 : S.glass; clicked => { S.toggle-like(); } }
-            PillButton { y: 0; x: 62px; icon: @image-url("icons/add.svg"); label: "プレイリストに追加"; clicked => { S.add-current(); } }
-            PillButton { y: 0; x: 124px; icon: @image-url("icons/queue.svg"); icon-size: 20px; label: "キュー"; ink: S.panel == "queue" ? S.accent : S.text; clicked => { S.open-panel("queue"); } }
-            PillButton { y: 0; x: 186px; icon: @image-url("icons/lyrics.svg"); icon-size: 20px; label: "歌詞"; ink: S.panel == "lyrics" ? S.accent : S.text; clicked => { S.open-panel("lyrics"); } }
-            PillButton { y: 0; x: 248px; icon: @image-url("icons/theater.svg"); label: "シアターモード"; ink: S.theater ? S.accent : S.text; fill: S.theater ? S.accent.with-alpha(0.20) : S.glass; clicked => { S.toggle-theater(); } }
-            if !S.more-inline: PillButton {
-                x: 310px; y: 0; icon: @image-url("icons/more.svg"); label: "その他の操作";
+            property <bool> inline: S.more-inline && (!root.stack || extras.wide <= parent.width);
+            property <bool> two: inline && all > parent.width;
+            // The buttons move together where there is little room.
+            property <length> step: root.stack && !two ? min(62px, (parent.width + 8px) / 6) : 62px;
+            property <length> wide: inline && !two ? all : root.stack && two ? extras.wide : step * (inline ? 5 : 6) - 8px;
+            property <length> in: root.stack && two ? (extras.wide - 302px) / 2 : 0px;
+            x: root.mid ? (parent.width - self.wide) / 2 : 0px; y: controls.y + root.play + root.row-gap; width: parent.width; height: two ? 84px : 38px;
+            PillButton { y: 0; width: actions.step - 8px; x: actions.in; icon: @image-url("icons/like.svg"); icon-size: 17px; label: "いいね"; ink: S.liked ? #ff6b9d : S.text; edge: S.liked ? #ff6b9d8c : S.line; fill: S.liked ? #ff6b9d29 : S.glass; clicked => { S.toggle-like(); } }
+            PillButton { y: 0; width: actions.step - 8px; x: actions.in + actions.step; icon: @image-url("icons/add.svg"); label: "プレイリストに追加"; clicked => { S.add-current(); } }
+            PillButton { y: 0; width: actions.step - 8px; x: actions.in + actions.step * 2; icon: @image-url("icons/queue.svg"); icon-size: 20px; label: "キュー"; ink: S.panel == "queue" ? S.accent : S.text; clicked => { S.open-panel("queue"); } }
+            PillButton { y: 0; width: actions.step - 8px; x: actions.in + actions.step * 3; icon: @image-url("icons/lyrics.svg"); icon-size: 20px; label: "歌詞"; ink: S.panel == "lyrics" ? S.accent : S.text; clicked => { S.open-panel("lyrics"); } }
+            PillButton { y: 0; width: actions.step - 8px; x: actions.in + actions.step * 4; icon: @image-url("icons/theater.svg"); label: "シアターモード"; ink: S.theater ? S.accent : S.text; fill: S.theater ? S.accent.with-alpha(0.20) : S.glass; clicked => { S.toggle-theater(); } }
+            if !actions.inline: PillButton {
+                x: actions.step * 5; y: 0; width: actions.step - 8px; icon: @image-url("icons/more.svg"); label: "その他の操作";
                 clicked => { S.more-x = self.absolute-position.x; S.more-y = self.absolute-position.y; S.more-open = !S.more-open; }
             }
-            extras := Extras { x: actions.two ? 0px : 310px; y: actions.two ? 46px : 0px; width: self.wide; height: 38px; flat: true; visible: S.more-inline; }
+            extras := Extras { x: actions.two ? 0px : 310px; y: actions.two ? 46px : 0px; width: self.wide; height: 38px; flat: true; visible: actions.inline; }
         }
-        Text { x: 0; y: actions.y + actions.height + (root.th ? 8px : 16px); horizontal-alignment: root.th ? TextHorizontalAlignment.center : TextHorizontalAlignment.left; width: parent.width; height: root.th ? 17px : 18px; vertical-alignment: center; text: S.notice; color: S.light ? #1e7a3c : #a7e3b5; font-size: 13px; overflow: elide; }
+        Text { x: 0; y: actions.y + actions.height + (root.mid ? 8px : 16px); horizontal-alignment: root.mid ? TextHorizontalAlignment.center : TextHorizontalAlignment.left; width: parent.width; height: root.mid ? 17px : 18px; vertical-alignment: center; text: S.notice; color: S.light ? #1e7a3c : #a7e3b5; font-size: 13px; overflow: elide; }
     }
 
     Rectangle {

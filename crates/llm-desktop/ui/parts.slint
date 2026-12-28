@@ -67,6 +67,12 @@ export global S {
     // Size of the window, set by the root.
     in-out property <length> win-w;
     in-out property <length> win-h;
+    // The queue and the lyrics at the right edge, and whether they stand there.
+    out property <length> panel-w: min(384px, win-w * 0.88);
+    out property <bool> panel-there: panel != "" && !panel-closing && !mini;
+    // From here on a press on the player leaves the panel open.
+    in-out property <length> player-x;
+    in-out property <length> player-y;
     out property <length> side: theater || mini ? 0px : win-w <= 900px ? 66px : 228px;
 
     // Backdrop: the picture under everything, and the same one as seen through glass.

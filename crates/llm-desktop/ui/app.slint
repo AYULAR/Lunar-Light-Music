@@ -365,11 +365,10 @@ export component Main inherits Window {
         if (S.menu-open && x >= S.menu-x - 230px && x <= S.menu-x + 230px && x >= clamp(S.menu-x, 8px, S.win-w - 230px) && x <= clamp(S.menu-x, 8px, S.win-w - 230px) + 214px && y >= clamp(S.menu-y, 8px, S.win-h - S.menu.length * 36px - 22px) && y <= clamp(S.menu-y, 8px, S.win-h - S.menu.length * 36px - 22px) + S.menu.length * 36px + 14px) { return 2; }
         if (S.more-open && ((y >= S.more-y - 162px && y <= S.more-y && x >= (S.theater ? S.more-x + 27px - S.more-w / 2 : S.more-x + 54px - S.more-w) && x <= (S.theater ? S.more-x + 27px + S.more-w / 2 : S.more-x + 54px)) || (x >= S.more-x && x <= S.more-x + 54px && y >= S.more-y && y <= S.more-y + 38px))) { return 6; }
         if (!S.theater && !S.mini && x >= S.side + 124px && x <= S.side + 585px && ((y <= 40px && y >= 7px) || (S.suggest-open && y >= 48px && y <= 430px))) { return 1; }
-        if (S.panel != "" && x >= S.win-w - panel-w && y >= (S.theater ? 0px : 48px) && y <= (S.expanded ? S.win-h : S.win-h - 72px)) { return 3; }
-        if (S.expanded ? x > S.side + (S.win-w - S.side) * 0.42 + 36px && y > S.win-h * 0.45 : y > S.win-h - 78px) { return 4; }
+        if (S.panel != "" && x >= S.win-w - S.panel-w && y >= (S.theater ? 0px : 48px) && y <= (S.expanded ? S.win-h : S.win-h - 72px)) { return 3; }
+        if (S.expanded ? x > S.player-x && y > S.player-y : y > S.win-h - 78px) { return 4; }
         return 0;
     }
-    property <length> panel-w: min(384px, S.win-w * 0.88);
     // The clipboard is reached through a text field.
     clip-field := TextInput { x: -100px; y: -100px; width: 1px; height: 1px; opacity: 0; accessible-role: none; }
     public function copy-text(t: string) { clip-field.text = t; clip-field.select-all(); clip-field.copy(); clip-field.text = ""; }
@@ -420,7 +419,7 @@ export component Main inherits Window {
     if S.mini: MiniSeek { x: 0; y: -6px; width: root.width; }
     if !S.expanded && !S.mini: MiniSeek { x: S.side; y: root.height - 78px; width: root.width - S.side; }
 
-    if S.panel != "" && !S.mini: SidePanel { x: root.width - self.width; y: S.theater ? 0px : 48px; width: root.panel-w; height: root.height - self.y - (S.expanded ? 0px : 72px); show-now-turn: root.panel-turn; }
+    if S.panel != "" && !S.mini: SidePanel { x: root.width - self.width; y: S.theater ? 0px : 48px; width: S.panel-w; height: root.height - self.y - (S.expanded ? 0px : 72px); show-now-turn: root.panel-turn; }
     if S.suggest-open: SuggestPanel { x: S.side + 125px; y: 48.5px; width: min(458px, root.width - S.side - 292px); }
     if S.next-open: NextUp { }
     if S.toast-open: Toast { x: 18px; y: root.height - 88px - self.height + self.dy; }
