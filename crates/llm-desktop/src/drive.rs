@@ -31,13 +31,21 @@ fn act(app: &Rc<App>, words: &[String]) {
     let position = LogicalPosition::new(n(1), n(2));
     let button = PointerEventButton::Left;
     match words.first().map_or("", |w| w.as_str()) {
-        "move" => send(WindowEvent::PointerMoved { position }),
+        "move" => {
+            app.wake();
+            send(WindowEvent::PointerMoved { position })
+        }
+        "leave" => {
+            app.sleep_tools();
+            send(WindowEvent::PointerExited)
+        }
         "down" => {
             app.pressed_at(n(1), n(2));
             send(WindowEvent::PointerPressed { position, button })
         }
         "up" => send(WindowEvent::PointerReleased { position, button }),
         "click" => {
+            app.wake();
             app.pressed_at(n(1), n(2));
             send(WindowEvent::PointerMoved { position });
             send(WindowEvent::PointerPressed { position, button });
@@ -89,6 +97,8 @@ fn act(app: &Rc<App>, words: &[String]) {
         }
         "volume" => app.set_volume(n(1)),
         "go" => app.go_name(&words[1]),
+        "video" => app.toggle_video(),
+        "theater" => app.s().invoke_toggle_theater(),
         "back" => app.go_back(),
         "forward" => app.go_forward(),
         "shot" => {

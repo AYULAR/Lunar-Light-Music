@@ -102,10 +102,8 @@ impl App {
                 }
             });
         }
-        let next = self.queue.borrow_mut().peek_next().map(|t| t.id.clone());
-        if let (Some(e), Some(n)) = (&self.back.engine, next) {
-            e.prefetch_track(n);
-        }
+        let next = self.queue.borrow_mut().peek_next().cloned();
+        self.ready(next);
     }
 
     pub fn sync_queue(&self) {
@@ -197,7 +195,7 @@ impl App {
         s.set_lyrics_failed(false);
         s.set_lyrics_loading(false);
         s.set_panel_status("".into());
-        let id = s.get_id().to_string();
+        let (id, _) = self.heard();
         let turn = {
             let mut l = self.lyrics.borrow_mut();
             l.turn += 1;
@@ -245,18 +243,9 @@ impl App {
         done: impl FnOnce(&Rc<App>, Result<(String, LyricsData), String>) + Send + 'static,
     ) {
         let s = self.s();
-        let (id, title, artist) = (
-            s.get_id().to_string(),
-            s.get_title().to_string(),
-            s.get_artist().to_string(),
-        );
-        let secs = self
-            .queue
-            .borrow()
-            .current()
-            .filter(|t| t.id == id)
-            .and_then(|t| t.duration_secs)
-            .filter(|d| *d > 0);
+        let (id, secs) = self.heard();
+        let secs = secs.filter(|d| *d > 0);
+        let (title, artist) = (s.get_title().to_string(), s.get_artist().to_string());
         let back = self.back.clone();
         self.back.rt.spawn(async move {
             let picked = back
@@ -312,7 +301,7 @@ impl App {
 
     /// Stores the lyrics of a song that has played for a few seconds, for when they are opened.
     pub fn lyrics_ahead(&self, position: f64) {
-        let id = self.s().get_id().to_string();
+        let (id, _) = self.heard();
         if position < 5. || self.lyrics.borrow().ahead == id || self.lyrics.borrow().id == id {
             return;
         }
@@ -375,7 +364,7 @@ impl App {
             return None;
         }
         let l = self.lyrics.borrow();
-        if l.data.synced.is_empty() || l.id != self.s().get_id().as_str() {
+        if l.data.synced.is_empty() || l.id != self.heard().0 {
             return None;
         }
         let at = at - l.offset;
@@ -408,7 +397,7 @@ impl App {
     /// opening that the song lacks, so it goes up to a minute.
     pub fn lyric_shift(&self, by: i32) {
         let mut l = self.lyrics.borrow_mut();
-        if l.id.is_empty() || l.id != self.s().get_id().as_str() {
+        if l.id.is_empty() || l.id != self.heard().0 {
             // The lyrics of the song that has just begun are not there yet.
             return;
         }
@@ -442,13 +431,7 @@ impl App {
         s.set_lyrics_loading(false);
         s.set_panel_status("".into());
         s.set_lyrics_query("".into());
-        let id = s.get_id().to_string();
-        let secs = self
-            .queue
-            .borrow()
-            .current()
-            .filter(|t| t.id == id)
-            .and_then(|t| t.duration_secs);
+        let (id, secs) = self.heard();
         self.lyrics.borrow_mut().wanted = Wanted {
             id,
             title: s.get_title().into(),
@@ -565,7 +548,7 @@ impl App {
             kept = false;
             self.toast("歌詞を保存できませんでした", &e.to_string(), "");
         }
-        if self.s().get_id() == id.as_str() {
+        if self.heard().0 == id {
             self.set_lyrics(id, data);
         } else if kept {
             // Another song has begun, whose lyrics are shown now.

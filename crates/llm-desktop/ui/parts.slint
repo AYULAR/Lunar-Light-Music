@@ -371,6 +371,24 @@ export global S {
     in property <image> art;
     in property <image> mini-art;
     in property <float> art-aspect: 1;
+    // The picture of the music video in place of the cover.
+    in property <bool> has-video;
+    // The song has a video.
+    in property <bool> video-there;
+    // It is heard instead of the song.
+    in property <bool> video-on;
+    // The picture covers everything else.
+    out property <bool> film: theater && has-video && expanded && !closing;
+    // It was asked for and has not begun.
+    in property <bool> video-waits;
+    in property <image> video;
+    in property <float> video-aspect: 1.7778;
+    // The round corners in parts of its width.
+    in-out property <float> video-corner;
+    callback toggle-video();
+    // The buttons of the player leave with a pointer at rest, but not from under something open.
+    in property <bool> awake: true;
+    out property <float> tools: awake || menu-open || more-open || modal != "" || choice-for != "" ? 1 : 0;
     in property <bool> shuffle;
     in property <int> repeat;
     in-out property <bool> liked;
@@ -609,6 +627,7 @@ export component Slider inherits Rectangle {
     in property <color> fill: transparent;
     in property <bool> glow: false;
     in property <bool> grow: false;
+    in property <float> knob-there: 1;
     // A marked part, from one place to the other; without the second one to the end.
     in property <float> from: -1;
     in property <float> to: -1;
@@ -626,6 +645,7 @@ export component Slider inherits Rectangle {
     if root.from >= 0: Rectangle { x: parent.width * max(root.from, root.value); width: max(0px, parent.width * (root.to < 0 ? 1 : root.to) - self.x); height: 3px; background: S.accent.with-alpha(S.light ? 0.65 : 0.45); }
     Rectangle { x: 0; height: 3px; border-radius: 1.5px; background: root.fill; width: parent.width * root.value; }
     knob := Rectangle {
+        opacity: root.knob-there;
         property <float> k: root.grow && (touch.has-hover || touch.pressed) ? 1.25 : 1;
         animate k { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
         width: root.thumb * k;

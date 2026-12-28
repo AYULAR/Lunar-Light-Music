@@ -1,5 +1,6 @@
 mod album;
 mod artist;
+pub mod clip;
 pub mod cookies;
 mod covers;
 mod direct;
@@ -344,6 +345,47 @@ impl YtDlpResolver {
             source_label: "yt-dlp".to_string(),
             duration_secs,
         })
+    }
+}
+
+/// The picture of a video, without its sound.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VideoStream {
+    pub format_id: String,
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub vcodec: String,
+}
+
+impl YtDlpResolver {
+    /// Every picture there is of a video.
+    pub fn resolve_videos(&self, video_id: &str) -> Result<Vec<VideoStream>, String> {
+        #[derive(Deserialize)]
+        struct All {
+            formats: Vec<serde_json::Value>,
+        }
+        let mut cmd = Command::new(resolve_bundled_tool("yt-dlp"));
+        cmd.args([
+            "--no-js-runtimes",
+            "--extractor-args",
+            "youtube:player_client=visionos",
+            "--no-playlist",
+            "-j",
+            &format!("https://music.youtube.com/watch?v={video_id}"),
+        ]);
+        let out = output_with_timeout(&mut cmd, RESOLVE_TIMEOUT)?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        let all: All = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+        Ok(all
+            .formats
+            .into_iter()
+            .filter(|f| f["protocol"] == "https" && f["acodec"] == "none")
+            .filter_map(|f| serde_json::from_value(f).ok())
+            .collect())
     }
 }
 

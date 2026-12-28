@@ -102,6 +102,8 @@ struct SharedControl {
     fade_in_bits: AtomicU32,
     volume_bits: AtomicU32,
     muted: AtomicBool,
+    /// How long the output takes until a sound is heard, in microseconds.
+    delay_us: AtomicU64,
     dsp_gen: AtomicU64,
     pitch_tempo_gen: AtomicU64,
     dsp_settings: Mutex<DspSettings>,
@@ -122,6 +124,7 @@ impl SharedControl {
             fade_in_bits: AtomicU32::new(0),
             volume_bits: AtomicU32::new(volume.to_bits()),
             muted: AtomicBool::new(false),
+            delay_us: AtomicU64::new(0),
             dsp_gen: AtomicU64::new(1),
             pitch_tempo_gen: AtomicU64::new(1),
             dsp_settings: Mutex::new(DspSettings::default()),
@@ -383,7 +386,11 @@ impl AudioEngine {
             snap.status,
             PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Loading
         ) {
-            self.start_track_internal(track, 0);
+            let source = {
+                let st = self.state.lock().unwrap();
+                st.session.as_ref().map(|s| s.track.clone())
+            };
+            self.start_track_internal(track.clone(), source.unwrap_or(track), 0);
             if was_paused {
                 self.set_paused(true);
             }
@@ -633,21 +640,33 @@ impl AudioEngine {
     }
 
     pub fn play_track(&self, track: Track) {
-        self.start_track_internal(track, 0);
+        self.start_track_internal(track.clone(), track, 0);
+    }
+
+    /// Plays the sound of `source`, its music video say, as `track`.
+    pub fn play_from(&self, track: Track, source: Track, fade_secs: u32) {
+        self.start_track_internal(track, source, fade_secs);
+    }
+
+    /// The id that the sound comes from.
+    pub fn source_id(&self) -> Option<String> {
+        let st = self.state.lock().unwrap();
+        st.session.as_ref().map(|s| s.track.id.clone())
     }
 
     /// Starts `track` on the second deck and performs an equal-power crossfade over `fade_secs`.
     pub fn crossfade_to_track(&self, track: Track, fade_secs: u32) {
-        self.start_track_internal(track, fade_secs);
+        self.start_track_internal(track.clone(), track, fade_secs);
     }
 
-    fn start_track_internal(&self, track: Track, fade_secs: u32) {
+    /// Everything from here on is about `track`, the source; `shown` is only told to others.
+    fn start_track_internal(&self, shown: Track, track: Track, fade_secs: u32) {
         if !self.shared.mixer_available.load(Ordering::Relaxed) {
             // Never fake playback without an output stream: surface the error
             // instead of letting decode threads stall on a ring nobody drains.
             let mut st = self.state.lock().unwrap();
             st.status = PlaybackStatus::Error("音声出力デバイスが利用できません".to_string());
-            st.current_track = Some(track);
+            st.current_track = Some(shown);
             st.codec_label = String::new();
             return;
         }
@@ -655,7 +674,7 @@ impl AudioEngine {
         let out_rate = self.out_rate.load(Ordering::Relaxed);
         let out_channels = self.out_channels.load(Ordering::Relaxed);
         let crossfade_frames = fade_secs as u64 * out_rate as u64;
-        let session_id = self.begin_loading_session(track.clone(), crossfade_frames);
+        let session_id = self.begin_loading_session(shown, track.clone(), crossfade_frames);
 
         // 1. Check disk LRU cache first for instant playback (< 0.2s)
         if let Some(ref dc) = self.disk_cache {
@@ -850,7 +869,7 @@ impl AudioEngine {
         }
     }
 
-    fn begin_loading_session(&self, track: Track, crossfade_frames: u64) -> u64 {
+    fn begin_loading_session(&self, shown: Track, track: Track, crossfade_frames: u64) -> u64 {
         let mut st = self.state.lock().unwrap();
         if crossfade_frames > 0 && st.session.is_some() {
             Self::stop_session_locked(st.outgoing_session.take());
@@ -873,7 +892,7 @@ impl AudioEngine {
         let metrics = Arc::new(DeckMetrics::new(speed));
 
         st.status = PlaybackStatus::Loading;
-        st.current_track = Some(track.clone());
+        st.current_track = Some(shown);
         st.codec_label = "Resolving...".to_string();
         st.session = Some(ActiveSession {
             session_id,
@@ -1185,6 +1204,11 @@ impl AudioEngine {
         }
         self.send_mixer_cmd(MixerCommand::StopAll);
         self.viz_analyzer.lock().unwrap().reset();
+    }
+
+    /// Seconds until what is mixed now is heard, as far as the system knows.
+    pub fn output_delay(&self) -> f64 {
+        self.shared.delay_us.load(Ordering::Relaxed) as f64 / 1e6
     }
 
     pub fn snapshot(&self) -> PlaybackSnapshot {
@@ -1615,13 +1639,18 @@ fn build_mixer_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
     let stream = device
         .build_output_stream(
             config,
-            move |data: &mut [T], _| {
+            move |data: &mut [T], info| {
+                let at = info.timestamp();
                 let Ok(mut mixer) = mixer_arc.try_lock() else {
                     for sample in data.iter_mut() {
                         *sample = T::from_sample(0.0);
                     }
                     return;
                 };
+                if let Some(d) = at.playback.duration_since(&at.callback) {
+                    let d = d.as_micros().min(1_000_000) as u64;
+                    mixer.shared.delay_us.store(d, Ordering::Relaxed);
+                }
                 mixer.process_commands();
                 mixer.sync_dsp_if_needed();
                 for chunk in data.chunks_mut(channels) {

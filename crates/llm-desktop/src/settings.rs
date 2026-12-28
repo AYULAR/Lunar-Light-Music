@@ -370,6 +370,8 @@ fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
         toggle("toast", "曲切り替え通知", st.toast_enabled),
         toggle("next-up", "次の曲を通知", st.notify_next_up),
         line("起動時の画面", vec![chip("start:home", "ホーム", st.start_view != "player"), chip("start:player", "プレイヤー", st.start_view == "player")]),
+        toggle("songs-only", "曲のみにする（ミュージックビデオを使わない）", st.songs_only),
+        line("最初に再生するもの", vec![chip("first:song", "曲", !st.video_first), chip("first:video", "映像", st.video_first)]),
         toggle("splash", "スプラッシュアニメーションを表示", st.show_splash),
         line("テーマ", vec![theme(ThemeMode::Dark, 0, "ダーク"), theme(ThemeMode::Light, 1, "ライト"), theme(ThemeMode::System, 2, "自動（OS連動）")]),
         slider("opacity", "ウィンドウの不透明度（透過）", opacity, if opacity >= 100. { "100%（不透明）".into() } else { format!("{opacity}%") }),
@@ -979,6 +981,14 @@ impl App {
             "next-up" => self.change(|s| s.notify_next_up ^= true),
             "go-on" => self.change(|s| s.auto_continue ^= true),
             "start" => self.change(|s| s.start_view = arg.into()),
+            "songs-only" => {
+                self.change(|s| s.songs_only ^= true);
+                self.clip_settings();
+            }
+            "first" => {
+                self.change(|s| s.video_first = arg == "video");
+                self.clip_settings();
+            }
             "theme" => {
                 self.change(|s| s.theme = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System][n])
             }
@@ -1597,6 +1607,10 @@ impl App {
                 .map(|a| a.id)
         };
         let s = self.s();
+        if matches!(action, Some("volumeUp" | "volumeDown" | "mute")) {
+            // How loud it is only shows beside the buttons.
+            self.wake();
+        }
         match action {
             Some("toggle") => self.toggle(),
             Some("seekBack") => self.seek_by(-5.),

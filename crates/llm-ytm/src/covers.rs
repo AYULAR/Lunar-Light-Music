@@ -86,7 +86,7 @@ fn word_in(text: &str, word: &str) -> bool {
 }
 
 /// Not a plain recording. A remix is one when `this` is of the remix too.
-fn other_kind(title: &str, this: &str) -> bool {
+pub(crate) fn other_kind(title: &str, this: &str) -> bool {
     let lower = title.to_lowercase();
     let mut kinds = OTHER_KINDS.iter().filter(|w| word_in(&lower, w));
     kinds.any(|w| *w != "remix" || !is_remix(this))
@@ -108,19 +108,19 @@ fn subtitle(title: &str) -> Option<String> {
     (ends && !is_cover(&inside)).then(|| normalize(&inside))
 }
 
-fn same_version(a: &str, b: &str) -> bool {
+pub(crate) fn same_version(a: &str, b: &str) -> bool {
     is_remix(a) == is_remix(b) && subtitle(a) == subtitle(b)
 }
 
 /// Same singer, also when one name carries more ("まふまふ" and "まふまふちゃんねる").
-fn same_singer(a: &str, b: &str) -> bool {
+pub(crate) fn same_singer(a: &str, b: &str) -> bool {
     let (a, b) = (normalize(a), normalize(b));
     let long = |s: &str| s.chars().count() >= 2;
     a == b || (long(&a) && b.contains(&a)) || (long(&b) && a.contains(&b))
 }
 
 /// Which of `names` the title goes by.
-fn name_in<'a>(title: &str, names: &'a [String]) -> Option<&'a String> {
+pub(crate) fn name_in<'a>(title: &str, names: &'a [String]) -> Option<&'a String> {
     let own: Vec<String> = song_names(title, "").iter().map(|n| normalize(n)).collect();
     names.iter().find(|n| own.contains(&normalize(n)))
 }

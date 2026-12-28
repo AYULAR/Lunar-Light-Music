@@ -4,8 +4,10 @@
 mod art;
 mod backdrop;
 mod card;
+mod clip;
 mod drive;
 mod eq;
+mod feed;
 mod home_feed;
 mod lists;
 mod login;
@@ -25,6 +27,7 @@ mod stats;
 mod tools;
 mod tray;
 mod update;
+mod video;
 mod viz;
 mod webview;
 
@@ -33,7 +36,7 @@ mod webview;
 static PACKAGE: [u8; 27] = *b"__TAURI_BUNDLE_TYPE_VAR_UNK";
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -90,6 +93,8 @@ struct Back {
     speed_bits: std::sync::atomic::AtomicU32,
     /// Whether the desktop really shows the icon in the tray.
     tray_there: std::sync::atomic::AtomicBool,
+    /// The pictures there are of the last video: its song and when they were asked for.
+    videos: std::sync::Mutex<Option<(String, Instant, Vec<llm_ytm::VideoStream>)>>,
     art: Art,
 }
 
@@ -99,6 +104,9 @@ enum More {
     Guest(GuestContinuation),
     Own(String),
 }
+
+/// So long after the pointer has come to rest the buttons of the player leave.
+const REST: Duration = Duration::from_millis(2800);
 
 struct Anim {
     accent_from: [u8; 3],
@@ -115,6 +123,20 @@ struct Anim {
 
 struct App {
     ui: Main,
+    video: Rc<RefCell<Option<video::Video>>>,
+    video_ready: Cell<bool>,
+    video_size: Cell<u32>,
+    /// The video of the song that plays, and those of songs before; `None` where there is none.
+    clip: RefCell<Option<Track>>,
+    clips: RefCell<HashMap<String, Option<Track>>>,
+    /// The songs whose video is being looked for.
+    looking: RefCell<HashSet<String>>,
+    /// The last song that was switched by hand, and whether to its video.
+    chosen: RefCell<Option<(String, bool)>>,
+    /// Nothing of the window can be seen.
+    covered: Cell<bool>,
+    rest: Timer,
+    pressing: Cell<bool>,
     back: Arc<Back>,
     start: Instant,
     queue: RefCell<QueueState>,
@@ -696,16 +718,14 @@ impl App {
                     q.items.insert(0, first);
                     q.current_index = Some(0);
                 }
-                let next = q.peek_next().map(|t| t.id.clone());
+                let next = q.peek_next().cloned();
                 // The answer also knows the artist and album of the song itself.
                 drop(q);
                 app.sync_queue();
                 if app.s().get_panel() == "queue" {
                     app.ui.invoke_queue_to_now();
                 }
-                if let (Some(e), Some(n)) = (&app.back.engine, next) {
-                    e.prefetch_track(n);
-                }
+                app.ready(next);
             });
         });
     }
@@ -748,12 +768,10 @@ impl App {
                     {
                         return;
                     }
-                    q.peek_next().map(|t| t.id.clone())
+                    q.peek_next().cloned()
                 };
                 app.sync_queue();
-                if let (Some(e), Some(n)) = (&app.back.engine, next) {
-                    e.prefetch_track(n);
-                }
+                app.ready(next);
             });
         });
     }
@@ -811,19 +829,17 @@ impl App {
         self.load_like(&track.id);
         s.set_playing(true);
         self.error_seen.set(false);
+        let source = self.clip_begins(&track);
         self.show_art(&track);
         self.sync_queue();
         self.lyrics_for_new_song();
-        let next = self.queue.borrow_mut().peek_next().map(|t| t.id.clone());
+        let next = self.queue.borrow_mut().peek_next().cloned();
         if let Some(e) = &self.back.engine {
-            match fade {
-                Some(secs) => e.crossfade_to_track(track, secs),
-                None => e.play_track(track),
-            }
-            if let Some(n) = next {
-                e.prefetch_track(n);
-            }
+            e.play_from(track, source, fade.unwrap_or(0));
         }
+        self.ready(next);
+        self.look_for_clip();
+        self.picture_due();
         self.watch(100);
         self.animate();
     }
@@ -840,6 +856,78 @@ impl App {
         if let Some(t) = t {
             self.play(t);
         }
+    }
+
+    /// As many lines as the place for the picture has.
+    fn video_lines(&self) -> u32 {
+        let (w, h) = self.win();
+        let wide = if self.s().get_theater() {
+            w.min(h * 16. / 9.)
+        } else {
+            let inner = w - if w <= 900. { 66. } else { 228. } - 72.;
+            (inner * 0.42).clamp(280., 640.) - 22.
+        };
+        let lines = wide * self.scale() * 9. / 16.;
+        // A little more is not worth the next size.
+        [360, 480, 720]
+            .into_iter()
+            .find(|n| *n as f32 * 1.15 >= lines)
+            .unwrap_or(1080)
+    }
+
+    /// The shadow of the cover's frame, for the shape of the picture.
+    fn video_shadow(&self) {
+        if self.s().get_theater() {
+            return;
+        }
+        let (w, _) = self.win();
+        let inner = w - if w <= 900. { 66. } else { 228. } - 72.;
+        let side = (inner * 0.42).clamp(280., 640.);
+        let (light, flat, ..) = self.back_look.get();
+        let tall = side / self.s().get_video_aspect().max(0.1);
+        let shadow = backdrop::frame_shadow(side, tall, flat.then_some(light));
+        self.s().set_art_shadow(Image::from_rgba8(shadow));
+    }
+
+    fn start_video(self: &Rc<Self>) {
+        let lines = self.video_lines();
+        self.video_size.set(lines);
+        // The last frame of the one before stays until the first of this one.
+        self.video.borrow_mut().take();
+        let v = video::Video::start(&self.back, &self.heard().0, lines);
+        *self.video.borrow_mut() = Some(v);
+    }
+
+    /// With a picture the bars move with its frames, so that the window is drawn once for both.
+    fn picture_came(self: &Rc<Self>) {
+        if self.video_size.get() != self.video_lines() && self.video.borrow().is_some() {
+            self.start_video();
+        }
+        if !self.frames.running() {
+            self.anim.borrow_mut().last = Instant::now() - Duration::from_millis(40);
+            self.frame();
+        }
+        self.ui.window().request_redraw();
+    }
+
+    /// The buttons of the player are there while the pointer moves, and a little longer.
+    pub fn wake(self: &Rc<Self>) {
+        if !self.s().get_expanded() {
+            return;
+        }
+        self.s().set_awake(true);
+        let me = self.clone();
+        self.rest.start(TimerMode::SingleShot, REST, move || {
+            match me.pressing.get() {
+                true => me.wake(),
+                false => me.sleep_tools(),
+            }
+        });
+    }
+
+    pub fn sleep_tools(&self) {
+        self.rest.stop();
+        self.s().set_awake(false);
     }
 
     fn toggle(self: &Rc<Self>) {
@@ -908,6 +996,7 @@ impl App {
         } else if paused {
             self.listen.borrow_mut().paused(Instant::now());
         }
+        self.picture_due();
         self.tell(&snap);
         self.animate();
         match snap.status {
@@ -956,7 +1045,7 @@ impl App {
         if st.sponsor_block_enabled {
             let skip = self.skipper.borrow_mut().check_skip(
                 &self.back.rt,
-                &cur.id,
+                &self.heard().0,
                 snap.position_secs,
                 snap.duration_secs,
                 &st.sponsor_block_categories,
@@ -1398,10 +1487,11 @@ impl App {
             }
             moving = true;
         }
+        let others = moving;
         let playing = s.get_playing() && s.get_status() == "再生中" || self.fixed_viz;
         let wanted = {
             let st = self.set.borrow();
-            st.visualizer_enabled && !st.lightweight_mode
+            st.visualizer_enabled && !st.lightweight_mode && !(s.get_theater() && s.get_has_video())
         };
         if wanted && s.get_expanded() && !s.get_closing() && (playing || self.viz_on.get()) {
             self.viz_on.set(true);
@@ -1491,6 +1581,9 @@ impl App {
             s.set_eq(ModelRc::new(VecModel::from(h)));
         }
         drop(a);
+        if moving && !others && playing && s.get_has_video() && self.video.borrow().is_some() {
+            self.frames.stop();
+        }
         if !moving {
             if !eq {
                 self.frames.stop();
@@ -1592,6 +1685,7 @@ impl App {
             drop(q);
             me.publish();
         });
+        on!(on_toggle_video, |me| me.toggle_video());
         on!(on_seek_start, |me| {
             let was = me.s().get_playing();
             me.seeking.set(Some(was));
@@ -1767,17 +1861,37 @@ impl App {
             match e {
                 WindowEvent::CursorMoved { position, .. } => {
                     let p = position.to_logical::<f32>(w.scale_factor() as f64);
-                    at.set((p.x, p.y));
+                    // Some systems tell of a pointer that has not moved.
+                    if at.replace((p.x, p.y)) != (p.x, p.y) {
+                        me.wake();
+                    }
+                }
+                WindowEvent::CursorLeft { .. } if !me.pressing.get() => me.sleep_tools(),
+                WindowEvent::Touch(_) => me.wake(),
+                WindowEvent::Occluded(all) => {
+                    me.covered.set(*all);
+                    me.picture_due();
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Released,
+                    ..
+                } => {
+                    me.pressing.set(false);
+                    me.wake();
                 }
                 WindowEvent::MouseInput {
                     state: ElementState::Pressed,
                     button,
                     ..
-                } => match button {
-                    MouseButton::Back => me.go_back(),
-                    MouseButton::Forward => me.go_forward(),
-                    _ => me.pressed_at(at.get().0, at.get().1),
-                },
+                } => {
+                    me.pressing.set(true);
+                    me.wake();
+                    match button {
+                        MouseButton::Back => me.go_back(),
+                        MouseButton::Forward => me.go_forward(),
+                        _ => me.pressed_at(at.get().0, at.get().1),
+                    }
+                }
                 _ => {}
             }
             slint::winit_030::EventResult::Propagate
@@ -1788,8 +1902,14 @@ impl App {
         on!(on_expanded_changed, |me| {
             me.tick_clock();
             me.animate();
+            me.wake();
+            me.look_for_clip();
+            me.picture_due();
         });
-        on!(on_shape_changed, |me| me.redo_art());
+        on!(on_shape_changed, |me| {
+            me.redo_art();
+            me.picture_due();
+        });
         on!(on_reload, |me| me.fetch_home());
         on!(on_drag_window, |me| {
             me.ui.window().with_winit_window(|w| {
@@ -2010,6 +2130,7 @@ fn main() {
             changed: Default::default(),
             speed_bits: Default::default(),
             tray_there: Default::default(),
+            videos: Default::default(),
             art: Art::new(None),
         }
     } else {
@@ -2056,6 +2177,7 @@ fn main() {
             changed: Default::default(),
             speed_bits: Default::default(),
             tray_there: Default::default(),
+            videos: Default::default(),
             art: Art::new(thumbs),
         }
     });
@@ -2083,6 +2205,16 @@ fn main() {
     let start = [167, 139, 250];
     let app = Rc::new(App {
         ui,
+        video: Default::default(),
+        video_ready: Cell::new(false),
+        video_size: Cell::new(0),
+        clip: RefCell::default(),
+        clips: RefCell::default(),
+        looking: RefCell::default(),
+        chosen: RefCell::default(),
+        covered: Cell::new(false),
+        rest: Timer::default(),
+        pressing: Cell::new(false),
         back,
         start: Instant::now(),
         queue: RefCell::new(QueueState::new()),
@@ -2255,7 +2387,16 @@ fn main() {
     }
     if let Some(id) = value("--play") {
         // For measurements: starts a song without a click.
-        app.start(js_item_to_track(&json!({ "id": id, "title": id, "thumbnail": format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg") })), None, None);
+        let w: Vec<&str> = id.split('|').collect();
+        let id = w[0];
+        let art = match w.get(3) {
+            Some(url) if url.starts_with("http") => url.to_string(),
+            name => format!(
+                "https://i.ytimg.com/vi/{id}/{}.jpg",
+                name.unwrap_or(&"hqdefault")
+            ),
+        };
+        app.start(js_item_to_track(&json!({ "id": id, "title": w.get(1).unwrap_or(&id), "artistName": w.get(2).unwrap_or(&""), "thumbnail": art })), None, None);
     }
     if let Some(q) = value("--search") {
         app.start_search(&q);

@@ -23,7 +23,7 @@ llm-audio = { path = "../llm-audio" }
 llm-ytm = { path = "../llm-ytm" }
 llm-api = { path = "../llm-api" }
 llm-storage = { path = "../llm-storage" }
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
 reqwest.workspace = true
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
 serde_json.workspace = true
@@ -38,8 +38,15 @@ dirs.workspace = true
 chrono.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
+# The picture of a video; Slint brings it along.
+glow = "0.18"
+
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+# The picture of a video; Slint brings it along.
+glow = "0.18"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 tray-icon = { version = "0.27", default-features = false }

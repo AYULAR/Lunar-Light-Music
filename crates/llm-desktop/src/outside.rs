@@ -181,6 +181,7 @@ impl App {
             self.redo_art();
             self.watch(1);
             self.animate();
+            self.picture_due();
         }
     }
 
@@ -202,6 +203,7 @@ impl App {
         self.keep_playback();
         self.hidden.set(true);
         self.frames.stop();
+        self.picture_due();
         let _ = self.ui.hide();
     }
 

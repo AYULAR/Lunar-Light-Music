@@ -377,11 +377,11 @@ export component Main inherits Window {
     Rectangle {
     width: 100%; height: 100%; opacity: S.win-opacity < 0.995 ? S.win-opacity : 1;
     background: S.win-opacity < 0.995 ? root.ground : transparent;
-    Image { width: 100%; height: 100%; source: S.old-back; image-fit: fill; image-rendering: smooth; visible: S.back-fade < 1; }
-    Image { width: 100%; height: 100%; source: S.back; image-fit: fill; image-rendering: smooth; opacity: S.back-fade; }
-    for s in S.stars: Rectangle { visible: !S.flat; x: s.x * root.width; y: s.y * root.height; width: s.size; height: s.size; border-radius: s.size / 2; background: white.with-alpha(S.light ? s.alpha * 0.16 : s.alpha); }
+    Image { width: 100%; height: 100%; source: S.old-back; image-fit: fill; image-rendering: smooth; visible: S.back-fade < 1 && !S.film; }
+    Image { width: 100%; height: 100%; source: S.back; image-fit: fill; image-rendering: smooth; opacity: S.back-fade; visible: !S.film; }
+    for s in S.stars: Rectangle { visible: !S.flat && !S.film; x: s.x * root.width; y: s.y * root.height; width: s.size; height: s.size; border-radius: s.size / 2; background: white.with-alpha(S.light ? s.alpha * 0.16 : s.alpha); }
 
-    if S.expanded && !S.closing: Bars { x: S.side; y: S.theater ? 0px : 48px; width: root.width - S.side; height: root.height - self.y; }
+    if S.expanded && !S.closing && !S.film: Bars { x: S.side; y: S.theater ? 0px : 48px; width: root.width - S.side; height: root.height - self.y; }
 
     keys := FocusScope {
         key-pressed(e) => {

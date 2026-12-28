@@ -63,9 +63,59 @@ component Extras inherits Rectangle {
     Timer { interval: 500ms; running: S.sleep-counts; triggered => { S.sleep-tick(); } }
 }
 
+// Song or video, where there is a video.
+component Kind inherits Rectangle {
+    width: 148px; height: 32px; border-radius: 16px; background: S.glass; border-width: 1px; border-color: S.line;
+    property <bool> on: S.video-on;
+    Rectangle { x: root.on ? 74px : 3px; y: 3px; width: 71px; height: 26px; border-radius: 13px; background: S.accent.with-alpha(0.30); animate x { duration: 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); } }
+    for word[i] in ["曲", "映像"]: Rectangle {
+        x: i * 74px; width: 74px;
+        accessible-role: button; accessible-label: word; accessible-action-default => { t.clicked(); }
+        Text { text: word; font-size: 12.5px; font-weight: 600; color: (i == 1) == root.on ? S.text : S.sub; }
+        t := TouchArea { mouse-cursor: pointer; clicked => { if ((i == 1) != root.on) { S.toggle-video(); } } }
+    }
+}
+
+// The theater with a video: it takes the whole window, and what is above it leaves with the pointer at rest.
+component Film inherits Rectangle {
+    property <float> t: S.tools;
+    animate t { duration: 350ms; easing: ease; }
+    background: #000000;
+    Image { width: 100%; height: 100%; source: S.video; image-fit: contain; image-rendering: smooth; init => { S.video-corner = 0; } }
+    TouchArea {
+        mouse-cursor: root.t > 0 ? MouseCursor.default : MouseCursor.none;
+        double-clicked => { S.toggle-theater(); }
+    }
+    if root.t > 0: Rectangle {
+        opacity: root.t;
+        Rectangle { y: parent.height - self.height; height: 210px; background: @linear-gradient(0deg, #000000d9 0%, #0000008c 45%, #00000000 100%); }
+        GhostButton { x: 22px; y: 18px; width: 38px; height: 38px; icon-size: 19px; icon: @image-url("icons/down.svg"); fill: #00000059; edge: #ffffff2e; label: "閉じる"; clicked => { S.toggle-theater(); } }
+        Text { x: 36px; y: parent.height - 142px; width: parent.width - 72px; text: S.title; color: #ffffff; font-size: 25px; font-weight: 700; overflow: elide; }
+        Text { x: 36px; y: parent.height - 106px; width: parent.width - 72px; text: S.artist; color: #ffffffb8; font-size: 14px; overflow: elide; }
+    }
+    bar := Slider {
+        x: 36px; y: parent.height - 76px; width: parent.width - 72px; visible: root.t > 0; opacity: root.t;
+        label: "再生位置"; thumb: 13px; track: #ffffff3d; fill: S.accent; glow: true; grow: true;
+        value <=> S.position; from: S.ab-a; to: S.ab-b; started => { S.seek-start(); } released(v) => { S.seek(v); }
+    }
+    if root.t > 0: Rectangle {
+        y: parent.height - 56px; height: 46px; opacity: root.t;
+        Text { x: 36px; text: S.cur-time + " / " + S.dur-time; color: #ffffffb8; font-size: 12px; }
+        GhostButton { x: parent.width / 2 - 82px; y: 1px; icon: @image-url("icons/prev.svg"); label: "前へ"; clicked => { S.prev(); } }
+        PlayButton { x: parent.width / 2 - 23px; y: 0; size: 46px; icon-size: 19px; }
+        GhostButton { x: parent.width / 2 + 38px; y: 1px; icon: @image-url("icons/next.svg"); label: "次へ"; clicked => { S.next(); } }
+        GhostButton { x: parent.width - 184px; y: 1px; icon: @image-url("icons/lyrics.svg"); label: "歌詞"; active: S.panel == "lyrics"; clicked => { S.open-panel("lyrics"); } }
+        GhostButton { x: parent.width - 132px; y: 1px; icon: @image-url("icons/queue.svg"); label: "キュー"; active: S.panel == "queue"; clicked => { S.open-panel("queue"); } }
+        GhostButton { x: parent.width - 80px; y: 1px; icon: @image-url("icons/theater.svg"); active: true; label: "シアターモード"; clicked => { S.toggle-theater(); } }
+    }
+}
+
 export component Player inherits Rectangle {
     // This element covers everything right of the sidebar and below the toolbar.
     property <bool> th: S.theater;
+    property <float> tools: S.tools;
+    animate tools { duration: 350ms; easing: ease; }
+    property <float> aspect: S.has-video ? S.video-aspect : S.art-aspect;
     property <bool> low: S.win-h <= 760px;
     // What the panel at the right leaves; where that is too little for two columns they go below each other.
     property <float> aside: S.panel-there ? 1 : 0;
@@ -79,9 +129,9 @@ export component Player inherits Rectangle {
     property <length> gap: narrow ? 22px : clamp(S.win-w * 0.04, 24px, 56px);
     property <length> play: mid && low ? 48px : S.win-w <= 980px ? 52px : 58px;
     property <length> th-h: low ? min(S.win-h * 0.27, 420px) : S.win-h <= 900px ? min(S.win-h * 0.34, 480px) : min(S.win-h * 0.44, 600px);
-    property <length> mid-h: th ? min(th-h, room * 0.92 / max(S.art-aspect, 0.1)) : stack ? max(60px, min(min(440px, root.height - details.tall - th-gap - 48px), (room - 48px) / max(S.art-aspect, 0.1))) : 0px;
-    property <length> art-w: mid ? mid-h * S.art-aspect : narrow ? min(S.win-w * 0.72, 320px) : min(col-w, 640px);
-    property <length> art-h: mid ? mid-h : art-w / max(S.art-aspect, 0.1);
+    property <length> mid-h: th ? min(th-h, room * 0.92 / max(root.aspect, 0.1)) : stack ? max(60px, min(min(440px, root.height - details.tall - th-gap - 48px), (room - 48px) / max(root.aspect, 0.1))) : 0px;
+    property <length> art-w: mid ? mid-h * root.aspect : narrow ? min(S.win-w * 0.72, 320px) : min(col-w, 640px);
+    property <length> art-h: mid ? mid-h : art-w / max(root.aspect, 0.1);
     property <length> th-gap: clamp(S.win-h * 0.026, 16px, 28px);
     property <length> th-top: (root.height - art-h - th-gap - details.tall) / 2;
     property <length> middle: 26px + (root.height - 52px) / 2;
@@ -94,6 +144,7 @@ export component Player inherits Rectangle {
     animate out { duration: 190ms; easing: cubic-bezier(0.4, 0, 1, 1); }
 
     stage := Enter {
+        visible: !S.film;
         x: root.mid ? (root.room - root.art-w) / 2 : round((36px + (root.col-w - root.art-w) / 2) / 1px) * 1px;
         y: (root.mid ? root.th-top : round((root.middle - root.art-h / 2) / 1px) * 1px) + root.out * 7px;
         width: root.art-w;
@@ -112,8 +163,14 @@ export component Player inherits Rectangle {
             inner-shadow-color: #ffffff29;
             inner-shadow-offset-y: 1px;
         }
-        if S.has-art: Image { x: 11px; y: 11px; width: round((parent.width - 22px) / 1px) * 1px; height: round((parent.height - 22px) / 1px) * 1px; source: S.art; image-fit: fill; image-rendering: smooth; }
-        if !S.has-art: Rectangle {
+        if S.has-video: Image {
+            x: 11px; y: 11px; width: round((parent.width - 22px) / 1px) * 1px; height: round((parent.height - 22px) / 1px) * 1px; source: S.video; image-fit: fill; image-rendering: smooth;
+            property <float> corner: 16px / max(self.width, 1px);
+            changed corner => { S.video-corner = self.corner; }
+            init => { S.video-corner = self.corner; }
+        }
+        if S.has-art && !S.has-video: Image { x: 11px; y: 11px; width: round((parent.width - 22px) / 1px) * 1px; height: round((parent.height - 22px) / 1px) * 1px; source: S.art; image-fit: fill; image-rendering: smooth; }
+        if !S.has-art && !S.has-video: Rectangle {
             x: 11px; y: 11px; width: parent.width - 22px; height: parent.height - 22px; border-radius: 16px;
             background: @linear-gradient(155deg, #ffffff0f, #ffffff04);
             Rectangle { width: 52px; height: 52px; border-radius: 26px; border-width: 1.7px; border-color: S.sub.with-alpha(0.34); }
@@ -121,7 +178,15 @@ export component Player inherits Rectangle {
         }
     }
 
+    if !root.th && S.video-there: Kind {
+        x: stage.x + (stage.width - self.width) / 2;
+        // Where it is above a square cover, so that it stays under the pointer.
+        y: root.mid ? stage.y - 50px : max(4px, root.middle - root.art-w / 2 - 50px);
+        opacity: stage.opacity * root.tools;
+    }
+
     details := Enter {
+        visible: !S.film;
         in-out property <length> tall: root.mid
             ? 38px + 10px + root.h1 * 1.3 + 8px + root.h2-line + 5px + 19px + root.seek-gap + 22px + root.row-gap + root.play + root.row-gap + actions.height + 8px + (S.notice == "" ? 0px : 17px)
             : 184px + root.play + root.h1 * 1.2 + root.h2-line + root.seek-gap + actions.height;
@@ -140,10 +205,12 @@ export component Player inherits Rectangle {
         init => { S.player-x = self.from-x; S.player-y = self.from-y; }
         opacity: self.t * (1 - root.out);
 
+        // Its words move up to where the button was.
+        property <length> led: -49px * (1 - root.tools);
         property <length> lx: root.mid ? max(0px, (self.width - 65px - state.preferred-width) / 2) : 0px;
-        GhostButton { x: details.lx; y: 0; width: 38px; height: 38px; icon-size: 19px; icon: @image-url("icons/down.svg"); fill: S.glass; edge: S.line; label: "閉じる"; clicked => { S.hide-player(); } }
-        Rectangle { x: details.lx + 49px; y: 15.5px; width: 7px; height: 7px; border-radius: 3.5px; background: S.playing ? S.accent : #6f6a80; drop-shadow-blur: S.playing ? 12px : 0px; drop-shadow-color: S.playing ? S.accent.with-alpha(0.9) : transparent; animate background { duration: 400ms; easing: ease; } }
-        state := Text { x: details.lx + 65px; y: 11.5px; height: 15px; vertical-alignment: center; text: S.status; color: S.sub; font-size: 11px; letter-spacing: 1.98px; width: parent.width - 65px - details.lx; overflow: elide; }
+        GhostButton { opacity: root.tools; x: details.lx; y: 0; width: 38px; height: 38px; icon-size: 19px; icon: @image-url("icons/down.svg"); fill: S.glass; edge: S.line; label: "閉じる"; clicked => { S.hide-player(); } }
+        Rectangle { x: details.lx + 49px + details.led * (root.mid ? 0.5 : 1); y: 15.5px; width: 7px; height: 7px; border-radius: 3.5px; background: S.playing ? S.accent : #6f6a80; drop-shadow-blur: S.playing ? 12px : 0px; drop-shadow-color: S.playing ? S.accent.with-alpha(0.9) : transparent; animate background { duration: 400ms; easing: ease; } }
+        state := Text { x: details.lx + 65px + details.led * (root.mid ? 0.5 : 1); y: 11.5px; height: 15px; vertical-alignment: center; text: S.status; color: S.sub; font-size: 11px; letter-spacing: 1.98px; width: parent.width - 65px - details.lx; overflow: elide; }
 
         title := Rectangle {
             x: 0; y: root.mid ? 48px : 47px; width: parent.width; height: root.h1 * (root.mid ? 1.3 : 1.2); clip: root.mid;
@@ -173,13 +240,14 @@ export component Player inherits Rectangle {
             right := Text { x: parent.width - self.width; y: 3px; height: 16px; vertical-alignment: center; text: S.dur-time; color: S.sub; font-size: 12px; }
             bar := Slider {
                 x: left.width + 16px; y: 2px; width: parent.width - left.width - right.width - 32px;
-                label: "再生位置"; thumb: 13px; track: S.seek-track; fill: S.accent; glow: true; grow: true;
+                label: "再生位置"; thumb: 13px; knob-there: root.tools; track: S.seek-track; fill: S.accent; glow: true; grow: true;
                 value <=> S.position; from: S.ab-a; to: S.ab-b;
                 started => { S.seek-start(); }
                 released(v) => { S.seek(v); }
             }
         }
         controls := Rectangle {
+            opacity: root.tools;
             property <bool> loud: !root.stack || parent.width >= root.play + 252px;
             property <length> wide: root.play + (!self.loud ? 216px : S.win-w <= 980px ? 252px : S.win-w <= 1150px ? 331px : 371px);
             x: root.mid ? (parent.width - self.wide) / 2 : 0px; y: row.y + 22px + root.row-gap; width: parent.width; height: root.play;
@@ -192,6 +260,7 @@ export component Player inherits Rectangle {
             Slider { x: 262px + root.play; y: (root.play - 18px) / 2; width: S.win-w <= 1150px ? 64px : 104px; visible: S.win-w > 980px; label: "音量"; value <=> S.volume; moved(v) => { S.set-volume(v); } }
         }
         actions := Rectangle {
+            opacity: root.tools;
             // With everything laid out the buttons may need a second line.
             property <length> all: 310px + extras.wide;
             property <bool> inline: S.more-inline && (!root.stack || extras.wide <= parent.width);
@@ -217,12 +286,13 @@ export component Player inherits Rectangle {
 
     Rectangle {
         x: parent.width - 26px - self.width; y: root.th ? 62px : 14px; width: 200px; height: root.th ? 66px : 58px;
-        visible: S.show-clock;
+        visible: S.show-clock && !S.film;
         opacity: 0.85 * (1 - root.out) * fade.t;
         fade := Enter { time: 800ms; }
         Text { x: parent.width - self.width; y: 0; height: root.th ? 48px : 40px; vertical-alignment: center; text: S.clock; color: S.text; font-size: root.th ? 36px : 30px; font-weight: 200; letter-spacing: root.th ? 2.88px : 2.4px; }
         Text { x: parent.width - self.width; y: root.th ? 51px : 43px; height: 15px; vertical-alignment: center; text: S.date; color: S.sub; font-size: 11.5px; letter-spacing: 2.07px; }
     }
+    if S.film: Film { }
 }
 
 // What is behind the three dots.

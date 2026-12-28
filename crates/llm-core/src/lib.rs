@@ -215,6 +215,10 @@ pub struct AppSettings {
     pub resume_playback: bool,
     pub record_search_history: bool,
     pub show_recent_plays: bool,
+    /// No music videos at all, only songs.
+    pub songs_only: bool,
+    /// A song that has a video starts as its video.
+    pub video_first: bool,
     pub viz_preset: String,
     pub viz_intensity: f32,
     pub pitch_preserve_formant: bool,
@@ -301,6 +305,8 @@ impl Default for AppSettings {
             resume_playback: true,
             record_search_history: true,
             show_recent_plays: true,
+            songs_only: false,
+            video_first: false,
             viz_preset: "standard".to_string(),
             viz_intensity: 0.8,
             pitch_preserve_formant: false,
