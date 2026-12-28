@@ -15,6 +15,7 @@ mod outside;
 mod pages;
 mod panel;
 mod settings;
+mod sift;
 mod single;
 #[cfg(windows)]
 mod smtc;
@@ -122,6 +123,7 @@ struct App {
     /// Search results or the open page, below what `pages` says about it.
     page: Rc<VecModel<Section>>,
     page_items: RefCell<HashMap<String, Value>>,
+    sift: RefCell<sift::Sift>,
     pages: RefCell<pages::Pages>,
     menu: RefCell<(Value, i32, Vec<pages::Act>)>,
     suggests: Rc<VecModel<Suggest>>,
@@ -180,6 +182,8 @@ struct App {
     form_turn: Cell<u64>,
     side_lists: Rc<VecModel<Item>>,
     picks: Rc<VecModel<Item>>,
+    picks_on: Rc<VecModel<bool>>,
+    drop_timer: Timer,
     stats: RefCell<ListeningStats>,
     stat_tracks: Rc<VecModel<StatRank>>,
     stat_artists: Rc<VecModel<StatRank>>,
@@ -698,6 +702,23 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Plays one of these songs, with all of them as the queue.
+    fn start_all(self: &Rc<Self>, songs: &[Value], at: usize, list: Option<String>) {
+        self.skips.set(0);
+        // An answer still on its way is for another queue.
+        self.radio.set(self.radio.get() + 1);
+        let items: Vec<Track> = songs.iter().map(js_item_to_track).collect();
+        let track = items[at].clone();
+        {
+            let mut q = self.queue.borrow_mut();
+            q.items = items;
+            q.current_index = Some(at);
+            q.restart_shuffle();
+        }
+        *self.queue_list.borrow_mut() = list;
+        self.play(track);
     }
 
     fn play(self: &Rc<Self>, track: Track) {
@@ -1568,6 +1589,8 @@ impl App {
         on!(on_new_list, |me, with| me.ask_new(with));
         on!(on_manage_list, |me| me.ask_manage());
         on!(on_save_list, |me| me.save_shown());
+        on!(on_save_picks, |me| me.save_picks());
+        on!(on_undo, |me| me.undo_drop());
         on!(on_pick_list, |me, i| me.pick_list(i as usize));
         on!(on_form_go, |me| me.form_go());
         on!(on_form_delete, |me| me.form_delete());
@@ -1636,6 +1659,7 @@ impl App {
                 me.ui.invoke_blur();
             }
         });
+        on!(on_sift, |me, q| me.sift_by(Some(q.into()), None));
         on!(on_play_page, |me, shuffle| me.play_page(shuffle));
         on!(on_set_chip, |me, k| me.set_chip(&k));
         on!(on_empty_clicked, |me| me.empty_clicked());
@@ -1994,6 +2018,7 @@ fn main() {
         sections: Rc::new(VecModel::default()),
         page: Rc::new(VecModel::default()),
         page_items: RefCell::default(),
+        sift: RefCell::default(),
         pages: RefCell::default(),
         menu: RefCell::new((Value::Null, -1, vec![])),
         suggests: Rc::new(VecModel::default()),
@@ -2045,6 +2070,8 @@ fn main() {
         form_turn: Cell::new(0),
         side_lists: Rc::new(VecModel::default()),
         picks: Rc::new(VecModel::default()),
+        picks_on: Rc::new(VecModel::default()),
+        drop_timer: Timer::default(),
         stats: RefCell::default(),
         stat_tracks: Rc::new(VecModel::default()),
         stat_artists: Rc::new(VecModel::default()),
@@ -2107,6 +2134,9 @@ fn main() {
     ));
     s.set_lists(ModelRc::from(
         app.side_lists.clone() as Rc<dyn Model<Data = Item>>
+    ));
+    s.set_picks_on(ModelRc::from(
+        app.picks_on.clone() as Rc<dyn Model<Data = bool>>
     ));
     s.set_picks(ModelRc::from(
         app.picks.clone() as Rc<dyn Model<Data = Item>>
@@ -2187,6 +2217,7 @@ fn main() {
     // Goes on without a window, which may be put away in the tray.
     slint::run_event_loop_until_quit().expect("event loop");
 
+    app.finish_drop_at_end();
     app.finish_listening();
     app.keep_playback();
     app.save_settings();

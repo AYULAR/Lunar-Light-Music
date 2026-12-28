@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use llm_core::is_valid_video_id;
 use llm_ytm::cookies::bare_playlist_id;
 use serde_json::{json, Value};
+use slint::{Model, TimerMode};
 
 use crate::art::{self, Shape};
 use crate::pages::Nav;
@@ -22,6 +23,8 @@ const IN_SIDEBAR: usize = 16;
 const FRESH: Duration = Duration::from_secs(180);
 /// How long the server may lag behind a change made here.
 const LAG: Duration = Duration::from_secs(60);
+/// How long a song taken out of a playlist can be put back.
+const UNDO: Duration = Duration::from_secs(6);
 
 #[derive(Default)]
 pub struct Lists {
@@ -38,6 +41,39 @@ pub struct Lists {
     /// The song a playlist is being chosen or made for.
     song: Value,
     pub privacy: usize,
+    /// The playlists on offer for `song`, and whether each has it.
+    offer: Vec<(Value, bool)>,
+    /// A song taken off the screen, but not yet out of its playlist.
+    dropping: Option<Dropping>,
+}
+
+struct Dropping {
+    list: String,
+    song: Value,
+    /// The page as it was, for the way back.
+    page: Value,
+}
+
+/// The playlists of the library with whether they have the song. Pictures come from `mine`,
+/// what can be filled at all from the server.
+fn offer(mine: &[Value], server: Vec<Value>) -> Vec<(Value, bool)> {
+    if server.is_empty() {
+        return mine.iter().map(|v| (v.clone(), false)).collect();
+    }
+    let pic = |id: &str| {
+        let known = mine.iter().find(|m| bare(text(m, "id")) == bare(id));
+        known.map(|m| m["thumbnail"].clone())
+    };
+    server
+        .into_iter()
+        .map(|mut v| {
+            if let Some(p) = pic(text(&v, "id")).filter(|p| p.is_string()) {
+                v["thumbnail"] = p;
+            }
+            let has = v["has"] == true;
+            (v, has)
+        })
+        .collect()
 }
 
 fn bare(id: &str) -> String {
@@ -103,7 +139,8 @@ enum Edit {
         songs: Vec<String>,
     },
     Add(String),
-    Drop(String),
+    /// The song, and its place in the playlist when that is known.
+    Drop(String, String),
     Keep(bool),
     Change {
         name: Option<String>,
@@ -139,7 +176,10 @@ async fn edit(back: &Back, id: &str, what: Edit) -> Result<String, String> {
                 .await;
         }
         Edit::Add(v) => c.add_videos_to_playlist(id, &song(v)?).await?,
-        Edit::Drop(v) => c.remove_videos_from_playlist(id, &song(v)?).await?,
+        Edit::Drop(v, place) if place.is_empty() => {
+            c.remove_videos_from_playlist(id, &song(v)?).await?
+        }
+        Edit::Drop(v, place) => c.remove_playlist_entries(id, &[(place, v)]).await?,
         Edit::Keep(on) => c.set_playlist_library_saved(id, on).await?,
         Edit::Change { name, about } => {
             if let Some(n) = name {
@@ -168,7 +208,7 @@ impl App {
         });
     }
 
-    fn open_list_id(&self) -> Option<String> {
+    pub fn open_list_id(&self) -> Option<String> {
         match &self.pages.borrow().now {
             Nav::Page { kind, id, .. } if kind == "playlist" => Some(id.clone()),
             _ => None,
@@ -359,26 +399,97 @@ impl App {
         self.toggle_saved(&id, &title, &pic);
     }
 
+    /// The song leaves the screen at once, and the playlist once the way back is gone.
     pub fn drop_from_list(self: &Rc<Self>, song: &Value) {
-        let Some(id) = self.open_list_id() else {
+        let Some(list) = self.open_list_id() else {
             return;
         };
-        let (list, title, pic) = (
-            id.clone(),
-            text(song, "title").to_string(),
-            text(song, "thumbnail").to_string(),
-        );
-        self.edit(
-            &id,
-            Edit::Drop(text(song, "id").into()),
-            move |app, done| match done {
-                Ok(_) => {
-                    app.toast("プレイリストから削除しました", &title, &pic);
-                    app.list_filled(&list);
+        self.finish_drop();
+        let page = self.pages.borrow().shown.clone();
+        let mut left = page.clone();
+        for sec in left["sections"].as_array_mut().into_iter().flatten() {
+            if let Some(items) = sec["items"].as_array_mut() {
+                let same =
+                    |v: &Value| v["id"] == song["id"] && v["setVideoId"] == song["setVideoId"];
+                if let Some(at) = items.iter().position(same) {
+                    items.remove(at);
+                    break;
                 }
-                Err(e) => app.toast("削除できませんでした", &e, &pic),
-            },
+            }
+        }
+        let first = left["sections"][0]["items"][0].clone();
+        left["playAll"] = first;
+        self.render(left, self.s().get_page_scroll());
+        self.lists.borrow_mut().dropping = Some(Dropping {
+            list,
+            song: song.clone(),
+            page,
+        });
+        self.toast(
+            "プレイリストから削除しました",
+            text(song, "title"),
+            text(song, "thumbnail"),
         );
+        self.s().set_toast_undo(true);
+        let me = self.clone();
+        self.drop_timer
+            .start(TimerMode::SingleShot, UNDO, move || me.finish_drop());
+    }
+
+    /// Puts back what was taken off the screen last.
+    pub fn undo_drop(self: &Rc<Self>) {
+        self.drop_timer.stop();
+        self.s().set_toast_open(false);
+        let Some(d) = self.lists.borrow_mut().dropping.take() else {
+            return;
+        };
+        if self.open_list_id().as_ref() == Some(&d.list) {
+            self.render(d.page, self.s().get_page_scroll());
+        }
+    }
+
+    /// Takes the song out of the playlist now.
+    pub fn finish_drop(self: &Rc<Self>) {
+        self.drop_timer.stop();
+        let Some(d) = self.lists.borrow_mut().dropping.take() else {
+            return;
+        };
+        if self.s().get_toast_undo() {
+            self.s().set_toast_open(false);
+        }
+        self.forget_list(&d.list);
+        let what = Edit::Drop(
+            text(&d.song, "id").into(),
+            text(&d.song, "setVideoId").into(),
+        );
+        let (id, song) = (d.list.clone(), d.song);
+        self.edit(&d.list, what, move |app, done| {
+            app.forget_list(&id);
+            if let Err(e) = done {
+                app.toast("削除できませんでした", &e, text(&song, "thumbnail"));
+                app.list_filled(&id);
+            }
+        });
+    }
+
+    /// The program ends: what was taken off the screen still has to leave the playlist.
+    pub fn finish_drop_at_end(&self) {
+        let Some(d) = self.lists.borrow_mut().dropping.take() else {
+            return;
+        };
+        let what = Edit::Drop(
+            text(&d.song, "id").into(),
+            text(&d.song, "setVideoId").into(),
+        );
+        let back = self.back.clone();
+        let work = async move { edit(&back, &d.list, what).await };
+        let done = self
+            .back
+            .rt
+            .block_on(async { tokio::time::timeout(Duration::from_secs(5), work).await });
+        if !matches!(done, Ok(Ok(_))) {
+            eprintln!("playlist: the song could not be taken out");
+        }
     }
 
     /// The songs of a playlist have changed.
@@ -434,63 +545,134 @@ impl App {
     }
 
     pub fn ask_pick(self: &Rc<Self>, song: Value) {
+        self.finish_drop();
+        let id = text(&song, "id").to_string();
         self.lists.borrow_mut().song = song;
         self.picks.set_vec(vec![]);
+        self.picks_on.set_vec(vec![]);
         self.s().set_form_loading(true);
         self.open_form("pick", "", "");
         let turn = self.form_turn.get();
         self.fetch_mine(move |app, error| {
-            if app.form_turn.get() == turn {
-                app.show_picks(error);
+            if app.form_turn.get() != turn {
+                return;
             }
+            let back = app.back.clone();
+            app.back.rt.spawn(async move {
+                let has = match back.client() {
+                    Some(c) => c.fetch_playlists_for(&[id]).await.unwrap_or_default(),
+                    None => vec![],
+                };
+                on_ui(move |app| {
+                    if app.form_turn.get() == turn {
+                        app.show_picks(has, error);
+                    }
+                });
+            });
         });
     }
 
-    fn show_picks(&self, error: Option<String>) {
-        let list = self.lists.borrow().mine.clone();
+    /// `server`: the playlists songs can be put into, as YouTube Music tells them; without
+    /// them those of the library stand in.
+    fn show_picks(&self, server: Vec<Value>, error: Option<String>) {
+        let list = {
+            let mut l = self.lists.borrow_mut();
+            l.offer = offer(&l.mine, server);
+            l.offer.iter().map(|o| o.0.clone()).collect::<Vec<_>>()
+        };
         self.s().set_form_loading(false);
         match error {
             Some(e) => self.say_form(&format!("読み込みに失敗しました: {e}"), true, false),
             None => self.say_form("プレイリストがありません", false, false),
         }
-        self.picks
-            .set_vec(list.iter().map(Self::make_item).collect::<Vec<Item>>());
+        let has: Vec<bool> = self.lists.borrow().offer.iter().map(|o| o.1).collect();
+        let items = list.iter().zip(&has).map(|(v, has)| Item {
+            badge: if *has { "追加済み" } else { "" }.into(),
+            ..Self::make_item(v)
+        });
+        self.picks.set_vec(items.collect::<Vec<Item>>());
+        self.picks_on.set_vec(has);
+        self.s().set_picks_changed(false);
         self.list_art(&list, ModelKey::Picks, 44.);
     }
 
+    /// Ticks a playlist, or takes the tick away.
     pub fn pick_list(self: &Rc<Self>, i: usize) {
-        let (list, song) = {
-            let l = self.lists.borrow();
-            let Some(v) = l.mine.get(i) else { return };
-            (v.clone(), l.song.clone())
+        let Some(on) = self.picks_on.row_data(i) else {
+            return;
         };
+        self.picks_on.set_row_data(i, !on);
+        self.s().set_picks_changed(!self.picked().is_empty());
+    }
+
+    /// The playlists whose tick has changed, and whether the song goes into each.
+    fn picked(&self) -> Vec<(Value, bool)> {
+        let l = self.lists.borrow();
+        l.offer
+            .iter()
+            .zip(self.picks_on.iter())
+            .filter(|((_, has), on)| has != on)
+            .map(|((v, _), on)| (v.clone(), on))
+            .collect()
+    }
+
+    /// Puts the song into the playlists that were ticked, and out of those no longer so.
+    pub fn save_picks(self: &Rc<Self>) {
+        let (changes, song) = (self.picked(), self.lists.borrow().song.clone());
+        if changes.is_empty() {
+            self.s().set_modal("".into());
+            return;
+        }
         self.s().set_form_busy(true);
-        let turn = self.form_turn.get();
-        let id = text(&list, "id").to_string();
-        self.edit(
-            &id,
-            Edit::Add(text(&song, "id").into()),
-            move |app, done| {
-                let pic = text(&song, "thumbnail");
-                match done {
-                    Ok(_) => {
-                        app.close_form(turn);
-                        app.toast(
-                            "プレイリストに追加しました",
-                            &format!("{} → {}", text(&song, "title"), text(&list, "title")),
-                            pic,
-                        );
-                        app.list_filled(text(&list, "id"));
-                    }
-                    Err(e) => {
-                        if app.form_turn.get() == turn {
-                            app.s().set_form_busy(false);
-                        }
-                        app.toast("追加できませんでした", &e, pic);
-                    }
+        let (back, turn) = (self.back.clone(), self.form_turn.get());
+        self.back.rt.spawn(async move {
+            let mut into = vec![];
+            let mut out = vec![];
+            let mut why = None;
+            let id = text(&song, "id").to_string();
+            for (list, on) in changes {
+                let what = if on {
+                    Edit::Add(id.clone())
+                } else {
+                    Edit::Drop(id.clone(), String::new())
+                };
+                match edit(&back, text(&list, "id"), what).await {
+                    Ok(_) if on => into.push(list),
+                    Ok(_) => out.push(list),
+                    Err(e) => why = Some(format!("{}: {e}", text(&list, "title"))),
                 }
-            },
-        );
+            }
+            on_ui(move |app| {
+                let names = |l: &[Value]| {
+                    let all: Vec<&str> = l.iter().map(|v| text(v, "title")).collect();
+                    all.join("、")
+                };
+                let (title, pic) = (text(&song, "title"), text(&song, "thumbnail"));
+                app.close_form(turn);
+                match (&why, into.is_empty(), out.is_empty()) {
+                    (Some(e), true, true) => app.toast("追加できませんでした", e, pic),
+                    (Some(e), ..) => app.toast("一部を変更できませんでした", e, pic),
+                    (_, _, true) => app.toast(
+                        "プレイリストに追加しました",
+                        &format!("{title} → {}", names(&into)),
+                        pic,
+                    ),
+                    (_, true, _) => app.toast(
+                        "プレイリストから削除しました",
+                        &format!("{title} ← {}", names(&out)),
+                        pic,
+                    ),
+                    _ => app.toast(
+                        "プレイリストを変更しました",
+                        &format!("追加: {}　削除: {}", names(&into), names(&out)),
+                        pic,
+                    ),
+                }
+                for list in into.iter().chain(&out) {
+                    app.list_filled(text(list, "id"));
+                }
+            });
+        });
     }
 
     /// Closes the window an answer belongs to, not one opened since.
@@ -645,7 +827,11 @@ impl App {
 
     pub fn demo_pick(self: &Rc<Self>) {
         self.open_form("pick", "", "");
-        self.show_picks(None);
+        let mut mine = self.lists.borrow().mine.clone();
+        if let Some(v) = mine.get_mut(1) {
+            v["has"] = true.into();
+        }
+        self.show_picks(mine, None);
     }
 }
 
@@ -669,6 +855,19 @@ mod tests {
         l.know(vec![list("VLPLa"), list("VLPLnew")]);
         assert!(l.made.is_empty() && l.mine.len() == 2);
         assert_eq!(l.sidebar(vec![list("VLPLa"), list("PLnew")]).len(), 2);
+    }
+
+    #[test]
+    fn the_offer_knows_which_lists_have_the_song() {
+        let mut mine = list("VLPLa");
+        mine["thumbnail"] = "a.jpg".into();
+        let server = vec![
+            json!({ "id": "PLa", "title": "a", "has": true, "thumbnail": "" }),
+            json!({ "id": "PLb", "title": "b", "has": null }),
+        ];
+        let got = offer(std::slice::from_ref(&mine), server);
+        assert!(got[0].1 && got[0].0["thumbnail"] == "a.jpg" && !got[1].1);
+        assert_eq!(offer(std::slice::from_ref(&mine), vec![]), [(mine, false)]);
     }
 
     #[test]
@@ -759,7 +958,7 @@ impl App {
             let change = Edit::Change { name: Some("Lunarテスト2".into()), about: Some("変更後".into()) };
             eprintln!("test: change {:?}", edit(&back, &id, change).await);
             look("changed").await;
-            eprintln!("test: drop {:?}", edit(&back, &id, Edit::Drop(song)).await);
+            eprintln!("test: drop {:?}", edit(&back, &id, Edit::Drop(song, String::new())).await);
             look("emptied").await;
             for _ in 0..3 {
                 let gone = edit(&back, &id, Edit::Delete).await;

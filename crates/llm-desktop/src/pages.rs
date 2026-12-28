@@ -70,7 +70,7 @@ pub struct Pages {
     turn: u64,
     cache: Vec<(String, Instant, Value)>,
     /// What is on screen.
-    shown: Value,
+    pub shown: Value,
     last_query: String,
 }
 
@@ -176,7 +176,6 @@ fn in_playlist(tracks: &[llm_core::Track], id: &str) -> Vec<Value> {
     tracks.iter().map(with).collect()
 }
 
-/// The page in the shape the versions before 0.3 had it.
 /// The kind of the page [`Nav::compare`] opens.
 const COMPARE: &str = "compare";
 
@@ -230,9 +229,15 @@ async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
             // The account also sees its private ones.
             if let Some(client) = back.client() {
                 if let Ok(p) = client.fetch_playlist_page(id).await {
-                    let tracks: Vec<llm_core::Track> =
-                        p.tracks.into_iter().map(|t| t.track).collect();
-                    let items = in_playlist(&tracks, bare_playlist_id(id));
+                    let (tracks, places): (Vec<_>, Vec<_>) = p
+                        .tracks
+                        .into_iter()
+                        .map(|t| (t.track, t.set_video_id))
+                        .unzip();
+                    let mut items = in_playlist(&tracks, bare_playlist_id(id));
+                    for (v, place) in items.iter_mut().zip(places) {
+                        v["setVideoId"] = place.into();
+                    }
                     return Ok(
                         json!({ "kind": kind, "title": p.title, "subtitle": p.subtitle, "description": p.description, "owned": p.owned, "thumbnail": p.thumbnail, "playAll": items.first(), "sections": [{ "title": "収録曲", "items": items }] }),
                     );
@@ -487,6 +492,10 @@ impl App {
             s.invoke_hide_player();
         }
         s.set_menu_open(false);
+        if self.pages.borrow().now != to {
+            self.finish_drop();
+            self.sift_reset();
+        }
         let turn = {
             let mut p = self.pages.borrow_mut();
             p.now = to.clone();
@@ -696,19 +705,7 @@ impl App {
             if !thumb.is_empty() {
                 self.page_art(thumb.into(), kind == "artist", self.pages.borrow().turn);
             }
-            for sec in v["sections"].as_array().into_iter().flatten() {
-                let items = sec["items"].as_array().map_or(&[][..], |a| a);
-                if !items.is_empty() {
-                    let mut sec = self.page_section(
-                        text(sec, "title"),
-                        items,
-                        matches!(kind, "artist" | "library"),
-                        kind == "artist",
-                    );
-                    sec.numbered = matches!(kind, "album" | "playlist");
-                    list.push(sec);
-                }
-            }
+            list = self.page_list(kind, &v["sections"]);
             if list.is_empty() && kind == "history" {
                 s.set_empty_title("再生履歴がありません".into());
                 s.set_empty_text("このアプリで再生した曲がここに並びます。".into());
@@ -726,7 +723,39 @@ impl App {
         }
         self.page.set_vec(list);
         self.pages.borrow_mut().shown = v;
+        self.sync_sift();
+        if self.sift.borrow().order > 0 || !s.get_sift_query().is_empty() {
+            self.sift_page();
+        }
         self.jump_soon(scroll);
+    }
+
+    fn page_list(&self, kind: &str, sections: &Value) -> Vec<Section> {
+        let mut list = vec![];
+        for sec in sections.as_array().into_iter().flatten() {
+            let items = sec["items"].as_array().map_or(&[][..], |a| a);
+            if !items.is_empty() {
+                let mut sec = self.page_section(
+                    text(sec, "title"),
+                    items,
+                    matches!(kind, "artist" | "library"),
+                    kind == "artist",
+                );
+                sec.numbered = matches!(kind, "album" | "playlist");
+                list.push(sec);
+            }
+        }
+        list
+    }
+
+    /// Shows other songs of the playlist that is open, or the same ones in another order.
+    pub fn fill_list(&self, sections: &Value) {
+        let mut list = self.page_list("playlist", sections);
+        if list.is_empty() {
+            let title = text(&sections[0], "title");
+            list.push(self.page_section(title, &[], false, false));
+        }
+        self.page.set_vec(list);
     }
 
     pub fn jump_soon(self: &Rc<Self>, scroll: f32) {
@@ -822,27 +851,26 @@ impl App {
             return;
         }
         let list = Some(text(first, "playlistId").to_string()).filter(|p| !p.is_empty());
-        let mut pick = first.clone();
+        let songs = if list.is_some() {
+            self.seen_songs()
+        } else {
+            vec![]
+        };
+        let mut at = 0;
         if shuffle {
-            let songs: Vec<&Value> = if list.is_some() {
-                shown["sections"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|s| s["items"].as_array().into_iter().flatten())
-                    .filter(|v| is_song(v))
-                    .collect()
-            } else {
-                vec![]
-            };
             if !songs.is_empty() {
-                pick =
-                    songs[self.start.elapsed().subsec_nanos() as usize / 7 % songs.len()].clone();
+                at = self.start.elapsed().subsec_nanos() as usize / 7 % songs.len();
             }
             self.queue.borrow_mut().set_shuffle(true);
             self.s().set_shuffle(true);
         }
-        self.start(js_item_to_track(&pick), list, None);
+        if songs.is_empty() {
+            if self.sift.borrow().query.is_empty() {
+                self.start(js_item_to_track(first), list, None);
+            }
+        } else {
+            self.start_all(&songs, at, list);
+        }
     }
 
     // ---- search ----
@@ -1187,6 +1215,17 @@ impl App {
                 return;
             }
             let list = Some(text(v, "playlistId").to_string()).filter(|p| !p.is_empty());
+            // Every song of the open list is known, however long it is.
+            if list.is_some() && self.s().get_view() == "page" {
+                let songs = self.seen_songs();
+                let at = songs
+                    .iter()
+                    .position(|t| t["id"] == v["id"] && t["playlistId"] == v["playlistId"]);
+                if let Some(at) = at {
+                    self.start_all(&songs, at, list);
+                    return;
+                }
+            }
             self.start(js_item_to_track(v), list, None);
             return;
         }
@@ -1347,6 +1386,7 @@ impl App {
         s.set_toast_sub(sub.into());
         s.set_toast_has_art(false);
         s.set_toast_art(Image::default());
+        s.set_toast_undo(false);
         s.set_toast_open(true);
         let turn = self.toast_turn.get() + 1;
         self.toast_turn.set(turn);
@@ -1354,7 +1394,12 @@ impl App {
         self.toast_timer.start(
             TimerMode::SingleShot,
             Duration::from_millis(4500),
-            move || me.s().set_toast_open(false),
+            move || {
+                // With a way back it stays until that is gone.
+                if !me.s().get_toast_undo() {
+                    me.s().set_toast_open(false)
+                }
+            },
         );
         if pic.is_empty() {
             return;

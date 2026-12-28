@@ -122,6 +122,11 @@ export global S {
     in property <[Section]> page-sections;
     in-out property <length> page-scroll;
     callback play-page(bool);
+    // Looking for songs in a playlist
+    in property <bool> sift-shown;
+    in-out property <string> sift-query;
+    in property <string> sift-order;
+    callback sift(string);
     callback set-chip(string);
     callback empty-clicked();
     // where (0 home, 1 page), section, cards?, first, count
@@ -171,6 +176,9 @@ export global S {
     in property <[Item]> lists;
     in property <bool> lists-folded;
     in property <[Item]> picks;
+    in property <[bool]> picks-on;
+    in property <bool> picks-changed;
+    callback save-picks();
     in property <bool> can-manage;
     in property <bool> can-save;
     in property <bool> saved;
@@ -280,6 +288,9 @@ export global S {
     in property <image> toast-art;
     in property <bool> toast-has-art;
     callback toast-clicked();
+    // The notice offers a way back
+    in property <bool> toast-undo;
+    callback undo();
 
     // Queue and lyrics at the right
     in property <string> panel;

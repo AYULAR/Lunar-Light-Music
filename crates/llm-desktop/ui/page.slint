@@ -1,6 +1,6 @@
 import { S, Item, Enter, Chip, TextButton } from "parts.slint";
 import { Scroll, SectionBlock, Skeleton } from "list.slint";
-import { Settings, Stats } from "settings.slint";
+import { Settings, Stats, Select } from "settings.slint";
 
 component ActionButton inherits Rectangle {
     in property <image> icon;
@@ -40,6 +40,42 @@ component PlainButton inherits Rectangle {
     t := TouchArea { mouse-cursor: pointer; }
 }
 
+component SiftField inherits Rectangle {
+    height: 36px;
+    Rectangle {
+        y: 2px; height: 32px; border-radius: 16px; border-width: 1px;
+        border-color: field.has-focus ? S.accent.with-alpha(0.65) : S.line;
+        background: field.has-focus ? (S.light ? S.mark : #ffffff1c) : S.glass;
+        inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px;
+        Image { x: 12px; width: 14px; height: 14px; source: @image-url("icons/search.svg"); colorize: S.sub; }
+        if field.text == "" && field.preedit-text == "": Text { x: 33px; width: parent.width - 45px; height: 100%; vertical-alignment: center; text: "この中を探す"; color: S.sub; font-size: 12.5px; overflow: elide; }
+        TouchArea { mouse-cursor: MouseCursor.text; clicked => { field.focus(); } }
+        Rectangle {
+            x: 33px; width: parent.width - 65px; clip: true;
+            field := TextInput {
+                text <=> S.sift-query;
+                edited => { S.sift(self.text); }
+                key-pressed(e) => {
+                    if (e.text == Key.Escape) { S.sift-query = ""; S.sift(""); return accept; }
+                    return reject;
+                }
+                height: 100%; vertical-alignment: center; single-line: true; font-family: S.font-jp; color: S.text; font-size: 13px; selection-background-color: S.accent.with-alpha(0.5); selection-foreground-color: white; accessible-label: "このプレイリストの中を探す";
+            }
+        }
+        if S.sift-query != "": Rectangle {
+            x: parent.width - 28px; width: 22px; height: 22px; border-radius: 11px;
+            background: wipe.has-hover ? (S.light ? S.mark : #ffffff1f) : transparent;
+            Text { text: "×"; color: wipe.has-hover ? S.text : S.sub; font-size: 16px; }
+            wipe := TouchArea { mouse-cursor: pointer; clicked => { S.sift-query = ""; S.sift(""); field.focus(); } }
+        }
+    }
+}
+
+component OrderField inherits Rectangle {
+    width: 108px; height: 36px;
+    Select { y: 2px; height: 32px; cell: { id: "order", text: S.sift-order, w: 108px }; }
+}
+
 component EmptyCard inherits Rectangle {
     height: col.preferred-height;
     border-radius: 20px; border-width: 1px; border-color: S.line; background: S.light ? #ffffffd1 : #181524b8;
@@ -60,6 +96,8 @@ export component Page inherits Rectangle {
     property <bool> artist: S.page-kind == "artist";
     property <bool> root-page: S.page-kind == "library" || S.page-kind == "history" || S.page-kind == "settings" || S.page-kind == "stats";
     property <length> title-size: clamp(S.win-w * 0.026, 22px, 32px);
+    // Too narrow for looking through a playlist beside its buttons
+    property <bool> tight: root.width < (S.can-save ? 850px : 790px);
     property <length> meta-h: meta.preferred-height;
     property <length> list-y: search ? 104px : artist ? 41px + (S.page-thumb ? 234px : 0px) + meta-h + 18px
         : root-page ? 41px + title-size * 1.2 + 6px + (S.page-kind == "library" ? 38px : 0px)
@@ -117,7 +155,15 @@ export component Page inherits Rectangle {
                 if S.page-playable: ActionButton { strong: true; text: "Play"; icon: @image-url("icons/playall.svg"); clicked => { S.play-page(false); } }
                 if S.page-playable: ActionButton { text: "Shuffle"; icon: @image-url("icons/shuffle.svg"); clicked => { S.play-page(true); } }
                 if S.can-manage: PlainButton { text: "管理"; clicked => { S.manage-list(); } }
+                if S.sift-shown && !root.tight: SiftField { width: clamp(root.width - (S.can-save ? 690px : 620px), 150px, 260px); }
+                if S.sift-shown && !root.tight: OrderField { }
                 if S.can-save: PlainButton { text: S.saved ? "✓ ライブラリに追加済み" : "＋ ライブラリに追加"; clicked => { S.save-list(); } }
+            }
+            if S.sift-shown && root.tight: Rectangle { height: 8px; }
+            if S.sift-shown && root.tight: HorizontalLayout {
+                spacing: 10px; alignment: start;
+                SiftField { width: 200px; }
+                OrderField { }
             }
         }
 

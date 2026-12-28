@@ -1182,6 +1182,10 @@ impl App {
             self.close_choice();
             return;
         }
+        if id == "order" {
+            // The arrow keys are for the list now, not for the field beside it.
+            self.ui.invoke_blur();
+        }
         let st = self.set.borrow();
         let a = self.around.borrow();
         let (list, now): (Vec<String>, i32) = match id {
@@ -1221,6 +1225,10 @@ impl App {
                     .iter()
                     .position(|d| d.0 == st.discord_status_display)
                     .unwrap_or(0) as i32,
+            ),
+            "order" => (
+                crate::sift::ORDERS.iter().map(|o| o.to_string()).collect(),
+                self.sift.borrow().order as i32,
             ),
             "privacy" => (
                 crate::lists::PRIVACY.iter().map(|p| p.1.into()).collect(),
@@ -1297,6 +1305,7 @@ impl App {
                 return;
             }
             "privacy" => self.set_privacy(i),
+            "order" => self.sift_by(None, Some(i)),
             "api-port" => {
                 if let Some(p) = PORTS.get(i) {
                     self.change(|s| s.api_port = *p)

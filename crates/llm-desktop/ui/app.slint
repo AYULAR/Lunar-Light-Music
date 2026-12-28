@@ -264,15 +264,23 @@ component Menu inherits Enter {
 component Toast inherits Enter {
     rise: 14px; time: 350ms;
     height: 68px;
-    width: min(340px, max(a.preferred-width, b.preferred-width) + (S.toast-has-art ? 86px : 28px));
+    width: min(340px + root.back, max(a.preferred-width, b.preferred-width) + (S.toast-has-art ? 86px : 28px) + root.back);
+    property <length> back: S.toast-undo ? 92px : 0px;
     border-radius: 18px; background: S.flat ? (S.light ? #ffffff : #191827) : S.light ? #fcfbfe : #14121c;
     drop-shadow-color: S.light ? #221e2e2e : #00000080; drop-shadow-offset-y: 22px; drop-shadow-blur: 54px;
     Rectangle { border-radius: 18px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1f; inner-shadow-offset-y: 1px; }
     if S.toast-has-art: Image { x: 11px; y: 11px; width: 46px; height: 46px; source: S.toast-art; image-fit: fill; }
     property <length> tx: S.toast-has-art ? 69px : 11px;
-    a := Text { x: root.tx; y: 15px; width: root.width - self.x - 17px; height: 20px; vertical-alignment: center; text: S.toast-title; color: S.text; font-size: 14px; font-weight: 600; overflow: elide; }
-    b := Text { x: root.tx; y: 36px; width: root.width - self.x - 17px; height: 16px; vertical-alignment: center; text: S.toast-sub; color: S.sub; font-size: 12px; overflow: elide; }
+    a := Text { x: root.tx; y: 15px; width: root.width - self.x - 17px - root.back; height: 20px; vertical-alignment: center; text: S.toast-title; color: S.text; font-size: 14px; font-weight: 600; overflow: elide; }
+    b := Text { x: root.tx; y: 36px; width: root.width - self.x - 17px - root.back; height: 16px; vertical-alignment: center; text: S.toast-sub; color: S.sub; font-size: 12px; overflow: elide; }
     TouchArea { mouse-cursor: pointer; clicked => { S.toast-clicked(); } }
+    if S.toast-undo: Rectangle {
+        x: parent.width - 100px; width: 88px; height: 32px; border-radius: 16px; border-width: 1px; border-color: S.line;
+        background: u.has-hover ? (S.light ? S.mark : #ffffff24) : S.glass;
+        accessible-role: button; accessible-label: "元に戻す"; accessible-action-default => { S.undo(); }
+        Text { text: "元に戻す"; color: S.text; font-size: 12.5px; }
+        u := TouchArea { mouse-cursor: pointer; clicked => { S.undo(); } }
+    }
 }
 
 // What plays next, shown during the last seconds.
