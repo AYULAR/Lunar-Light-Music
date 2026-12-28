@@ -13,7 +13,7 @@ use crate::YtDlpResolver;
 const PATIENCE: Duration = Duration::from_secs(5);
 const VISITOR_TTL: Duration = Duration::from_secs(30 * 60);
 /// A visitor id can be one that YouTube refuses; the next one mostly is not.
-const VISITORS: usize = 3;
+const VISITORS: usize = 5;
 
 /// The client yt-dlp is told to use as well.
 const CLIENT_NAME: &str = "VISIONOS";
