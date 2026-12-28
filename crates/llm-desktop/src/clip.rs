@@ -46,7 +46,7 @@ impl App {
     }
 
     /// What `t` would be played from.
-    fn source_of(&self, t: &Track) -> Track {
+    pub fn source_of(&self, t: &Track) -> Track {
         let clip = self.clip_of(t).flatten();
         clip.filter(|_| self.as_video(&t.id)).unwrap_or(t.clone())
     }
@@ -190,6 +190,7 @@ impl App {
                 let end = from
                     .duration_secs
                     .map_or(f64::MAX, |d| (d as f64 - 2.).max(0.));
+                self.begins();
                 e.play_from(t, from, 0);
                 if paused {
                     e.set_paused(true);

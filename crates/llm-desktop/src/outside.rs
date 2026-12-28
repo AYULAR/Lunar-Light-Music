@@ -225,6 +225,9 @@ impl App {
     pub fn set_playing(self: &Rc<Self>, on: bool) {
         if self.s().get_playing() != on {
             self.toggle();
+        } else if !on {
+            // It may be about to go on by itself.
+            self.hold();
         }
     }
 
@@ -232,7 +235,9 @@ impl App {
         let Some(e) = &self.back.engine else { return };
         let len = e.snapshot().duration_secs;
         if len > 0. && to.is_finite() {
-            e.seek(to.clamp(0., len));
+            let to = to.clamp(0., len);
+            self.leave_ab(to);
+            self.go_to(to);
             self.watch(30);
         }
     }

@@ -154,7 +154,7 @@ impl App {
     }
 
     pub fn play_at(self: &Rc<Self>, i: usize) {
-        self.skips.set(0);
+        self.fresh_start();
         let t = self.queue.borrow_mut().jump_to(i).cloned();
         if let Some(t) = t {
             self.play(t);
@@ -387,7 +387,9 @@ impl App {
         drop(l);
         if let Some(e) = &self.back.engine {
             let d = e.snapshot().duration_secs;
-            e.seek(if d > 0. { to.min(d) } else { to });
+            let to = if d > 0. { to.min(d) } else { to };
+            self.leave_ab(to);
+            self.go_to(to);
         }
         self.mark_line(to);
         self.watch(60);

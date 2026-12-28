@@ -66,6 +66,8 @@ slint::include_modules!();
 const FRAME: Duration = Duration::from_millis(16);
 const EQ_STEP: Duration = Duration::from_millis(66);
 const MAX_SKIPS: u32 = 3;
+/// How often a song is tried again while there is no network.
+const MAX_TRIES: u32 = 12;
 
 /// The parts that work away from the window.
 struct Back {
@@ -221,6 +223,19 @@ struct App {
     /// The next song was announced for this one.
     announced: RefCell<String>,
     skips: Cell<u32>,
+    /// The end of the song was dealt with; what comes next is up to the listener.
+    over: Cell<bool>,
+    /// Another place was chosen after the end.
+    moved: Cell<bool>,
+    /// The next song was wanted at this time, when there was none yet.
+    wanted: Cell<Option<Instant>>,
+    /// Tries for this song without a network.
+    tries: Cell<u32>,
+    trouble_turn: Cell<u64>,
+    network: Timer,
+    /// The picture could not be had, and may be asked for again once the song plays.
+    art_missing: Cell<bool>,
+    art_again: Cell<bool>,
     error_seen: Cell<bool>,
     anim: RefCell<Anim>,
     viz: RefCell<viz::Viz>,
@@ -673,7 +688,7 @@ impl App {
     /// Plays a song picked by hand and fills the queue with what goes on from it.
     /// `list` is the album, playlist or radio it is part of, `index` its place in the queue.
     fn start(self: &Rc<Self>, track: Track, list: Option<String>, index: Option<usize>) {
-        self.skips.set(0);
+        self.fresh_start();
         let id = track.id.clone();
         let known = {
             let mut q = self.queue.borrow_mut();
@@ -772,13 +787,21 @@ impl App {
                 };
                 app.sync_queue();
                 app.ready(next);
+                // The song was over, or the next one asked for, before the answer came.
+                if app
+                    .wanted
+                    .take()
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(15))
+                {
+                    app.step_queue(true);
+                }
             });
         });
     }
 
     /// Plays one of these songs, with all of them as the queue.
     fn start_all(self: &Rc<Self>, songs: &[Value], at: usize, list: Option<String>) {
-        self.skips.set(0);
+        self.fresh_start();
         // An answer still on its way is for another queue.
         self.radio.set(self.radio.get() + 1);
         let items: Vec<Track> = songs.iter().map(js_item_to_track).collect();
@@ -829,6 +852,8 @@ impl App {
         self.load_like(&track.id);
         s.set_playing(true);
         self.error_seen.set(false);
+        self.begins();
+        self.art_again.set(true);
         let source = self.clip_begins(&track);
         self.show_art(&track);
         self.sync_queue();
@@ -844,6 +869,40 @@ impl App {
         self.animate();
     }
 
+    /// Something is about to play: what was to happen after the end or an error no longer is.
+    pub fn begins(&self) {
+        self.over.set(false);
+        self.moved.set(false);
+        self.wanted.set(None);
+        self.network.stop();
+    }
+
+    /// Someone chose a song: what went wrong before no longer counts.
+    pub fn fresh_start(&self) {
+        self.skips.set(0);
+        self.tries.set(0);
+    }
+
+    /// Starts the song once more, from this place on.
+    fn play_again(self: &Rc<Self>, at: f64) {
+        let Some(e) = &self.back.engine else { return };
+        let Some(track) = e.snapshot().current_track else {
+            return;
+        };
+        self.play(track);
+        if at > 0. {
+            e.seek(at);
+        }
+    }
+
+    /// To a place someone chose. A song that was over goes on from there.
+    pub fn go_to(self: &Rc<Self>, to: f64) {
+        if let Some(e) = &self.back.engine {
+            self.moved.set(true);
+            e.seek(to);
+        }
+    }
+
     fn step_queue(self: &Rc<Self>, forward: bool) {
         let t = {
             let mut q = self.queue.borrow_mut();
@@ -855,6 +914,13 @@ impl App {
         };
         if let Some(t) = t {
             self.play(t);
+        } else if forward {
+            // Songs like the last one may still be on their way.
+            self.wanted.set(Some(Instant::now()));
+            let cur = self.queue.borrow().current().cloned();
+            if let Some(cur) = cur {
+                self.go_on(&cur);
+            }
         }
     }
 
@@ -934,10 +1000,114 @@ impl App {
         if self.s().get_id().is_empty() {
             return;
         }
+        let Some(e) = &self.back.engine else { return };
+        let snap = e.snapshot();
+        self.wanted.set(None);
+        match snap.status {
+            PlaybackStatus::Ended if self.moved.get() => self.play_again(snap.position_secs),
+            PlaybackStatus::Ended => {
+                let more = self.queue.borrow_mut().peek_next().is_some();
+                if more {
+                    self.step_queue(true);
+                } else {
+                    self.play_again(0.);
+                }
+            }
+            // It waits for the network, and the button shows that it can be stopped.
+            PlaybackStatus::Error(_) if self.tries.get() > 0 => self.hold(),
+            PlaybackStatus::Error(_) => {
+                self.fresh_start();
+                self.play_again(snap.position_secs);
+            }
+            _ => {
+                self.tries.set(0);
+                e.play_or_pause();
+                self.watch(30);
+            }
+        }
+    }
+
+    /// Pauses, and ends the waiting for whatever would start a song again.
+    pub fn hold(self: &Rc<Self>) {
+        self.wanted.set(None);
+        self.tries.set(0);
+        self.network.stop();
         if let Some(e) = &self.back.engine {
-            e.play_or_pause();
+            e.set_paused(true);
         }
         self.watch(30);
+    }
+
+    /// The song could not be played. Another one is no better off without a network:
+    /// that is waited for, and only a song that is refused is passed over.
+    fn trouble(self: &Rc<Self>) {
+        self.error_seen.set(true);
+        let turn = self.trouble_turn.get() + 1;
+        self.trouble_turn.set(turn);
+        let ytm = self.back.ytm.clone();
+        self.back.rt.spawn(async move {
+            let online = match ytm {
+                Some(ytm) => ytm.online().await,
+                None => true,
+            };
+            on_ui(move |app| {
+                let Some(e) = &app.back.engine else { return };
+                let snap = e.snapshot();
+                if app.trouble_turn.get() != turn
+                    || !matches!(snap.status, PlaybackStatus::Error(_))
+                    || e.is_paused_intent()
+                {
+                    return;
+                }
+                let stored = || {
+                    let next = app.queue.borrow_mut().peek_next().cloned();
+                    let cache = app.back.cache.as_ref();
+                    next.zip(cache).is_some_and(|(n, c)| {
+                        snap.current_track.as_ref().is_some_and(|t| t.id != n.id)
+                            && c.contains(&app.source_of(&n).id)
+                    })
+                };
+                if online && app.tries.take() > 0 {
+                    // It has just come back.
+                    app.play_again(snap.position_secs);
+                } else if online || stored() {
+                    app.tries.set(0);
+                    app.pass_over();
+                } else {
+                    app.wait_for_network(snap.position_secs);
+                }
+            });
+        });
+    }
+
+    fn pass_over(self: &Rc<Self>) {
+        if self.skips.get() < MAX_SKIPS
+            && self.sleep.get() != tools::Sleep::SongEnd
+            && self.queue.borrow().items.len() > 1
+        {
+            self.skips.set(self.skips.get() + 1);
+            let me = self.clone();
+            self.poll.start(
+                TimerMode::SingleShot,
+                Duration::from_millis(1500),
+                move || me.step_queue(true),
+            );
+        }
+    }
+
+    fn wait_for_network(self: &Rc<Self>, at: f64) {
+        let tries = self.tries.get() + 1;
+        if tries > MAX_TRIES {
+            return self.hold();
+        }
+        self.tries.set(tries);
+        let me = self.clone();
+        self.network.start(
+            TimerMode::SingleShot,
+            Duration::from_secs(u64::from(tries * 2).min(20)),
+            move || me.play_again(at),
+        );
+        self.watch(1);
     }
 
     /// Looks at the player again after `ms`, then as often as its state needs.
@@ -959,11 +1129,20 @@ impl App {
             return;
         }
         let paused = e.is_paused_intent();
-        let loading =
-            snap.waiting_for_network || (snap.status == PlaybackStatus::Loading && !paused);
+        // Tried again and again until there is a network.
+        let trying = self.tries.get() > 0
+            && !paused
+            && matches!(
+                snap.status,
+                PlaybackStatus::Loading | PlaybackStatus::Error(_)
+            );
+        let loading = trying
+            || snap.waiting_for_network
+            || (snap.status == PlaybackStatus::Loading && !paused);
         let playing = snap.status == PlaybackStatus::Playing && !snap.waiting_for_network;
         let next_line = self.mark_line(snap.position_secs);
         let status = match &snap.status {
+            _ if trying => "ネットワークの復帰を待っています".into(),
             PlaybackStatus::Error(e) => format!("再生できませんでした: {e}"),
             _ if playing => "再生中".into(),
             _ if snap.waiting_for_network => "ネットワークの復帰を待っています".into(),
@@ -980,7 +1159,13 @@ impl App {
             s.set_dur_time(fmt_secs(snap.duration_secs).into());
         }
         if playing {
-            self.skips.set(0);
+            self.fresh_start();
+            if self.art_missing.get() && self.art_again.take() {
+                let track = self.art_track.borrow().clone();
+                if let Some(t) = track {
+                    self.show_art(&t);
+                }
+            }
             self.lyrics_ahead(snap.position_secs);
             self.count_listening(snap.current_track.as_ref());
             if let Some(cur) = snap
@@ -1000,23 +1185,19 @@ impl App {
         self.tell(&snap);
         self.animate();
         match snap.status {
-            PlaybackStatus::Ended if self.slept() => {}
-            PlaybackStatus::Ended => self.step_queue(true),
-            PlaybackStatus::Error(_) => {
-                self.error_seen.set(true);
-                if self.skips.get() < MAX_SKIPS
-                    && self.sleep.get() != tools::Sleep::SongEnd
-                    && self.queue.borrow().items.len() > 1
-                {
-                    self.skips.set(self.skips.get() + 1);
-                    let me = self.clone();
-                    self.poll.start(
-                        TimerMode::SingleShot,
-                        Duration::from_millis(1500),
-                        move || me.step_queue(true),
-                    );
+            // Whoever looks again after the end does not start anything.
+            PlaybackStatus::Ended if self.over.replace(true) => {}
+            PlaybackStatus::Ended => {
+                self.moved.set(false);
+                // Moved to its end while paused, the song waits there.
+                if !self.slept() && !paused {
+                    self.step_queue(true);
                 }
             }
+            PlaybackStatus::Error(_) if paused => self.error_seen.set(true),
+            // The next try is on its way.
+            PlaybackStatus::Error(_) if self.network.running() => {}
+            PlaybackStatus::Error(_) => self.trouble(),
             _ if loading => self.watch(100),
             _ if playing => {
                 // Close to the end it looks more often, so that the next song follows at once.
@@ -1140,7 +1321,7 @@ impl App {
             if secs > 0. {
                 self.leave_ab(to);
             }
-            e.seek(to);
+            self.go_to(to);
             self.watch(30);
         }
     }
@@ -1184,7 +1365,12 @@ impl App {
         let q = self.queue.borrow();
         let _ = store.save(&SavedPlaybackState {
             track,
-            position_secs: snap.position_secs.max(0.),
+            // A song that was over starts anew the next time.
+            position_secs: if snap.status == PlaybackStatus::Ended && !self.moved.get() {
+                0.
+            } else {
+                snap.position_secs.max(0.)
+            },
             duration_secs: snap.duration_secs.max(0.),
             queue: q.items.clone(),
             queue_index: q.current_index,
@@ -1255,6 +1441,16 @@ impl App {
         }
     }
 
+    /// Without a picture; the one of the song before must not stay.
+    fn no_art(self: &Rc<Self>) {
+        self.art_for.borrow_mut().clear();
+        self.s().set_has_art(false);
+        self.s().set_art(Image::default());
+        self.s().set_mini_art(Image::default());
+        *self.jacket.borrow_mut() = None;
+        self.rebuild_backdrop(true);
+    }
+
     fn show_art(self: &Rc<Self>, track: &Track) {
         let url = track.thumbnail_url.clone().unwrap_or_default();
         // The same picture in another size does not fade in again.
@@ -1263,13 +1459,11 @@ impl App {
         self.art_turn.set(turn);
         *self.art_track.borrow_mut() = Some(track.clone());
         if url.is_empty() {
-            self.art_for.borrow_mut().clear();
-            self.s().set_has_art(false);
-            self.s().set_art(Image::default());
-            *self.jacket.borrow_mut() = None;
-            self.rebuild_backdrop(true);
+            self.art_missing.set(false);
+            self.no_art();
             return;
         }
+        self.art_missing.set(false);
         let (w, wh) = self.win();
         let scale = self.scale();
         let (theater, mini) = (
@@ -1292,6 +1486,7 @@ impl App {
         let flat = flat.then_some(light);
         self.back.rt.spawn(async move {
             // What the list already has comes first, the sharp one replaces it.
+            let mut found = again;
             let sharp = art::large(&url, ((side * scale) as u32).clamp(544, 1200));
             for (fresh, urls) in [(true, vec![url.clone()]), (false, sharp)] {
                 if fresh && again {
@@ -1300,6 +1495,7 @@ impl App {
                 let Some(img) = art.picture(&urls).await else {
                     continue;
                 };
+                found = true;
                 let id = id.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     let aspect = img.width() as f32 / img.height() as f32;
@@ -1355,6 +1551,14 @@ impl App {
                     });
                 })
                 .await;
+            }
+            if !found {
+                on_ui(move |app| {
+                    if app.art_turn.get() == turn {
+                        app.art_missing.set(true);
+                        app.no_art();
+                    }
+                });
             }
         });
     }
@@ -1666,7 +1870,7 @@ impl App {
         on!(on_prev, |me| {
             match &me.back.engine {
                 Some(e) if e.snapshot().position_secs > 3. => {
-                    e.seek(0.);
+                    me.go_to(0.);
                     me.watch(30)
                 }
                 _ => me.step_queue(false),
@@ -1699,7 +1903,7 @@ impl App {
                 let d = e.snapshot().duration_secs;
                 if d > 0. {
                     me.leave_ab(at as f64 * d);
-                    e.seek(at as f64 * d);
+                    me.go_to(at as f64 * d);
                 }
                 if was {
                     e.set_paused(false);
@@ -2288,6 +2492,14 @@ fn main() {
         skipper: RefCell::new(SponsorBlockClient::new()),
         announced: RefCell::default(),
         skips: Cell::new(0),
+        over: Cell::new(false),
+        moved: Cell::new(false),
+        wanted: Cell::new(None),
+        tries: Cell::new(0),
+        trouble_turn: Cell::new(0),
+        network: Timer::default(),
+        art_missing: Cell::new(false),
+        art_again: Cell::new(false),
         error_seen: Cell::new(false),
         anim: RefCell::new(Anim {
             accent_from: start,

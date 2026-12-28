@@ -495,6 +495,16 @@ fn convert_playlist(item: MusicPlaylistItem) -> PlaylistSummary {
 const SEARCH_PAGES: usize = 3;
 
 impl YtmClient {
+    /// Whether YouTube can be reached at all.
+    pub async fn online(&self) -> bool {
+        self.http
+            .get("https://www.youtube.com/generate_204")
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .is_ok()
+    }
+
     /// Creates a new `YtmClient` with botguard disabled and temp storage.
     pub fn new() -> Result<Self, String> {
         Self::with_storage_dir(env::temp_dir().join("lunar-light-music-rp"))

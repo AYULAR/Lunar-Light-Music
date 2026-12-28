@@ -366,10 +366,7 @@ impl App {
     fn fall_asleep(self: &Rc<Self>) {
         self.sleep.set(Sleep::Off);
         self.show_sleep();
-        if let Some(e) = &self.back.engine {
-            e.set_paused(true);
-        }
-        self.watch(30);
+        self.hold();
     }
 
     /// A song has ended. Says whether that was the end for today.
