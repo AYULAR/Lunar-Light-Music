@@ -82,6 +82,11 @@ impl App {
 
     /// Loads ahead what comes next.
     pub fn ready(self: &Rc<Self>, next: Option<Track>) {
+        let next = if self.settle_queue() {
+            self.queue.borrow_mut().peek_next().cloned()
+        } else {
+            next
+        };
         let (Some(e), Some(t)) = (&self.back.engine, next) else {
             return;
         };

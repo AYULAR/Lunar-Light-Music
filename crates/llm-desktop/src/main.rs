@@ -18,6 +18,7 @@ mod mpris;
 mod outside;
 mod pages;
 mod panel;
+mod pass;
 mod settings;
 mod sift;
 mod single;
@@ -145,6 +146,8 @@ struct App {
     start: Instant,
     queue: RefCell<QueueState>,
     radio: Cell<u64>,
+    pass: RefCell<pass::Pass>,
+    passed_items: Rc<VecModel<Item>>,
     /// The song that songs like it were last asked for, and when.
     asked_on: RefCell<Option<(String, Instant)>>,
     items: RefCell<HashMap<String, Value>>,
@@ -456,6 +459,7 @@ impl App {
         self.s().set_loading_home(false);
         self.s().set_home_error("".into());
         self.want(ModelKey::Quick, 0, usize::MAX);
+        self.sweep_lists();
         // Only what is on screen when the page appears slides in.
         let me = self.clone();
         Timer::single_shot(Duration::from_millis(1100), move || me.s().set_intro(false));
@@ -484,6 +488,8 @@ impl App {
             let id = item.id.clone();
             let url = if key == ModelKey::Queue {
                 self.queue_thumb(i)
+            } else if key == ModelKey::Passed {
+                self.passed_thumb(i)
             } else {
                 self.known(&item)
                     .map(|v| text(&v, "thumbnail").to_string())
@@ -495,7 +501,7 @@ impl App {
                     round: kind == "artist",
                 },
                 (ModelKey::Quick, _) => Shape::Strip { radius: 9. },
-                (ModelKey::Queue, _) => Shape::Strip { radius: 12. },
+                (ModelKey::Queue | ModelKey::Passed, _) => Shape::Strip { radius: 12. },
                 (_, "artist") => Shape::Tile {
                     side: 48.,
                     radius: 24.,
@@ -701,6 +707,7 @@ impl App {
                             sections,
                             &app.back.account(),
                         ));
+                        app.sweep_lists();
                     }
                     Err(_) => *app.more.borrow_mut() = Some(again),
                 }
@@ -721,6 +728,7 @@ impl App {
     fn start(self: &Rc<Self>, track: Track, list: Option<String>, index: Option<usize>) {
         self.fresh_start();
         let id = track.id.clone();
+        let mut fresh = false;
         let known = {
             let mut q = self.queue.borrow_mut();
             let same = list.is_none() || list == *self.queue_list.borrow();
@@ -734,10 +742,14 @@ impl App {
                     q.current_index = Some(0);
                     q.restart_shuffle();
                     *self.queue_list.borrow_mut() = list.clone();
+                    fresh = true;
                 }
             }
             at.is_some()
         };
+        if fresh {
+            self.pass_anew();
+        }
         self.play(track);
         if known || self.back.ytm.is_none() {
             return;
@@ -763,6 +775,9 @@ impl App {
                 if q.current_index.is_none() {
                     q.items.insert(0, first);
                     q.current_index = Some(0);
+                }
+                if pass::automatic(list.as_deref()) {
+                    app.came_alone(q.items.iter().map(|t| &t.id).filter(|t| **t != id));
                 }
                 let next = q.peek_next().cloned();
                 // The answer also knows the artist and album of the song itself.
@@ -804,8 +819,10 @@ impl App {
                 return;
             };
             on_ui(move |app| {
+                let tracks = app.worth_playing(tracks);
                 let next = {
                     let mut q = app.queue.borrow_mut();
+                    let before = q.items.len();
                     if app.radio.get() != turn
                         || q.repeat != RepeatMode::Off
                         || q.current().map(|t| &t.id) != Some(&id)
@@ -814,6 +831,7 @@ impl App {
                     {
                         return;
                     }
+                    app.came_alone(q.items[before..].iter().map(|t| &t.id));
                     q.peek_next().cloned()
                 };
                 app.sync_queue();
@@ -842,6 +860,12 @@ impl App {
             q.items = items;
             q.current_index = Some(at);
             q.restart_shuffle();
+        }
+        self.pass_anew();
+        // Albums and the like may not say which list they are; someone chose them.
+        if list.is_some() && pass::automatic(list.as_deref()) {
+            let q = self.queue.borrow();
+            self.came_alone(q.items.iter().map(|t| &t.id).filter(|t| **t != track.id));
         }
         *self.queue_list.borrow_mut() = list;
         self.play(track);
@@ -1419,6 +1443,11 @@ impl App {
             shuffle: q.shuffle,
             repeat: q.repeat,
             playlist_id: self.queue_list.borrow().clone(),
+            automatic: {
+                let p = self.pass.borrow();
+                let ids = q.items.iter().map(|t| &t.id);
+                ids.filter(|t| p.auto.contains(*t)).cloned().collect()
+            },
             saved_at: chrono::Utc::now().timestamp(),
         });
     }
@@ -1453,6 +1482,7 @@ impl App {
             q.repeat = saved.repeat;
         }
         *self.queue_list.borrow_mut() = saved.playlist_id;
+        self.came_alone(&saved.automatic);
         self.s().set_shuffle(saved.shuffle);
         self.show_repeat(saved.repeat);
         self.play(saved.track);
@@ -2095,6 +2125,9 @@ impl App {
             .queue_move(from as usize, to as usize));
         on!(on_queue_remove, |me, i| me.queue_remove(i as usize));
         on!(on_queue_clear, |me| me.queue_clear());
+        on!(on_open_passed, |me| me.open_passed());
+        on!(on_take_back, |me, i| me.take_back(i as usize));
+        on!(on_reveal_hidden, |me| me.reveal_hidden());
         on!(on_lyric_seek, |me, i| me.lyric_seek(i as usize));
         on!(on_lyric_shift, |me, by| me.lyric_shift(by));
         on!(on_lyric_copy, |me| me.lyric_copy());
@@ -2199,6 +2232,8 @@ enum ModelKey {
     Cards(bool, usize),
     Rows(bool, usize),
     Queue,
+    /// The songs that were passed over, below the queue.
+    Passed,
     Suggest,
     TopTracks,
     TopArtists,
@@ -2223,6 +2258,9 @@ impl ModelKey {
             )),
             Self::Queue => Some(ModelRc::from(
                 app.queue_items.clone() as Rc<dyn Model<Data = Item>>
+            )),
+            Self::Passed => Some(ModelRc::from(
+                app.passed_items.clone() as Rc<dyn Model<Data = Item>>
             )),
             Self::Side => Some(ModelRc::from(
                 app.side_lists.clone() as Rc<dyn Model<Data = Item>>
@@ -2473,6 +2511,8 @@ fn main() {
         start: Instant::now(),
         queue: RefCell::new(QueueState::new()),
         radio: Cell::new(0),
+        pass: RefCell::default(),
+        passed_items: Rc::new(VecModel::default()),
         asked_on: RefCell::new(None),
         items: RefCell::default(),
         quick: Rc::new(VecModel::default()),
@@ -2591,6 +2631,9 @@ fn main() {
     ));
     s.set_queue(ModelRc::from(
         app.queue_items.clone() as Rc<dyn Model<Data = Item>>
+    ));
+    s.set_passed(ModelRc::from(
+        app.passed_items.clone() as Rc<dyn Model<Data = Item>>
     ));
     s.set_lyrics(ModelRc::from(
         app.lyric_lines.clone() as Rc<dyn Model<Data = LyricLine>>

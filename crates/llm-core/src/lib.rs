@@ -58,6 +58,17 @@ pub enum AudioCodecPreference {
     Aac,
 }
 
+/// What happens to songs that were made with AI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AiSongs {
+    /// They do not come up by themselves.
+    #[default]
+    Pass,
+    /// Nor are they shown on home and in the search.
+    Hide,
+    Play,
+}
+
 /// Visualizer rendering style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum VizStyle {
@@ -198,6 +209,12 @@ pub struct AppSettings {
     pub notify_next_up: bool,
     /// Behind the last song of the queue come songs like it.
     pub auto_continue: bool,
+    /// What happens to songs that YouTube Music says were made with AI.
+    pub ai_songs: AiSongs,
+    /// Artists whose songs do not come up by themselves.
+    pub passed_artists: Vec<String>,
+    /// Songs that were put back, and are never passed over again.
+    pub kept_songs: Vec<String>,
     /// On Linux this is the player on the session bus, which every desktop expects of a
     /// music player. Files written before hold the old default, off, so it has a new name.
     #[cfg_attr(target_os = "linux", serde(rename = "session_bus_player"))]
@@ -291,6 +308,9 @@ impl Default for AppSettings {
             notify_on_track_change: false,
             notify_next_up: true,
             auto_continue: true,
+            ai_songs: AiSongs::Pass,
+            passed_artists: Vec::new(),
+            kept_songs: Vec::new(),
             media_keys: cfg!(target_os = "linux"),
             show_unofficial_note: true,
             show_ambient_clock: true,

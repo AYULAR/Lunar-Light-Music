@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use llm_api::UpdateStatus;
 use llm_core::{
-    display_key_label, effective_key_bindings, AppSettings, AudioCodecPreference, ThemeMode,
-    VizColorMode, VizStyle, KEY_ACTION_DEFS,
+    display_key_label, effective_key_bindings, AiSongs, AppSettings, AudioCodecPreference,
+    ThemeMode, VizColorMode, VizStyle, KEY_ACTION_DEFS,
 };
 use slint::{Color, Model, ModelRc, SharedString, TimerMode, VecModel};
 
@@ -325,8 +325,72 @@ fn login_lines(a: &Around) -> Vec<Line> {
     lines
 }
 
+/// Songs that are passed over: those made with AI, and artists chosen by hand.
+fn pass_lines(st: &AppSettings) -> Vec<Line> {
+    let ai = |id: &str, text: &str, on: AiSongs| chip(id, text, st.ai_songs == on);
+    let mut l = vec![
+        head("流さない曲"),
+        line(
+            "AI生成の曲",
+            vec![
+                ai("ai:pass", "自動では流さない", AiSongs::Pass),
+                ai("ai:hide", "隠す", AiSongs::Hide),
+                ai("ai:play", "何もしない", AiSongs::Play),
+            ],
+        ),
+        note(match st.ai_songs {
+            AiSongs::Pass => {
+                "ラジオと、キューの最後に続く曲から外します。自分で選んだ曲はそのまま流れます。"
+            }
+            AiSongs::Hide => "ラジオや続きの曲から外し、ホームと検索の一覧にも出しません。",
+            AiSongs::Play => "AI生成の曲も、ほかの曲と同じように流れます。",
+        }),
+    ];
+    if st.passed_artists.is_empty() {
+        l.push(line(
+            "流さないアーティスト",
+            vec![cell("text", "", "曲の「…」メニューから選べます")],
+        ));
+    }
+    for (i, some) in st.passed_artists.chunks(3).enumerate() {
+        let one = |(n, name): (usize, &String)| {
+            let mut short: String = name.chars().take(16).collect();
+            if short.len() < name.len() {
+                short.push('…');
+            }
+            cell(
+                "button",
+                &format!("unpass:{}", i * 3 + n),
+                &format!("{short}　×"),
+            )
+        };
+        l.push(line(
+            if i == 0 {
+                "流さないアーティスト"
+            } else {
+                ""
+            },
+            some.iter().enumerate().map(one).collect(),
+        ));
+    }
+    if !st.kept_songs.is_empty() {
+        l.push(line(
+            "キューに戻した曲",
+            vec![
+                cell(
+                    "text",
+                    "",
+                    &format!("{}曲は、いつも流します", st.kept_songs.len()),
+                ),
+                cell("button", "unkeep", "取り消す"),
+            ],
+        ));
+    }
+    l
+}
+
 fn play_lines(st: &AppSettings) -> Vec<Line> {
-    vec![
+    let mut l = vec![
         head("続きと速さ"),
         toggle(
             "go-on",
@@ -348,6 +412,9 @@ fn play_lines(st: &AppSettings) -> Vec<Line> {
                 })
                 .collect(),
         ),
+    ];
+    l.extend(pass_lines(st));
+    l.extend(vec![
         head("曲のつなぎ"),
         slider(
             "cross",
@@ -383,7 +450,8 @@ fn play_lines(st: &AppSettings) -> Vec<Line> {
         toggle("toast", "曲切り替え通知", st.toast_enabled),
         toggle("next-up", "次の曲を通知", st.notify_next_up),
         toggle("os-note", "曲切り替え時にOS通知", st.notify_on_track_change),
-    ]
+    ]);
+    l
 }
 
 fn sound_lines(st: &AppSettings, a: &Around) -> Vec<Line> {
@@ -1305,6 +1373,28 @@ impl App {
             "toast" => self.change(|s| s.toast_enabled ^= true),
             "next-up" => self.change(|s| s.notify_next_up ^= true),
             "go-on" => self.change(|s| s.auto_continue ^= true),
+            "ai" => {
+                self.change(|s| {
+                    s.ai_songs = match arg {
+                        "hide" => AiSongs::Hide,
+                        "play" => AiSongs::Play,
+                        _ => AiSongs::Pass,
+                    }
+                });
+                self.pass_changed(true);
+            }
+            "unpass" => {
+                self.change(|s| {
+                    if n < s.passed_artists.len() {
+                        s.passed_artists.remove(n);
+                    }
+                });
+                self.pass_changed(true);
+            }
+            "unkeep" => {
+                self.change(|s| s.kept_songs.clear());
+                self.pass_changed(true);
+            }
             "start" => self.change(|s| s.start_view = arg.into()),
             "songs-only" => {
                 self.change(|s| s.songs_only ^= true);

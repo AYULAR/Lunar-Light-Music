@@ -97,6 +97,8 @@ export global S {
     in-out property <string> query;
     in property <string> search-title;
     in property <string> search-status;
+    in property <int> search-hidden;
+    callback reveal-hidden();
     in property <string> filter: "all";
     in property <[Suggest]> suggests;
     in property <bool> suggest-open;
@@ -326,6 +328,11 @@ export global S {
     callback queue-move(int, int);
     callback queue-remove(int);
     callback queue-clear();
+    // What did not come into the queue, below it.
+    in property <[Item]> passed;
+    in-out property <bool> passed-open;
+    callback open-passed();
+    callback take-back(int);
     callback want-queue(int, int);
     in property <[LyricLine]> lyrics;
     in property <int> lyric-now: -1;

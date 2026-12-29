@@ -115,7 +115,10 @@ export component Page inherits Rectangle {
                 for c in [{ k: "all", t: "すべて" }, { k: "song", t: "曲" }, { k: "video", t: "ビデオ" }, { k: "album", t: "アルバム" }, { k: "artist", t: "アーティスト" }, { k: "playlist", t: "プレイリスト" }]:
                     Chip { text: c.t; active: S.filter == c.k; clicked => { S.set-filter(c.k); } }
             }
-            Text { x: 0; y: 77px; height: 16px; vertical-alignment: center; text: S.search-status; color: S.sub; font-size: 12.5px; }
+            found := Text { x: 0; y: 77px; height: 16px; vertical-alignment: center; text: S.search-status; color: S.sub; font-size: 12.5px; }
+            if S.search-hidden > 0: Text { x: found.preferred-width + 12px; y: 77px; height: 16px; vertical-alignment: center; text: "流さない曲を" + S.search-hidden + "曲隠しています"; color: S.sub; font-size: 12.5px;
+                TextButton { x: parent.preferred-width + 8px; y: -3px; height: 22px; text: "見る"; clicked => { S.reveal-hidden(); } }
+            }
         }
 
         if !root.search: Rectangle {

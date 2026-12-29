@@ -149,6 +149,8 @@ pub enum Act {
     Front,
     Remove,
     AddTo,
+    /// Passes an artist over, or no longer.
+    Pass(String),
     Download,
     DropFrom,
     DropPlayed,
@@ -869,6 +871,7 @@ impl App {
     pub fn render(self: &Rc<Self>, v: Value, scroll: f32) {
         let s = self.s();
         s.set_page_loading(false);
+        self.sweep_anew();
         self.page_items.borrow_mut().clear();
         let mut list = vec![];
         if s.get_view() == "search" {
@@ -925,6 +928,7 @@ impl App {
         if self.sift.borrow().order > 0 || !s.get_sift_query().is_empty() {
             self.sift_page();
         }
+        self.sweep_lists();
         self.jump_soon(scroll);
     }
 
@@ -1187,7 +1191,7 @@ impl App {
     }
 
     /// Adds what the full result has beyond the first pages, below what is shown.
-    fn grow_search(&self, v: Value) {
+    fn grow_search(self: &Rc<Self>, v: Value) {
         let mut total = 0;
         for (key, label) in GROUPS {
             let items = v[key].as_array().map_or(&[][..], |a| a);
@@ -1201,10 +1205,12 @@ impl App {
                 &sec.rows
             };
             if let Some(m) = list.as_any().downcast_ref::<VecModel<Item>>() {
+                // Not by their number: some may have been taken off again.
+                let have: std::collections::HashSet<_> = m.iter().map(|i| i.id).collect();
                 m.extend(
                     items
                         .iter()
-                        .skip(m.row_count())
+                        .filter(|v| !have.contains(text(v, "id")))
                         .map(|v| self.page_item(v))
                         .collect::<Vec<_>>(),
                 );
@@ -1212,6 +1218,7 @@ impl App {
         }
         self.s().set_search_status(format!("{total}件").into());
         self.pages.borrow_mut().shown = v;
+        self.sweep_lists();
     }
 
     pub fn start_search(self: &Rc<Self>, query: &str) {
@@ -1541,6 +1548,23 @@ impl App {
         if !artist.is_empty() {
             list.push(("アーティストへ移動", page("artist", artist)));
         }
+        let singer = match kind {
+            "artist" => text(&v, "title").to_string(),
+            "song" | "video" => js_item_to_track(&v)
+                .artists
+                .first()
+                .map(|a| a.split(", ").next().unwrap_or_default().to_string())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        if !singer.trim().is_empty() {
+            let what = if self.is_passed(&singer) {
+                "このアーティストを流す"
+            } else {
+                "このアーティストを流さない"
+            };
+            list.push((what, Act::Pass(singer)));
+        }
         let album = if kind == "album" {
             &id
         } else {
@@ -1622,6 +1646,7 @@ impl App {
             Act::Download => self.download_value(&v),
             Act::Compare => self.go(Nav::compare(&v)),
             Act::AddTo => self.ask_pick(v.clone()),
+            Act::Pass(name) => self.pass_artist(&name, pic),
             Act::DropFrom => self.drop_from_list(&v),
             Act::DropPlayed => self.drop_played(text(&v, "id")),
             Act::Save => self.toggle_saved(text(&v, "id"), title, pic),

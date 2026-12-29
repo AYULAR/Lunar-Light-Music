@@ -26,6 +26,9 @@ pub struct SavedPlaybackState {
     pub repeat: RepeatMode,
     #[serde(default)]
     pub playlist_id: Option<String>,
+    /// The songs of the queue nobody chose.
+    #[serde(default)]
+    pub automatic: Vec<String>,
     #[serde(default)]
     pub saved_at: i64,
 }
@@ -132,6 +135,7 @@ mod tests {
             shuffle: true,
             repeat: RepeatMode::All,
             playlist_id: Some("PL123".into()),
+            automatic: vec!["v4".into()],
             saved_at: 1_700_000_000,
         };
         store.save(&saved).unwrap();
@@ -144,6 +148,7 @@ mod tests {
         assert!(loaded.shuffle);
         assert_eq!(loaded.repeat, RepeatMode::All);
         assert_eq!(loaded.playlist_id.as_deref(), Some("PL123"));
+        assert_eq!(loaded.automatic, ["v4"]);
 
         // Far into a long playlist the song that plays is kept with what follows it.
         let far: Vec<Track> = (0..1200).map(|i| mk_track(&format!("v{i}"))).collect();

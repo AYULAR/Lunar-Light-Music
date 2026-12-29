@@ -94,6 +94,9 @@ impl App {
     pub fn queue_changed(self: &Rc<Self>, flash: Option<usize>) {
         self.sync_queue();
         if let Some(i) = flash {
+            // Someone put it there.
+            let id = self.queue.borrow().items.get(i).map(|t| t.id.clone());
+            self.was_chosen(&id.unwrap_or_default());
             self.s().set_queue_flash(i as i32);
             let me = self.clone();
             Timer::single_shot(Duration::from_millis(1500), move || {
