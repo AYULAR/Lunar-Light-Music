@@ -382,7 +382,7 @@ export component Main inherits Window {
     // What stands still is kept as a picture, so that what moves above or below it is drawn alone.
     Rectangle {
     width: 100%; height: 100%;
-    cache-rendering-hint: S.expanded && !S.film;
+    cache-rendering-hint: S.moves && !S.film;
     Image { width: 100%; height: 100%; source: S.old-back; image-fit: fill; image-rendering: smooth; visible: S.back-fade < 1 && !S.film; }
     Image { width: 100%; height: 100%; source: S.back; image-fit: fill; image-rendering: smooth; opacity: S.back-fade; visible: !S.film; }
     for s in S.stars: Rectangle { visible: !S.flat && !S.film; x: s.x * root.width; y: s.y * root.height; width: s.size; height: s.size; border-radius: s.size / 2; background: white.with-alpha(S.light ? s.alpha * 0.16 : s.alpha); }
@@ -407,6 +407,7 @@ export component Main inherits Window {
     }
 
     home := Home {
+        cache-rendering-hint: S.playing;
         x: S.side + 36px; y: 115px; width: root.width - S.side - 72px; height: root.height - 72px - 26px - 115px;
         visible: !S.expanded && !S.mini && S.view == "home";
         background-clicked => { keys.focus(); }
@@ -423,10 +424,10 @@ export component Main inherits Window {
         Player { cache-rendering-hint: !S.has-video; width: 100%; height: 100%; }
     }
 
-    if !S.theater && !S.mini: Sidebar { cache-rendering-hint: S.expanded; x: 0; y: 0; width: S.side; height: root.height; }
-    bar := Toolbar { cache-rendering-hint: S.expanded; x: S.side; y: 0; width: root.width - S.side; height: 48px; visible: !S.theater && !S.mini; }
+    if !S.theater && !S.mini: Sidebar { cache-rendering-hint: S.moves; x: 0; y: 0; width: S.side; height: root.height; }
+    bar := Toolbar { cache-rendering-hint: S.moves; x: S.side; y: 0; width: root.width - S.side; height: 48px; visible: !S.theater && !S.mini; }
     if !S.expanded && !S.mini && !S.flat: Rectangle { x: S.side; y: root.height - 72px - 42px; width: root.width - S.side; height: 42px; background: @linear-gradient(0deg, S.light ? #221e2e17 : #00000042 0%, S.light ? #221e2e10 : #0000002d 24%, S.light ? #221e2e06 : #00000011 57%, #00000000 100%); }
-    if !S.expanded && !S.mini: MiniBar { x: S.side; y: root.height - 72px; width: root.width - S.side; height: 72px; }
+    if !S.expanded && !S.mini: MiniBar { cache-rendering-hint: S.moves; x: S.side; y: root.height - 72px; width: root.width - S.side; height: 72px; }
     if S.mini: MiniMode { }
     if S.mini: MiniSeek { x: 0; y: -6px; width: root.width; }
     if !S.expanded && !S.mini: MiniSeek { x: S.side; y: root.height - 78px; width: root.width - S.side; }

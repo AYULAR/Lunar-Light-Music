@@ -394,6 +394,8 @@ export global S {
     in-out property <bool> liked;
     in-out property <bool> expanded;
     in-out property <bool> closing;
+    // Something small is drawn again and again, and the rest is worth keeping as pictures.
+    out property <bool> moves: expanded || playing;
     in property <float> art-in: 1;
     // Drawn in advance: the frame is see-through, and its shadow must not show inside it.
     in property <image> art-shadow;
