@@ -3,8 +3,8 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use llm_core::{SearchFilter, SearchGroups, SearchResultItem};
-use llm_ytm::cookies::{bare_playlist_id, HISTORY_PAGES};
+use llm_core::{is_valid_video_id, SearchFilter, SearchGroups, SearchResultItem, Track};
+use llm_ytm::cookies::{bare_playlist_id, fetch_up_next_public, HISTORY_PAGES};
 use serde_json::{json, Value};
 use slint::{Image, Model, ModelRc, Timer, TimerMode, VecModel};
 
@@ -204,7 +204,7 @@ pub fn one_paragraph(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn in_playlist(tracks: &[llm_core::Track], id: &str) -> Vec<Value> {
+fn in_playlist(tracks: &[Track], id: &str) -> Vec<Value> {
     let with = |t| {
         let mut v = track_to_js_item(t);
         v["playlistId"] = id.into();
@@ -215,6 +215,23 @@ fn in_playlist(tracks: &[llm_core::Track], id: &str) -> Vec<Value> {
 
 /// The kind of the page [`Nav::compare`] opens.
 const COMPARE: &str = "compare";
+
+/// Songs from pages such as the home page do not say how long they are, and without
+/// that no other recording could be told to be of the same song.
+async fn with_length(mut t: Track) -> Result<Track, String> {
+    if t.duration_secs.unwrap_or(0) == 0 {
+        let mut near = Vec::new();
+        if is_valid_video_id(&t.id) {
+            near = fetch_up_next_public(&t.id, None).await?;
+        }
+        let same = near.into_iter().find(|n| n.id == t.id);
+        t.duration_secs = same.and_then(|n| n.duration_secs).filter(|d| *d > 0);
+    }
+    if t.duration_secs.is_none() {
+        return Err("曲の長さを確かめられませんでした".into());
+    }
+    Ok(t)
+}
 
 async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
     let ytm = back.ytm.as_ref().ok_or("ネットワークを使えません")?;
@@ -229,8 +246,9 @@ async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
         }
         COMPARE => {
             let of: Value = serde_json::from_str(id).map_err(|e| e.to_string())?;
-            let found = ytm.same_song(&js_item_to_track(&of)).await?;
-            let list = |t: &[llm_core::Track]| t.iter().map(track_to_js_item).collect::<Vec<_>>();
+            let of_track = with_length(js_item_to_track(&of)).await?;
+            let found = ytm.same_song(&of_track).await?;
+            let list = |t: &[Track]| t.iter().map(track_to_js_item).collect::<Vec<_>>();
             let name = if found.name.is_empty() {
                 text(&of, "title")
             } else {
@@ -1700,5 +1718,47 @@ pub fn term(t: &str, icon: &str) -> Suggest {
         term: t.into(),
         icon: icon.into(),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(id: &str, secs: Value) -> Track {
+        js_item_to_track(
+            &json!({ "id": id, "title": "夜のしおり", "artistName": "作者A",
+            "duration": "", "durationSecs": secs }),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_song_of_unknown_length_is_not_said_to_have_no_covers() {
+        let known = with_length(song("x", json!(200))).await.unwrap();
+        assert_eq!(known.duration_secs, Some(200));
+        assert!(with_length(song("x", Value::Null)).await.is_err());
+    }
+
+    /// The real home page and searches: `cargo test … -- --ignored --nocapture home_songs`.
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn home_songs_find_their_covers() {
+        let ytm = llm_ytm::YtmClient::new().unwrap();
+        let (shelves, _) = ytm.fetch_guest_home(None).await.unwrap();
+        let items = shelves
+            .iter()
+            .filter_map(|s| s["items"].as_array())
+            .flatten();
+        let songs: Vec<Track> = items.filter(|v| is_song(v)).map(js_item_to_track).collect();
+        let (mut before, mut after) = (0, 0);
+        for t in songs.iter().take(12) {
+            let old = ytm.same_song(t).await.unwrap().covers.len();
+            let full = with_length(t.clone()).await.unwrap();
+            let new = ytm.same_song(&full).await.unwrap().covers.len();
+            println!("{} {:?}: {old} -> {new}", t.title, full.duration_secs);
+            before += old;
+            after += new;
+        }
+        assert!(after > before);
     }
 }
