@@ -3798,7 +3798,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "llm-api"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "axum",
  "llm-core",
@@ -3811,7 +3811,7 @@ dependencies = [
 
 [[package]]
 name = "llm-audio"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "cpal",
  "libc",
@@ -3828,14 +3828,14 @@ dependencies = [
 
 [[package]]
 name = "llm-core"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "llm-desktop"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -3868,7 +3868,7 @@ dependencies = [
 
 [[package]]
 name = "llm-login"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "tao",
  "wry",
@@ -3876,7 +3876,7 @@ dependencies = [
 
 [[package]]
 name = "llm-storage"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -3889,7 +3889,7 @@ dependencies = [
 
 [[package]]
 name = "llm-ytm"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
