@@ -329,9 +329,11 @@ impl Link {
             }
         };
         let asking = async {
-            for n in 0u32.. {
+            let mut first = 8;
+            loop {
                 let _ = conn.send_datagram(serde_json::to_vec(&Time::Ask { sent: now() }).unwrap_or_default().into());
-                sleep(Duration::from_millis(if n < 8 { 120 } else { 10_000 })).await;
+                sleep(Duration::from_millis(if first > 0 { 120 } else { 10_000 })).await;
+                first = (first - 1).max(0);
             }
         };
         let answering = async {
