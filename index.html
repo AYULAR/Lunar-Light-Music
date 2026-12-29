@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lunar Light Music</title>
+<meta name="description" content="YouTube Musicを聴くための、軽いデスクトップアプリ。Windows、macOS、Linux用。無料。">
+<meta property="og:title" content="Lunar Light Music">
+<meta property="og:description" content="YouTube Musicを聴くための、軽いデスクトップアプリ。">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ayular.github.io/Lunar-Light-Music/">
+<meta property="og:image" content="https://ayular.github.io/Lunar-Light-Music/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="img/icon.png">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700;900&display=swap">
+<style>
+:root{color-scheme:dark;--deep:#062a35;--mid:#0c3a46;--key:#ff7d5e;--ink:#fbf7ff;--soft:rgba(255,255,255,.74);--line:rgba(255,255,255,.16)}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--deep);color:var(--ink);font:500 17px/1.75 "Zen Kaku Gothic New","Noto Sans JP","Noto Sans CJK JP",sans-serif;overflow-x:clip;transition:background-color .7s}
+img{display:block;max-width:100%;height:auto}
+a{color:inherit}
+h1,h2,h3,p,ul,dl,dd,figure{margin:0;padding:0}
+h1,h2{font-weight:900;line-height:1.25;letter-spacing:.01em;text-wrap:balance}
+h2{font-size:clamp(28px,3.6vw,46px)}
+h3{font-size:19px;font-weight:700}
+h1 span,h2 span{display:inline-block}
+.w{width:min(1200px,100% - 2*max(5vw,18px));margin-inline:auto}
+.soft{color:var(--soft)}
+:focus-visible{outline:3px solid var(--key);outline-offset:3px;border-radius:8px}
+
+/* 選んだ曲のジャケットを、アプリと同じように背景へ広げる */
+.air{position:absolute;inset:0 0 auto;height:1250px;overflow:hidden;z-index:-1;-webkit-mask:linear-gradient(#000 45%,transparent);mask:linear-gradient(#000 45%,transparent)}
+.air img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .9s}
+.air img.on{opacity:1}
+.air::after{content:"";position:absolute;inset:0;background:var(--deep);opacity:.42;transition:background-color .7s}
+
+header{display:flex;align-items:center;gap:28px;padding-block:22px;font-weight:700}
+header b{font-weight:900;font-size:19px;margin-right:auto}
+header a{text-decoration:none;font-size:16px;padding:8px 0}
+header a:hover{text-decoration:underline;text-underline-offset:5px}
+
+.top{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:28px 48px;align-items:end;padding-block:26px 34px}
+h1{font-size:clamp(31px,4.1vw,54px)}
+.top .lead{margin-top:16px;max-width:33em}
+.go{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;margin-top:24px}
+.btn{background:var(--ink);color:#17122b;font-weight:900;text-decoration:none;padding:13px 28px;border-radius:999px;transition:transform .2s}
+.btn:hover{transform:translateY(-2px)}
+.pick p{font-size:15px;margin-bottom:12px}
+.covers{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
+.covers button{all:unset;cursor:pointer;border-radius:12px;overflow:hidden;aspect-ratio:1;position:relative;transition:transform .35s cubic-bezier(.2,.9,.3,1.3),box-shadow .3s}
+.covers button:hover{transform:translateY(-4px)}
+.covers button[aria-pressed=true]{transform:translateY(-8px);box-shadow:0 0 0 3px var(--ink),0 16px 26px rgba(0,0,0,.35)}
+.covers button:focus-visible{outline:3px solid var(--key);outline-offset:5px}
+
+.win{border-radius:14px;overflow:hidden;box-shadow:0 0 0 1px var(--line),0 40px 90px rgba(0,0,0,.5);background:var(--mid)}
+.stage{display:grid}
+.stage img{grid-area:1/1;width:100%;opacity:0;transition:opacity .6s}
+.stage img.on{opacity:1}
+.note{font-size:14px;color:var(--soft);margin-top:14px}
+
+section{padding-block:clamp(72px,9vw,128px)}
+.light .rows{margin-top:44px;display:grid;gap:36px}
+.m{display:grid;grid-template-columns:minmax(0,15em) minmax(0,1fr);gap:8px 36px;align-items:center}
+.bars{display:grid;gap:8px}
+.bar{display:grid;grid-template-columns:112px minmax(0,1fr);align-items:center;gap:14px;font-size:15px}
+.bar i{display:flex;align-items:center;gap:12px;font-style:normal;font-weight:700;white-space:nowrap}
+.bar i::before{content:"";height:16px;width:calc((100% - 120px)*var(--v));min-width:3px;border-radius:4px;background:rgba(255,255,255,.3)}
+.bar.us{font-size:17px;font-weight:700}
+.bar.us i{font-weight:900;font-size:26px;line-height:1.2}
+.bar.us i::before{height:34px;border-radius:6px;background:var(--key);transition:background-color .7s}
+.cond{margin-top:40px;font-size:15px;color:var(--soft);max-width:52em}
+
+.day{background:var(--day,#f3eef4);color:#231c33;color-scheme:light;--soft:#5d556d;--line:rgba(30,20,50,.14)}
+.day .win{box-shadow:0 0 0 1px var(--line),0 34px 70px rgba(60,40,80,.22)}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.1fr);gap:52px;align-items:center}
+.pair+.pair{margin-top:clamp(64px,8vw,112px)}
+.pair.r{grid-template-columns:minmax(0,2.1fr) minmax(0,1fr)}.pair.r>figure{order:-1}
+.pair h2{font-size:clamp(26px,2.7vw,36px);margin-bottom:14px}
+
+.list{margin-top:44px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:40px 48px}
+.list p{color:var(--soft);font-size:16px;margin-top:6px}
+
+.get{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:36px}
+.get a{display:block;text-decoration:none;border-radius:16px;padding:22px 24px;background:rgba(255,255,255,.09);transition:background-color .2s}
+.get a:hover{background:rgba(255,255,255,.17)}
+.get b{display:block;font-size:24px;font-weight:900}
+.get a.mine{background:var(--ink);color:#17122b}.get a.mine span{color:#4d4660}
+.get span{font-size:15px;color:var(--soft)}
+.know{margin-top:32px;display:grid;gap:10px;list-style:none;font-size:16px;color:var(--soft);max-width:54em}
+.know b{color:var(--ink)}
+footer{border-top:1px solid var(--line);padding-block:32px 48px;font-size:14px;color:var(--soft)}
+footer .w{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:20px 40px;align-items:start}
+footer .slint{color:var(--ink);font-weight:700;border:1px solid var(--line);border-radius:10px;padding:10px 18px;text-decoration:none;white-space:nowrap}
+
+@media(max-width:860px){
+ .top,.pair,.pair.r,.m{grid-template-columns:minmax(0,1fr)}
+ .pair{gap:26px}.pair.r>figure{order:0}
+ .list{grid-template-columns:repeat(2,minmax(0,1fr));gap:30px}
+ .top{padding-top:10px}
+}
+@media(max-width:560px){
+ body{font-size:16px}
+ header{gap:18px}header a.x{display:none}
+ .list,.get,footer .w{grid-template-columns:minmax(0,1fr)}
+ .covers{gap:7px}.covers button{border-radius:9px}
+ .bar{grid-template-columns:minmax(0,1fr);gap:2px}
+ .stage{width:172%;transform:translateX(-19.4%)}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div class="air" aria-hidden="true"></div>
+<div class="w">
+<header><b>Lunar Light Music</b><a class="x" href="#light">軽さ</a><a class="x" href="#screens">画面</a><a href="#get">ダウンロード</a><a href="https://github.com/AYULAR/Lunar-Light-Music">GitHub</a></header>
+<div class="top">
+ <div>
+  <h1><span>ジャケットの色が、</span><span>そのまま画面の色になる。</span></h1>
+  <p class="lead soft">Lunar Light Musicは、YouTube Musicを聴くためのデスクトップアプリです。ブラウザを積んでいないので、軽く動きます。無料です。</p>
+  <div class="go"><a class="btn" id="dl" href="#get">ダウンロード</a><span class="soft">Windows・macOS・Linux</span></div>
+ </div>
+ <div class="pick"><p>曲を選ぶと、画面もこのページも色が変わります。</p><div class="covers" id="covers"></div></div>
+</div>
+<figure><div class="win crop"><div class="stage" id="stage"></div></div>
+<figcaption class="note">v0.5.0の画面です。曲名、アーティスト、ジャケットは、この紹介のために作った見本です。</figcaption></figure>
+</div>
+
+<section class="light" id="light"><div class="w">
+<h2><span>5分使っても、</span><span>メモリは約105 MB</span></h2>
+<p class="soft" style="margin-top:14px;max-width:40em">同じYouTube Musicの非公式アプリ、Pear Desktopは約1,330 MBでした。Pear Desktopは中でブラウザを動かしていますが、Lunarは画面も音も専用のプログラムで動かします。</p>
+<div class="rows"><div class="m"><div><h3>5分使ったあとのメモリ</h3><p class="soft" style="font-size:15px">曲を再生しながら、一覧を開いたり戻ったりを11回</p></div><div class="bars"><div class="bar us"><span>Lunar</span><i style="--v:0.079">105 MB</i></div><div class="bar"><span>Pear Desktop</span><i style="--v:1.000">1,330 MB</i></div></div></div></div>
+<p class="cond">2026年12月30日に測定。Linux、AMD Ryzen 7 8840U。Lunar v0.5.0とPear Desktop 3.12.1（追加の設定なし）を、どちらもログインせず、1180×760の窓で使いました。それぞれ3回測った中央の値です。メモリはアプリの全プロセスの合計で、スワップを含みます。WindowsとmacOSでは測っていません。</p>
+</div></section>
+
+<section class="day" id="screens"><div class="w">
+ <div class="pair"><div><h2><span>歌詞は、</span><span>再生に合わせて光る</span></h2><p class="soft">行を押すと、そこから再生します。曲ごとに時間のずれを直せて、歌詞が見つからない時は、複数の提供元をまとめて探せます。</p></div><figure class="win"><img src="img/lyrics.webp" width="1770" height="1140" alt="明るいテーマの再生画面。右側に歌詞が並び、今の行がはっきり見える"></figure></div>
+ <div class="pair r"><div><h2><span>よく聴いた曲を、</span><span>自分のPCの中で集計</span></h2><p class="soft">再生回数、時間帯、曜日、アーティストごとの記録を見られます。集計はこのPCの中だけで行います。</p></div><figure class="win"><img src="img/stats.webp" width="1770" height="1140" alt="明るいテーマの統計画面。再生時間と、時間帯ごとのグラフが並ぶ"></figure></div>
+ <div class="pair"><div><h2><span>明るい部屋では</span><span>明るいテーマで</span></h2><p class="soft">ダーク、ライト、PCの設定に合わせる、の3つから選べます。動きを控えめにする設定と、軽量モードもあります。</p></div><figure class="win"><img src="img/home.webp" width="1770" height="1140" alt="明るいテーマのホーム画面。クイックピックとおすすめの曲が並ぶ"></figure></div>
+</div></section>
+
+<section><div class="w">
+ <h2>できること</h2>
+ <div class="list">
+  <div><h3>ミュージックビデオ</h3><p>公式の映像が見つかった曲では、ジャケットの場所で映像に切り替えられます。</p></div>
+  <div><h3>歌ってみたの聴き比べ</h3><p>原曲と、ほかの人の歌ってみたを並べて聴けます。</p></div>
+  <div><h3>音の調整</h3><p>5バンドのイコライザー、音量をそろえる機能、クロスフェード、無音の部分のスキップ。</p></div>
+  <div><h3>キーと速さ</h3><p>テンポを変えずに半音ずつキーを変えられます。速さは0.25倍から4倍まで。A-Bリピートもあります。</p></div>
+  <div><h3>シアターとミニ</h3><p>画面いっぱいに広げても、小さな窓にして隅に置いても聴けます。</p></div>
+  <div><h3>プレイリスト</h3><p>ログインすると、YouTube Musicのプレイリストを作成、編集できます。ログインしなくても再生はできます。</p></div>
+  <div><h3>ほかのサービス</h3><p>Discordに今の曲を表示し、Last.fmに記録できます。SponsorBlockにも対応しています。</p></div>
+  <div><h3>キーボード</h3><p>操作のキーは自由に変えられます。<b>?</b> を押すと一覧が出ます。</p></div>
+  <div><h3>共有</h3><p>曲を画像のカードにして、コピーや保存ができます。</p></div>
+ </div>
+</div></section>
+
+<section id="get" style="padding-top:0"><div class="w">
+ <h2>ダウンロード</h2>
+ <div class="get">
+  <a data-os="win" href="https://github.com/AYULAR/Lunar-Light-Music/releases/latest"><b>Windows</b><span>インストーラー、またはZIP（64ビット）</span></a>
+  <a data-os="mac" href="https://github.com/AYULAR/Lunar-Light-Music/releases/latest"><b>macOS</b><span>Apple Silicon搭載のMac</span></a>
+  <a data-os="linux" href="https://github.com/AYULAR/Lunar-Light-Music/releases/latest"><b>Linux</b><span>AppImage、または .deb（64ビット）</span></a>
+ </div>
+ <ul class="know">
+  <li><b>ふだんの動作を確かめているのはLinuxです。</b>WindowsとmacOSは自動テストだけで、実機での音や画面は未確認です。動かない所は<a href="https://github.com/AYULAR/Lunar-Light-Music/issues">Issues</a>で教えてください。</li>
+  <li><b>Windowsで警告が出たら</b>「詳細情報」から「実行」を選んでください。署名を付けていないためです。</li>
+  <li><b>macOSでキーチェーンの確認が出たら</b>「常に許可」を選んでください。ログイン情報の保存に使います。</li>
+ </ul>
+</div></section>
+
+<footer><div class="w"><p>非公式のアプリです。Google、YouTubeとは関係ありません。<br>配布しているアプリはGPL-3.0、自作のソースコードはMITライセンスです。<a href="https://github.com/AYULAR/Lunar-Light-Music/blob/main/THIRD-PARTY-LICENSES.txt">使っている部品のライセンス</a></p><a class="slint" href="https://slint.dev/">Made with Slint</a></div></footer>
+
+<script>
+{
+const songs=[
+ ['harbor','Slow Harbor','#062a35','#ff7d5e','#e8f2f0'],
+ ['viaduct','高架下のラジオ','#14102a','#ff9a70','#f1ecf6'],
+ ['sugar','角砂糖','#3b1a2b','#8fdcdf','#fbeef1'],
+ ['roof','Tin Roof','#0f2152','#ffc936','#eef2fb'],
+ ['glass','温室','#0d2f28','#ff9c7a','#edf5ec'],
+ ['echo','夏の残響','#0e2c42','#ff9a57','#fdf1e6']];
+const $=i=>document.getElementById(i),air=document.querySelector('.air'),root=document.documentElement.style;
+$('covers').innerHTML=songs.map(([k,t],i)=>`<button aria-pressed="false" aria-label="${t}"><img src="img/c-${k}.webp" width="240" height="240" alt=""></button>`).join('');
+$('stage').innerHTML=songs.map(([k,t],i)=>`<img src="img/p-${k}.webp" width="1770" height="1140" alt="${i?'':'「'+t+'」の再生画面'}">`).join('');
+air.innerHTML=songs.map(([k])=>`<img src="img/a-${k}.webp" alt="">`).join('');
+const show=n=>{const s=songs[n];
+ [...$('covers').children].forEach((b,i)=>b.setAttribute('aria-pressed',i==n));
+ for(const box of [$('stage'),air])[...box.children].forEach((m,i)=>m.classList.toggle('on',i==n));
+ root.setProperty('--deep',s[2]);root.setProperty('--key',s[3]);root.setProperty('--day',s[4])};
+[...$('covers').children].forEach((b,i)=>b.onclick=()=>show(i));
+show(Math.max(0,songs.findIndex(s=>s[0]==location.hash.slice(1))));
+const u=navigator.userAgent,os=/Android|iPhone|iPad/.test(u)?'':/Windows/.test(u)?'win':/Mac/.test(u)?'mac':/Linux/.test(u)?'linux':'';
+if(os){const a=document.querySelector(`[data-os=${os}]`);a.classList.add('mine');$('dl').textContent=a.querySelector('b').textContent+'版をダウンロード'}
+}
+</script>
+</body>
+</html>
