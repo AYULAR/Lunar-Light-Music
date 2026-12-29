@@ -19,6 +19,8 @@ use crate::{on_ui, App};
 
 /// So long the other one has to begin with the music.
 const HANDED: Duration = Duration::from_secs(20);
+/// So long the player has to do what it was asked.
+const SETTLED: Duration = Duration::from_millis(120);
 /// The phone reckons where the song is by itself; more than this off, it is told again.
 const DRIFT: f64 = 400.;
 
@@ -123,6 +125,9 @@ pub struct Phone {
     edition: u64,
     queue: Vec<Track>,
     told: Option<PlayState>,
+    /// Nothing is told before this time.
+    quiet: Option<Instant>,
+    quiet_timer: Timer,
     pairing: Option<Link>,
     pair_turn: u64,
     pair_timer: Timer,
@@ -376,8 +381,10 @@ impl App {
 
     /// What was seen in another edition of the queue may be another song by now.
     fn phone_asks(self: &Rc<Self>, c: Command) {
-        self.publish();
-        let now = self.phone.borrow().edition;
+        let now = {
+            let p = self.phone.borrow();
+            (p.queue == self.queue.borrow().items).then_some(p.edition)
+        };
         let s = self.s();
         match c {
             Command::Play => self.set_playing(true),
@@ -392,7 +399,7 @@ impl App {
                 self.show_repeat(mode);
                 self.queue_changed(None);
             }
-            Command::PlayAt { index, edition } if edition == now => self.play_at(index),
+            Command::PlayAt { index, edition } if Some(edition) == now => self.play_at(index),
             Command::Add { tracks, next } => {
                 {
                     let mut q = self.queue.borrow_mut();
@@ -408,8 +415,8 @@ impl App {
                 }
                 self.queue_changed(None);
             }
-            Command::Move { from, to, edition } if edition == now => self.queue_move(from, to),
-            Command::Remove { index, edition } if edition == now => self.queue_remove(index),
+            Command::Move { from, to, edition } if Some(edition) == now => self.queue_move(from, to),
+            Command::Remove { index, edition } if Some(edition) == now => self.queue_remove(index),
             Command::Fetch => self.give(),
             // It goes by an old list, and gets the new one.
             _ => {
@@ -417,16 +424,27 @@ impl App {
             }
         }
         self.phone.borrow_mut().told = None;
-        self.publish();
+        self.settle();
     }
 
     // ---- telling ----
+
+    /// The player needs a moment to do what it was asked. Until then the phone would hear of the old state.
+    fn settle(self: &Rc<Self>) {
+        let me = self.clone();
+        let mut p = self.phone.borrow_mut();
+        p.quiet = Some(Instant::now() + SETTLED);
+        p.quiet_timer.start(TimerMode::SingleShot, SETTLED, move || {
+            me.phone.borrow_mut().quiet = None;
+            me.publish();
+        });
+    }
 
     /// Called with everything that is published.
     pub fn tell_phone(&self, snap: &PlaybackSnapshot) {
         let mut p = self.phone.borrow_mut();
         let Some(peer) = p.peer.clone() else { return };
-        if p.away {
+        if p.away || p.quiet.is_some_and(|t| t > Instant::now()) {
             return;
         }
         let q = self.queue.borrow();
@@ -439,7 +457,12 @@ impl App {
         if let Some(t) = track.as_mut().filter(|t| t.duration_secs.is_none() && snap.duration_secs > 0.) {
             t.duration_secs = Some(snap.duration_secs.round() as _);
         }
+        // At a change of songs the queue is a moment ahead of the player.
+        let id = track.as_ref().map(|t| t.id.as_str());
+        let at = |i: &usize| q.items.get(*i).map(|t| t.id.as_str()) == id;
+        let index = q.current_index.filter(at).or_else(|| (0..q.items.len()).find(at));
         let now = PlayState {
+            index: index.or(q.current_index),
             track,
             playing: self.s().get_playing(),
             position: snap.position_secs.max(0.) * 1e3,
@@ -448,7 +471,6 @@ impl App {
             volume: self.s().get_volume(),
             shuffle: q.shuffle,
             repeat: q.repeat,
-            index: q.current_index,
             edition: p.edition,
         };
         if news(p.told.as_ref(), &now) && peer.say(&Word::State(now.clone())) {
@@ -527,7 +549,10 @@ impl App {
 
     /// Sends the whole queue. It goes on here until the phone says that it is heard there.
     fn give(self: &Rc<Self>) {
-        self.phone.borrow_mut().told = None;
+        {
+            let mut p = self.phone.borrow_mut();
+            (p.told, p.quiet) = (None, None);
+        }
         self.publish();
         let word = {
             let p = self.phone.borrow();
@@ -592,6 +617,7 @@ impl App {
                 self.say(Word::Taken { ok: true });
             }
         }
+        self.settle();
         self.publish();
     }
 
