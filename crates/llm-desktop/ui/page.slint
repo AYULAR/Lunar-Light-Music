@@ -76,6 +76,50 @@ component OrderField inherits Rectangle {
     Select { y: 2px; height: 32px; cell: { id: "order", text: S.sift-order, w: 108px }; }
 }
 
+component ChooseButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> tight;
+    in property <bool> red;
+    callback clicked <=> t.clicked;
+    property <color> ink: !red ? S.text : S.light ? #b91c1c : #ff9a9a;
+    width: label.preferred-width + (tight ? 20px : 44px); height: 36px; border-radius: 12px;
+    background: t.has-hover ? (S.light ? S.mark : #ffffff1f) : transparent;
+    accessible-role: button; accessible-label: "選んだ曲を" + text; accessible-action-default => { t.clicked(); }
+    if !root.tight: Image { x: 10px; width: 17px; height: 17px; source: root.icon; colorize: root.ink; }
+    label := Text { x: root.tight ? 10px : 34px; height: 100%; vertical-alignment: center; text: root.text; color: root.ink; font-size: 13px; }
+    t := TouchArea { mouse-cursor: pointer; }
+}
+
+// Over the list while songs are chosen: how many, and what can be done with them.
+component ChooseBar inherits Enter {
+    in property <bool> tight;
+    rise: 10px; time: 220ms;
+    width: line.preferred-width; height: 50px;
+    border-radius: 18px; background: S.flat ? (S.light ? #ffffff : #1a1929) : S.light ? #fefeff : #171422;
+    drop-shadow-color: S.light ? #221e2e38 : #00000099; drop-shadow-offset-y: 14px; drop-shadow-blur: 40px;
+    TouchArea { }
+    Rectangle { border-radius: 18px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px; }
+    line := HorizontalLayout {
+        padding: 7px; padding-left: 18px; spacing: root.tight ? 0px : 4px; alignment: start;
+        Text { vertical-alignment: center; text: S.chosen + (root.tight ? "曲" : "曲を選択中"); color: S.text; font-size: 13.5px; font-weight: 600; }
+        Rectangle { width: 8px; }
+        VerticalLayout { alignment: center; Chip { text: "すべて選ぶ"; clicked => { S.choose-all(); } } }
+        Rectangle { width: 6px; }
+        ChooseButton { tight: root.tight; text: "次に再生"; icon: @image-url("icons/next.svg"); clicked => { S.chosen-do("next"); } }
+        ChooseButton { tight: root.tight; text: "キューへ"; icon: @image-url("icons/queue.svg"); clicked => { S.chosen-do("queue"); } }
+        ChooseButton { tight: root.tight; text: "リストへ"; icon: @image-url("icons/add.svg"); clicked => { S.chosen-do("list"); } }
+        if S.can-manage: ChooseButton { tight: root.tight; text: "外す"; red: true; icon: @image-url("icons/close.svg"); clicked => { S.chosen-do("drop"); } }
+        Rectangle {
+            width: 36px; height: 36px; border-radius: 18px;
+            background: xt.has-hover ? (S.light ? S.mark : #ffffff1f) : transparent;
+            accessible-role: button; accessible-label: "選択をやめる"; accessible-action-default => { S.choose-none(); }
+            Text { text: "×"; color: xt.has-hover ? S.text : S.sub; font-size: 18px; }
+            xt := TouchArea { mouse-cursor: pointer; clicked => { S.choose-none(); } }
+        }
+    }
+}
+
 component EmptyCard inherits Rectangle {
     height: col.preferred-height;
     border-radius: 20px; border-width: 1px; border-color: S.line; background: S.light ? #ffffffd1 : #181524b8;
@@ -179,7 +223,7 @@ export component Page inherits Rectangle {
         scroll := Scroll {
             y: root.list-y;
             height: max(0px, parent.height - self.y);
-            content-h: body.preferred-height;
+            content-h: body.preferred-height + (S.choosing ? 72px : 0px);
             moved => { S.page-scroll = -self.offset; }
             background-clicked => { root.background-clicked(); }
             body := VerticalLayout {
@@ -196,6 +240,21 @@ export component Page inherits Rectangle {
                     view-h: scroll.height;
                 }
             }
+        }
+        // A song dragged to the upper or lower end takes the list along.
+        Timer {
+            property <length> above: S.lift-y - scroll.absolute-position.y;
+            property <length> below: scroll.height - self.above;
+            interval: 16ms;
+            running: S.lifting && min(self.above, self.below) < 56px;
+            triggered => { scroll.jump(scroll.offset + (self.above < self.below ? 1 : -1) * clamp((56px - min(self.above, self.below)) / 4, 1px, 14px)); }
+        }
+        if S.choosing: ChooseBar {
+            property <length> room: root.width - (S.panel-there ? S.panel-w - 24px : 0px);
+            tight: self.room < 700px;
+            x: max(0px, (self.room - self.width) / 2);
+            // A notice at the lower left stays in sight.
+            y: parent.height - self.height - (S.toast-open && S.side + 36px + self.x < 460px ? 74px : 0px) + self.dy;
         }
         if S.page-loading: Skeleton { y: root.list-y; width: root.width - 4px; height: max(0px, parent.height - self.y); count: root.search ? 8 : 6; }
         if S.empty-title != "": EmptyCard { width: min(520px, root.width); x: (root.width - self.width) / 2; y: root.list-y + 28px; }

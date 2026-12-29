@@ -1,6 +1,6 @@
 //! The account's own playlists: their list in the sidebar, making, filling, renaming and
 //! deleting them, and keeping others' playlists in the library.
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 use slint::{Model, TimerMode};
 
 use crate::art::{self, Shape};
-use crate::pages::Nav;
+use crate::choose::named;
+use crate::pages::{place_key, Nav};
 use crate::{on_ui, text, App, Back, Item, ModelKey};
 
 pub const PRIVACY: [(&str, &str); 3] = [
@@ -42,25 +43,37 @@ pub struct Lists {
     /// Whether the open page belongs to the account, when the page says so.
     owned: Option<bool>,
     side: Vec<Value>,
-    /// The song a playlist is being chosen or made for.
-    song: Value,
+    /// The songs a playlist is being chosen or made for.
+    songs: Vec<Value>,
     pub privacy: usize,
-    /// The playlists on offer for `song`, and whether each has it.
+    /// The playlists on offer for `songs`, and whether each has them all.
     offer: Vec<(Value, bool)>,
     /// The songs in the own playlists, as they were read a short while ago.
     insides: HashMap<String, (Instant, Arc<HashSet<String>>)>,
-    /// A song taken off the screen, but not yet out of its playlist.
+    /// Songs taken off the screen, but not yet out of their playlist.
     dropping: Option<Dropping>,
+    /// New places that YouTube Music is told of one after another. The first is on its way.
+    moves: VecDeque<Move>,
+    /// What takes back the last one, as long as that is offered.
+    moved: Option<Move>,
+}
+
+/// Puts one entry of a playlist before another one, or at the end.
+#[derive(Clone)]
+struct Move {
+    list: String,
+    place: String,
+    before: Option<String>,
 }
 
 struct Dropping {
     list: String,
-    song: Value,
+    songs: Vec<Value>,
     /// The page as it was, for the way back.
     page: Value,
 }
 
-/// The playlists of the library with whether they have the song. Pictures come from `mine`,
+/// The playlists of the library with whether they have the songs. Pictures come from `mine`,
 /// what can be filled at all from the server.
 fn offer(mine: &[Value], server: Vec<Value>) -> Vec<(Value, bool)> {
     if server.is_empty() {
@@ -144,15 +157,29 @@ enum Edit {
         privacy: &'static str,
         songs: Vec<String>,
     },
-    Add(String),
-    /// The song, and its place in the playlist when that is known.
-    Drop(String, String),
+    Add(Vec<String>),
+    /// The songs, and their places in the playlist when those are known.
+    Drop(Vec<(String, String)>),
+    Move(String, Option<String>),
     Keep(bool),
     Change {
         name: Option<String>,
         about: Option<String>,
     },
     Delete,
+}
+
+/// The songs' ids, each once.
+fn ids(songs: &[Value]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let all = songs.iter().map(|v| text(v, "id").to_string());
+    all.filter(|id| !id.is_empty() && seen.insert(id.clone()))
+        .collect()
+}
+
+fn dropping(songs: &[Value]) -> Edit {
+    let with_place = |v: &Value| (text(v, "id").into(), text(v, "setVideoId").into());
+    Edit::Drop(songs.iter().map(with_place).collect())
 }
 
 /// Changes a playlist of the account; a new one's id comes back.
@@ -162,9 +189,9 @@ async fn edit(back: &Back, id: &str, what: Edit) -> Result<String, String> {
         return Ok("PLdemo-new".into());
     }
     let c = back.client().ok_or("ログインが必要です")?;
-    let song = |v: String| {
-        if is_valid_video_id(&v) {
-            Ok([v])
+    let sound = |v: Vec<String>| {
+        if v.iter().all(|v| is_valid_video_id(v)) {
+            Ok(v)
         } else {
             Err("対象が不正です".to_string())
         }
@@ -181,11 +208,16 @@ async fn edit(back: &Back, id: &str, what: Edit) -> Result<String, String> {
                 .create_playlist(&title, &songs, privacy, Some(&about))
                 .await;
         }
-        Edit::Add(v) => c.add_videos_to_playlist(id, &song(v)?).await?,
-        Edit::Drop(v, place) if place.is_empty() => {
-            c.remove_videos_from_playlist(id, &song(v)?).await?
+        Edit::Add(v) => c.add_videos_to_playlist(id, &sound(v)?).await?,
+        Edit::Drop(v) if v.iter().any(|(_, place)| place.is_empty()) => {
+            let songs = v.into_iter().map(|(song, _)| song).collect();
+            c.remove_videos_from_playlist(id, &sound(songs)?).await?
         }
-        Edit::Drop(v, place) => c.remove_playlist_entries(id, &[(place, v)]).await?,
+        Edit::Drop(v) => {
+            let places: Vec<_> = v.into_iter().map(|(song, place)| (place, song)).collect();
+            c.remove_playlist_entries(id, &places).await?
+        }
+        Edit::Move(place, before) => c.move_playlist_entry(id, &place, before.as_deref()).await?,
         Edit::Keep(on) => c.set_playlist_library_saved(id, on).await?,
         Edit::Change { name, about } => {
             if let Some(n) = name {
@@ -241,6 +273,7 @@ impl App {
         s.set_can_manage(self.list_is_own());
         s.set_can_save(id.is_some() && theirs);
         s.set_saved(saved);
+        self.sync_arrange();
     }
 
     /// Another page is being opened.
@@ -406,22 +439,19 @@ impl App {
         self.toggle_saved(&id, &title, &pic);
     }
 
-    /// The song leaves the screen at once, and the playlist once the way back is gone.
-    pub fn drop_from_list(self: &Rc<Self>, song: &Value) {
+    /// The songs leave the screen at once, and the playlist once the way back is gone.
+    pub fn drop_from_list(self: &Rc<Self>, songs: &[Value]) {
         let Some(list) = self.open_list_id() else {
             return;
         };
         self.finish_drop();
         let page = self.pages.borrow().shown.clone();
         let mut left = page.clone();
+        let key = |v: &Value| place_key(text(v, "id"), text(v, "setVideoId"));
+        let gone: HashSet<String> = songs.iter().map(key).collect();
         for sec in left["sections"].as_array_mut().into_iter().flatten() {
             if let Some(items) = sec["items"].as_array_mut() {
-                let same =
-                    |v: &Value| v["id"] == song["id"] && v["setVideoId"] == song["setVideoId"];
-                if let Some(at) = items.iter().position(same) {
-                    items.remove(at);
-                    break;
-                }
+                items.retain(|v| !gone.contains(&key(v)));
             }
         }
         let first = left["sections"][0]["items"][0].clone();
@@ -429,13 +459,13 @@ impl App {
         self.render(left, self.s().get_page_scroll());
         self.lists.borrow_mut().dropping = Some(Dropping {
             list,
-            song: song.clone(),
+            songs: songs.to_vec(),
             page,
         });
         self.toast(
             "プレイリストから削除しました",
-            text(song, "title"),
-            text(song, "thumbnail"),
+            &named(songs),
+            songs.first().map_or("", |v| text(v, "thumbnail")),
         );
         self.offer_undo(vec![]);
     }
@@ -444,10 +474,12 @@ impl App {
     /// the queue, or without any the one from a playlist.
     pub fn offer_undo(self: &Rc<Self>, cleared: Vec<llm_core::Track>) {
         *self.cleared.borrow_mut() = cleared;
+        self.lists.borrow_mut().moved = None;
         self.s().set_toast_undo(true);
         let me = self.clone();
         self.drop_timer.start(TimerMode::SingleShot, UNDO, move || {
             me.cleared.borrow_mut().clear();
+            me.lists.borrow_mut().moved = None;
             me.finish_drop();
             if me.s().get_toast_undo() {
                 me.s().set_toast_open(false);
@@ -462,6 +494,23 @@ impl App {
         if self.undo_clear() {
             return;
         }
+        let moved = self.lists.borrow_mut().moved.take();
+        if let Some(m) = moved {
+            if self.open_list_id().as_ref() == Some(&m.list) {
+                let from = self.place_at(&m.place);
+                let behind = m.before.as_ref().map(|b| self.place_at(b));
+                if let (Some(from), Some(songs)) = (from, self.song_count()) {
+                    // Taking it out from before the other one moves that one up.
+                    let to = match behind {
+                        Some(Some(b)) if b > from => b - 1,
+                        Some(Some(b)) => b,
+                        _ => songs - 1,
+                    };
+                    self.shift_song(from, to);
+                }
+            }
+            return self.tell_move(m);
+        }
         let Some(d) = self.lists.borrow_mut().dropping.take() else {
             return;
         };
@@ -470,47 +519,123 @@ impl App {
         }
     }
 
-    /// Takes the song out of the playlist now.
+    fn song_count(&self) -> Option<usize> {
+        let p = self.pages.borrow();
+        p.shown["sections"][0]["items"].as_array().map(Vec::len)
+    }
+
+    /// A song of the open playlist was dragged to another place.
+    pub fn move_song(self: &Rc<Self>, place: &str, from: usize, to: usize) {
+        let there = self.song_count().is_some_and(|n| to < n) && self.place_at(place) == Some(from);
+        let Some(list) = self
+            .open_list_id()
+            .filter(|_| there && from != to && self.s().get_can_arrange())
+        else {
+            return;
+        };
+        self.finish_drop();
+        let back = Move {
+            list: list.clone(),
+            place: place.into(),
+            before: self.place_behind(from),
+        };
+        self.shift_song(from, to);
+        let song = self.pages.borrow().shown["sections"][0]["items"][to].clone();
+        self.tell_move(Move {
+            list,
+            place: place.into(),
+            before: self.place_behind(to),
+        });
+        self.toast(
+            "曲順を変えました",
+            text(&song, "title"),
+            text(&song, "thumbnail"),
+        );
+        self.offer_undo(vec![]);
+        self.lists.borrow_mut().moved = Some(back);
+    }
+
+    fn tell_move(self: &Rc<Self>, m: Move) {
+        self.forget_list(&m.list);
+        let first = {
+            let mut l = self.lists.borrow_mut();
+            l.moves.push_back(m);
+            l.moves.len() == 1
+        };
+        if first {
+            self.send_move();
+        }
+    }
+
+    fn send_move(self: &Rc<Self>) {
+        let Some(m) = self.lists.borrow().moves.front().cloned() else {
+            return;
+        };
+        let what = Edit::Move(m.place, m.before);
+        let list = m.list.clone();
+        self.edit(&m.list, what, move |app, done| {
+            app.lists.borrow_mut().moves.pop_front();
+            app.forget_list(&list);
+            if let Err(e) = done {
+                {
+                    // The later ones counted on this one.
+                    let mut l = app.lists.borrow_mut();
+                    l.moves.retain(|m| m.list != list);
+                    l.moved.take_if(|m| m.list == list);
+                }
+                app.toast("曲順を変えられませんでした", &e, "");
+                app.list_filled(&list);
+            }
+            app.send_move();
+        });
+    }
+
+    /// Takes the songs out of the playlist now.
     pub fn finish_drop(self: &Rc<Self>) {
-        self.drop_timer.stop();
         let Some(d) = self.lists.borrow_mut().dropping.take() else {
             return;
         };
+        self.drop_timer.stop();
         if self.s().get_toast_undo() {
             self.s().set_toast_open(false);
         }
         self.forget_list(&d.list);
-        let what = Edit::Drop(
-            text(&d.song, "id").into(),
-            text(&d.song, "setVideoId").into(),
-        );
-        let (id, song) = (d.list.clone(), d.song);
-        self.edit(&d.list, what, move |app, done| {
+        let (id, songs) = (d.list.clone(), d.songs);
+        self.edit(&d.list, dropping(&songs), move |app, done| {
             app.forget_list(&id);
             if let Err(e) = done {
-                app.toast("削除できませんでした", &e, text(&song, "thumbnail"));
+                app.toast("削除できませんでした", &e, text(&songs[0], "thumbnail"));
                 app.list_filled(&id);
             }
         });
     }
 
-    /// The program ends: what was taken off the screen still has to leave the playlist.
+    /// The program ends: what was taken off the screen still has to leave the playlist, and
+    /// songs still have to get their new places.
     pub fn finish_drop_at_end(&self) {
-        let Some(d) = self.lists.borrow_mut().dropping.take() else {
-            return;
+        let (moves, dropped) = {
+            let mut l = self.lists.borrow_mut();
+            (std::mem::take(&mut l.moves), l.dropping.take())
         };
-        let what = Edit::Drop(
-            text(&d.song, "id").into(),
-            text(&d.song, "setVideoId").into(),
-        );
+        if moves.is_empty() && dropped.is_none() {
+            return;
+        }
         let back = self.back.clone();
-        let work = async move { edit(&back, &d.list, what).await };
+        let work = async move {
+            for m in moves {
+                edit(&back, &m.list, Edit::Move(m.place, m.before)).await?;
+            }
+            if let Some(d) = dropped {
+                edit(&back, &d.list, dropping(&d.songs)).await?;
+            }
+            Ok::<_, String>(())
+        };
         let done = self
             .back
             .rt
             .block_on(async { tokio::time::timeout(Duration::from_secs(5), work).await });
         if !matches!(done, Ok(Ok(_))) {
-            eprintln!("playlist: the song could not be taken out");
+            eprintln!("playlist: the last change could not be made");
         }
     }
 
@@ -550,10 +675,10 @@ impl App {
         self.s().set_form_privacy(PRIVACY[i].1.into());
     }
 
-    /// `with`: the song a playlist was being chosen for goes into the new one.
+    /// `with`: the songs a playlist was being chosen for go into the new one.
     pub fn ask_new(self: &Rc<Self>, with: bool) {
         if !with {
-            self.lists.borrow_mut().song = Value::Null;
+            self.lists.borrow_mut().songs.clear();
         }
         self.set_privacy(0);
         self.open_form("new", "", "");
@@ -567,10 +692,11 @@ impl App {
         }
     }
 
-    pub fn ask_pick(self: &Rc<Self>, song: Value) {
+    pub fn ask_pick(self: &Rc<Self>, songs: Vec<Value>) {
         self.finish_drop();
-        let id = text(&song, "id").to_string();
-        self.lists.borrow_mut().song = song;
+        let ids = ids(&songs);
+        self.s().set_picks_for(songs.len() as i32);
+        self.lists.borrow_mut().songs = songs;
         self.picks.set_vec(vec![]);
         self.picks_on.set_vec(vec![]);
         self.s().set_form_loading(true);
@@ -583,16 +709,13 @@ impl App {
             let back = app.back.clone();
             app.back.rt.spawn(async move {
                 let has = match back.client() {
-                    Some(c) => c
-                        .fetch_playlists_for(std::slice::from_ref(&id))
-                        .await
-                        .unwrap_or_default(),
+                    Some(c) => c.fetch_playlists_for(&ids).await.unwrap_or_default(),
                     None => vec![],
                 };
                 on_ui(move |app| {
                     if app.form_turn.get() == turn {
                         app.show_picks(has, error);
-                        app.look_inside(&id);
+                        app.look_inside(&ids);
                     }
                 });
             });
@@ -623,9 +746,9 @@ impl App {
         self.list_art(&list, ModelKey::Picks, 44.);
     }
 
-    /// YouTube Music may keep quiet about which playlists have the song: then the playlists
+    /// YouTube Music may keep quiet about which playlists have the songs: then the playlists
     /// themselves are read, a few at a time.
-    fn look_inside(&self, song: &str) {
+    fn look_inside(&self, ids: &[String]) {
         let mut open = vec![];
         {
             let l = self.lists.borrow();
@@ -633,7 +756,7 @@ impl App {
                 let id = text(v, "id").to_string();
                 match l.insides.get(&bare(&id)) {
                     Some((at, songs)) if at.elapsed() < INSIDE => {
-                        if songs.contains(song) {
+                        if ids.iter().all(|id| songs.contains(id)) {
                             open.push((id, true));
                         }
                     }
@@ -649,7 +772,7 @@ impl App {
                 continue;
             }
             let Some(c) = self.back.client() else { return };
-            let (few, song) = (few.clone(), song.to_string());
+            let (few, ids) = (few.clone(), ids.to_vec());
             self.back.rt.spawn(async move {
                 let Ok(_turn) = few.acquire().await else {
                     return;
@@ -659,7 +782,7 @@ impl App {
                 };
                 let songs: HashSet<String> = p.tracks.into_iter().map(|t| t.track.id).collect();
                 on_ui(move |app| {
-                    let has = songs.contains(&song);
+                    let has = ids.iter().all(|id| songs.contains(id));
                     let kept = (Instant::now(), Arc::new(songs));
                     app.lists.borrow_mut().insides.insert(bare(&id), kept);
                     if has && app.form_turn.get() == turn {
@@ -670,7 +793,7 @@ impl App {
         }
     }
 
-    /// The song turns out to be in this playlist: it gets its tick, or needs no adding.
+    /// The songs turn out to be in this playlist: it gets its tick, or needs no adding.
     fn found_inside(&self, id: &str) {
         let mut l = self.lists.borrow_mut();
         let Some(i) = l
@@ -699,7 +822,7 @@ impl App {
         self.s().set_picks_changed(!self.picked().is_empty());
     }
 
-    /// The playlists whose tick has changed, and whether the song goes into each.
+    /// The playlists whose tick has changed, and whether the songs go into each.
     fn picked(&self) -> Vec<(Value, bool)> {
         let l = self.lists.borrow();
         l.offer
@@ -710,9 +833,9 @@ impl App {
             .collect()
     }
 
-    /// Puts the song into the playlists that were ticked, and out of those no longer so.
+    /// Puts the songs into the playlists that were ticked, and out of those no longer so.
     pub fn save_picks(self: &Rc<Self>) {
-        let (changes, song) = (self.picked(), self.lists.borrow().song.clone());
+        let (changes, songs) = (self.picked(), self.lists.borrow().songs.clone());
         if changes.is_empty() {
             self.s().set_modal("".into());
             return;
@@ -723,12 +846,12 @@ impl App {
             let mut into = vec![];
             let mut out = vec![];
             let mut why = None;
-            let id = text(&song, "id").to_string();
+            let ids = ids(&songs);
             for (list, on) in changes {
                 let what = if on {
-                    Edit::Add(id.clone())
+                    Edit::Add(ids.clone())
                 } else {
-                    Edit::Drop(id.clone(), String::new())
+                    Edit::Drop(ids.iter().map(|id| (id.clone(), String::new())).collect())
                 };
                 match edit(&back, text(&list, "id"), what).await {
                     Ok(_) if on => into.push(list),
@@ -741,8 +864,12 @@ impl App {
                     let all: Vec<&str> = l.iter().map(|v| text(v, "title")).collect();
                     all.join("、")
                 };
-                let (title, pic) = (text(&song, "title"), text(&song, "thumbnail"));
+                let title = named(&songs);
+                let pic = songs.first().map_or("", |v| text(v, "thumbnail"));
                 app.close_form(turn);
+                if why.is_none() {
+                    app.choose_none();
+                }
                 match (&why, into.is_empty(), out.is_empty()) {
                     (Some(e), true, true) => app.toast("追加できませんでした", e, pic),
                     (Some(e), ..) => app.toast("一部を変更できませんでした", e, pic),
@@ -788,11 +915,11 @@ impl App {
                 return self.say_form("名前を入力してください", true, false);
             }
             self.say_form("作成中…", false, true);
-            let (song, privacy) = {
+            let (into, privacy) = {
                 let l = self.lists.borrow();
-                (l.song.clone(), PRIVACY[l.privacy].0)
+                (l.songs.clone(), PRIVACY[l.privacy].0)
             };
-            let songs = song["id"].as_str().map(String::from).into_iter().collect();
+            let songs = ids(&into);
             self.edit(
                 "",
                 Edit::New {
@@ -807,10 +934,13 @@ impl App {
                             json!({ "kind": "playlist", "id": id, "title": name, "thumbnail": "" }),
                         );
                         app.close_form(turn);
+                        if !into.is_empty() {
+                            app.choose_none();
+                        }
                         app.toast(
                             "プレイリストを作成しました",
                             &name,
-                            text(&song, "thumbnail"),
+                            into.first().map_or("", |v| text(v, "thumbnail")),
                         );
                         app.lists_changed();
                     }
@@ -1050,12 +1180,12 @@ impl App {
                 }
             };
             look("made").await;
-            eprintln!("test: add {:?}", edit(&back, &id, Edit::Add(song.clone())).await);
+            eprintln!("test: add {:?}", edit(&back, &id, Edit::Add(vec![song.clone()])).await);
             look("filled").await;
             let change = Edit::Change { name: Some("Lunarテスト2".into()), about: Some("変更後".into()) };
             eprintln!("test: change {:?}", edit(&back, &id, change).await);
             look("changed").await;
-            eprintln!("test: drop {:?}", edit(&back, &id, Edit::Drop(song, String::new())).await);
+            eprintln!("test: drop {:?}", edit(&back, &id, Edit::Drop(vec![(song, String::new())])).await);
             look("emptied").await;
             for _ in 0..3 {
                 let gone = edit(&back, &id, Edit::Delete).await;
@@ -1130,7 +1260,7 @@ impl App {
             look("empty").await;
             for song in [&a, &b] {
                 let v = json!({ "kind": "song", "id": song, "title": "test" });
-                on_ui(move |app| app.ask_pick(v));
+                on_ui(move |app| app.ask_pick(vec![v]));
                 wait(6).await;
                 let key = id.clone();
                 on_ui(move |app| {
@@ -1169,7 +1299,7 @@ impl App {
                     let items = shown["sections"][0]["items"].as_array().cloned();
                     let v = items.unwrap_or_default();
                     match v.iter().find(|v| v["id"] == song.as_str()) {
-                        Some(v) => app.drop_from_list(v),
+                        Some(v) => app.drop_from_list(std::slice::from_ref(v)),
                         None => eprintln!("test: not on the page"),
                     }
                 })
@@ -1210,7 +1340,7 @@ impl App {
                 };
                 let Some(t) = p.tracks.last() else { continue };
                 let song = json!({ "kind": "song", "id": t.track.id, "title": "test" });
-                on_ui(move |app| app.ask_pick(song));
+                on_ui(move |app| app.ask_pick(vec![song]));
                 tokio::time::sleep(Duration::from_secs(9)).await;
                 let songs = p.tracks.len();
                 on_ui(move |app| {
@@ -1229,6 +1359,134 @@ impl App {
                 });
                 return;
             }
+        });
+    }
+}
+
+/// `--script "order-test"`: makes one private playlist of five songs, drags one, takes that
+/// back, takes two out and puts them in again the way the windows do, and deletes it. No other
+/// playlist is changed.
+#[cfg(feature = "account-test")]
+impl App {
+    pub fn order_test(self: &Rc<Self>) {
+        const SONGS: [&str; 5] = [
+            "dQw4w9WgXcQ",
+            "0xSiBpUdW4E",
+            "9bZkp7q19f0",
+            "kJQP7kiw5Fk",
+            "JGwWNGJdvx8",
+        ];
+        let back = self.back.clone();
+        self.back.rt.spawn(async move {
+            let wait = |s| tokio::time::sleep(Duration::from_secs(s));
+            let c = back.client().expect("a login");
+            let new = Edit::New {
+                title: "Lunarテスト".into(),
+                about: "動作確認用".into(),
+                privacy: "PRIVATE",
+                songs: SONGS.iter().map(|s| s.to_string()).collect(),
+            };
+            let id = match edit(&back, "", new).await {
+                Ok(id) if id.len() > 10 => id,
+                other => return eprintln!("test: not made {}", other.is_ok()),
+            };
+            eprintln!("test: made");
+            wait(6).await;
+            let look = |what: &'static str| {
+                let (c, id) = (c.clone(), id.clone());
+                async move {
+                    let order: Option<Vec<_>> = c.fetch_playlist_page(&id).await.ok().map(|p| {
+                        let at = |id: &str| SONGS.iter().position(|s| *s == id);
+                        p.tracks.iter().map(|t| at(&t.track.id)).collect()
+                    });
+                    eprintln!("test: {what}: {order:?}");
+                }
+            };
+            look("made, 0 1 2 3 4").await;
+            let page = Nav::Page {
+                kind: "playlist".into(),
+                id: id.clone(),
+                title: "test".into(),
+                thumbnail: String::new(),
+            };
+            on_ui(move |app| app.go(page));
+            wait(6).await;
+            // Only ever on the page of the playlist made here.
+            let on_page = |f: fn(&Rc<App>)| {
+                let id = id.clone();
+                on_ui(move |app| {
+                    if app.open_list_id().map(|i| bare(&i)) == Some(bare(&id)) {
+                        f(app);
+                    } else {
+                        eprintln!("test: another page is open");
+                    }
+                })
+            };
+            on_page(|app| {
+                eprintln!("test: can be dragged {}", app.s().get_can_arrange());
+                let place = app.place_behind(0).unwrap_or_default();
+                app.move_song(&place, 1, 3);
+            });
+            wait(4).await;
+            look("dragged down, 0 2 3 1 4").await;
+            on_page(|app| app.undo_drop());
+            wait(5).await;
+            look("taken back, 0 1 2 3 4").await;
+            on_page(|app| {
+                let place = app.place_behind(0).unwrap_or_default();
+                app.move_song(&place, 1, 4);
+                let place = app.place_behind(2).unwrap_or_default();
+                app.move_song(&place, 3, 0);
+            });
+            wait(6).await;
+            look("two at once, 4 0 2 3 1").await;
+            on_page(|app| {
+                let rows = app.page.row_data(0).map(|s| s.rows);
+                let row = |i| {
+                    rows.as_ref()
+                        .and_then(|r| r.row_data(i))
+                        .unwrap_or_default()
+                };
+                app.choose(row(1), false);
+                app.choose(row(2), true);
+                eprintln!("test: chosen {}", app.s().get_chosen());
+                app.chosen_do("drop");
+            });
+            wait(11).await;
+            look("0 and 2 taken out, 4 3 1").await;
+            let both = [0, 2].map(|i| json!({ "kind": "song", "id": SONGS[i], "title": "test" }));
+            on_ui(move |app| app.ask_pick(both.to_vec()));
+            wait(9).await;
+            let key = id.clone();
+            on_ui(move |app| {
+                let l = app.lists.borrow();
+                let same = |o: &(Value, bool)| bare(text(&o.0, "id")) == bare(&key);
+                let at = l.offer.iter().position(same);
+                drop(l);
+                if let Some(at) = at {
+                    app.pick_list(at);
+                    let only = app.picked();
+                    if only.len() == 1 && bare(text(&only[0].0, "id")) == bare(&key) {
+                        return app.save_picks();
+                    }
+                }
+                eprintln!("test: not offered");
+            });
+            wait(7).await;
+            look("put in again, 4 3 1 0 2").await;
+            for _ in 0..4 {
+                let gone = edit(&back, &id, Edit::Delete).await;
+                eprintln!("test: delete {gone:?}");
+                if gone.is_ok() {
+                    break;
+                }
+                wait(4).await;
+            }
+            wait(6).await;
+            let mine = c.fetch_my_playlists().await;
+            let left = mine.map(|l| l.iter().any(|v| bare(text(v, "id")) == bare(&id)));
+            eprintln!("test: still in my lists {left:?}");
+            eprintln!("test: done");
         });
     }
 }

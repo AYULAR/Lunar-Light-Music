@@ -5,6 +5,7 @@ mod art;
 mod autostart;
 mod backdrop;
 mod card;
+mod choose;
 mod clip;
 mod drive;
 mod eq;
@@ -157,6 +158,9 @@ struct App {
     page: Rc<VecModel<Section>>,
     page_items: RefCell<HashMap<String, Value>>,
     sift: RefCell<sift::Sift>,
+    choice: RefCell<choose::Choice>,
+    /// The rows of the open page in view: the first one and how many.
+    page_seen: Cell<(usize, usize)>,
     pages: RefCell<pages::Pages>,
     menu: RefCell<(Value, i32, Vec<pages::Act>)>,
     suggests: Rc<VecModel<Suggest>>,
@@ -2055,6 +2059,10 @@ impl App {
             SharedString::from(fmt_secs(total * at as f64))
         });
         on!(on_want_items, |me, page, i, cards, first, count| {
+            if page == 1 && i == 0 && !cards {
+                me.page_seen
+                    .set((first.max(0) as usize, count.max(0) as usize));
+            }
             // Asked for while the list is being built; it is changed after that.
             let me = me.clone();
             Timer::single_shot(Duration::ZERO, move || {
@@ -2104,6 +2112,15 @@ impl App {
                 me.ui.invoke_blur();
             }
         });
+        on!(on_choose, |me, item, range| me.choose(item, range));
+        on!(on_choose_all, |me| me.choose_all());
+        on!(on_choose_none, |me| me.choose_none());
+        on!(on_chosen_do, |me, what| me.chosen_do(&what));
+        on!(on_move_song, |me, item, from, to| me.move_song(
+            &item.place,
+            from as usize,
+            to as usize
+        ));
         on!(on_sift, |me, q| me.sift_by(Some(q.into()), None));
         on!(on_play_page, |me, shuffle| me.play_page(shuffle));
         on!(on_set_chip, |me, k| me.set_chip(&k));
@@ -2520,6 +2537,8 @@ fn main() {
         page: Rc::new(VecModel::default()),
         page_items: RefCell::default(),
         sift: RefCell::default(),
+        choice: RefCell::default(),
+        page_seen: Cell::default(),
         pages: RefCell::default(),
         menu: RefCell::new((Value::Null, -1, vec![])),
         suggests: Rc::new(VecModel::default()),
@@ -2841,6 +2860,11 @@ fn demo_page(app: &Rc<App>, dir: &str, page: &str) {
             json!({ "kind": "song", "id": format!("demo-{k}{n}"), "title": title, "subtitle": "Lunar Demo • 試作のための五曲", "artistName": "Lunar Demo", "albumName": "試作のための五曲", "duration": "1:35", "durationSecs": 95, "thumbnail": pic(k) })
         })
         .collect();
+    let mut placed = many.clone();
+    for (i, v) in placed.iter_mut().enumerate() {
+        v["setVideoId"] = format!("place{i}").into();
+        v["artistId"] = "Udemo".into();
+    }
     let bare: Vec<Value> = many
         .iter()
         .map(|v| {
@@ -2892,7 +2916,7 @@ fn demo_page(app: &Rc<App>, dir: &str, page: &str) {
                 name,
                 "ゆめ • 14曲 • 22:10",
                 "夜に聴くためのプレイリストです。",
-                json!([{ "title": "収録曲", "items": many }]),
+                json!([{ "title": "収録曲", "items": placed }]),
             ),
             pages::Nav::Page {
                 kind: "playlist".into(),

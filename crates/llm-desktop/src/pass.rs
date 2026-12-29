@@ -7,6 +7,7 @@ use std::rc::Rc;
 use llm_core::{AiSongs, QueueState, Track};
 use slint::{Model, ModelRc, VecModel};
 
+use crate::pages::place_key;
 use crate::{js_item_to_track, on_ui, track_to_js_item, App, Item, ModelKey};
 
 /// So many songs ahead are looked at.
@@ -367,6 +368,11 @@ impl App {
             }
             if gone.is_empty() {
                 continue;
+            }
+            if search {
+                let rows = gone.iter().filter_map(|i| model.row_data(*i));
+                let keys: Vec<_> = rows.map(|r| place_key(&r.id, &r.place)).collect();
+                self.unchoose(&keys);
             }
             take_rows(&model, &gone);
             // Pictures on their way are for places that others have now.

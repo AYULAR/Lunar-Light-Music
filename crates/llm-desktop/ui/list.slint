@@ -78,6 +78,12 @@ export component SectionTitle inherits Rectangle {
 export component SubLine inherits Rectangle {
     in property <Item> item;
     in property <length> size: 12.5px;
+    // In a row that takes presses with Ctrl or Shift, and drags, the names pass those on.
+    in property <bool> plain: true;
+    callback pressed(PointerEvent, length);
+    callback dragged(length);
+    callback clicked();
+    callback released(PointerEvent);
     height: 16px;
     clip: true;
     if item.parts.length == 0: Text { x: 0; width: 100%; height: 100%; vertical-alignment: center; text: root.item.sub; color: S.sub; font-size: root.size; overflow: elide; }
@@ -89,7 +95,13 @@ export component SubLine inherits Rectangle {
             preferred-width: t.preferred-width;
             t := Text { x: 0; width: 100%; height: 100%; vertical-alignment: center; text: p.text; color: parent.on ? S.accent : S.sub; font-size: root.size; overflow: elide; }
             if self.on: Rectangle { x: 0; y: 15px; height: 1px; width: 100%; background: S.accent; }
-            link := TouchArea { enabled: p.id != ""; mouse-cursor: pointer; clicked => { S.open-part(p); } }
+            link := TouchArea {
+                enabled: p.id != "";
+                mouse-cursor: pointer;
+                clicked => { if (root.plain) { S.open-part(p); } else { root.clicked(); } }
+                moved => { root.dragged(self.absolute-position.y + self.mouse-y); }
+                pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.pressed(e, self.absolute-position.y + self.mouse-y); } else if (e.kind != PointerEventKind.move) { root.released(e); } }
+            }
         }
     }
 }
@@ -117,8 +129,45 @@ export component Picture inherits Rectangle {
 export component SongRow inherits Rectangle {
     in property <Item> item;
     in property <int> index: -1;
+    // It can be dragged to another place; `held`: this is the one under the pointer.
+    in property <bool> movable;
+    in property <bool> held;
+    // How far below its upper edge it was taken
+    callback lifted(length);
+    callback dropped();
+    property <bool> song: item.kind == "song" || item.kind == "video";
     property <bool> current: item.id != "" && item.id == S.id;
-    property <bool> hover: touch.has-hover;
+    property <bool> hover: touch.has-hover || held;
+    // Of the last press: 1 with Ctrl, 2 with Shift; where it was, and whether it became a drag.
+    property <int> how;
+    property <length> from-y;
+    property <bool> gone;
+    function press(e: PointerEvent, y: length) {
+        if (e.button != PointerEventButton.left) { return; }
+        how = e.modifiers.shift ? 2 : e.modifiers.control ? 1 : 0;
+        from-y = y;
+        gone = false;
+    }
+    function drag(y: length) {
+        if (!gone) {
+            if (!movable || how != 0 || abs(y - from-y) < 8px) { return; }
+            gone = true;
+            S.lift-y = y;
+            root.lifted(from-y - root.absolute-position.y);
+            S.lifting = true;
+        }
+        S.lift-y = y;
+    }
+    function click() {
+        if (gone) { return; }
+        if (how == 0 && !S.choosing) { S.open(item); } else { S.choose(item, how == 2); }
+    }
+    function release(e: PointerEvent) {
+        if (gone && S.lifting && (e.button == PointerEventButton.left || e.kind == PointerEventKind.cancel)) {
+            if (e.kind == PointerEventKind.up) { root.dropped(); }
+            S.lifting = false;
+        }
+    }
     property <length> text-y: (root.height - 38px) / 2;
     height: 66px;
     accessible-role: button;
@@ -135,22 +184,43 @@ export component SongRow inherits Rectangle {
         wait: root.index < 0 ? 1ms : min(root.index * 35ms, 400ms);
         border-radius: 15px;
         border-width: 1px;
-        border-color: root.current ? S.accent.with-alpha(0.45) : root.hover ? S.line : transparent;
-        background: root.current ? S.accent.with-alpha(0.16) : root.hover ? S.glass : transparent;
+        border-color: root.held || root.item.chosen ? S.accent.with-alpha(0.6) : root.current ? S.accent.with-alpha(0.45) : root.hover ? S.line : transparent;
+        background: root.held ? (S.light ? #ffffff : #1d1b2c) : root.item.chosen ? S.accent.with-alpha(0.22) : root.current ? S.accent.with-alpha(0.16) : root.hover ? S.glass : transparent;
+        drop-shadow-color: root.held ? (S.light ? #221e2e33 : #00000073) : transparent; drop-shadow-offset-y: root.held ? 14px : 0px; drop-shadow-blur: root.held ? 34px : 0px;
         animate background, border-color { duration: 220ms; easing: ease; }
         touch := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { S.open(root.item); }
-            pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { S.open-menu(root.item, -1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
-            pic := Picture { x: 13px; y: 9px; item: root.item; visible: root.item.thumb; }
-            if root.item.thumb && root.hover: Rectangle {
-                x: 13px; y: 9px; width: pic.width; height: 48px; border-radius: pic.rad; background: #08080c85;
-                Image { width: 18px; height: 18px; source: @image-url("icons/play.svg"); colorize: white; }
+            mouse-cursor: root.gone && S.lifting ? grabbing : pointer;
+            clicked => { root.click(); }
+            moved => { root.drag(self.absolute-position.y + self.mouse-y); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && !S.lifting) { S.open-menu(root.item, -1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                if (e.kind == PointerEventKind.down) { root.press(e, self.absolute-position.y + self.mouse-y); } else if (e.kind != PointerEventKind.move) { root.release(e); }
             }
-            if !root.item.thumb: Text { x: 13px; width: 48px; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: root.hover ? "▶" : root.index < 0 ? "♪" : root.index + 1; color: root.hover ? S.accent : S.sub; font-size: 13px; }
+            pic := Picture { x: 13px; y: 9px; item: root.item; visible: root.item.thumb; }
+            if root.item.thumb && ((root.hover && !root.held && !S.choosing) || root.item.chosen): Rectangle {
+                x: 13px; y: 9px; width: pic.width; height: 48px; border-radius: pic.rad; background: #08080c85;
+                if !S.choosing: Image { width: 18px; height: 18px; source: @image-url("icons/play.svg"); colorize: white; }
+            }
+            if S.choosing && root.song: Rectangle {
+                x: 13px + ((root.item.thumb ? pic.width : 48px) - 24px) / 2; width: 24px; height: 24px; border-radius: 12px; border-width: 1.5px;
+                // Bright enough on any picture, whatever its colour.
+                property <color> on: S.accent.mix(white, 0.55);
+                border-color: root.item.chosen ? self.on : root.item.thumb ? white : S.sub;
+                background: root.item.chosen ? self.on : root.item.thumb ? #08080c85 : transparent;
+                if root.item.chosen: Text { text: "✓"; color: #14101d; font-size: 14px; font-weight: 700; }
+            }
+            if root.movable && root.hover: Image { x: 0; width: 13px; height: 18px; source: @image-url("icons/grip.svg"); colorize: S.sub; }
+            if !root.item.thumb && !(S.choosing && root.song): Text { x: 13px; width: 48px; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: root.hover ? "▶" : root.index < 0 ? "♪" : root.index + 1; color: root.hover ? S.accent : S.sub; font-size: 13px; }
             property <length> text-x: 26px + (root.item.thumb ? pic.width : 48px);
             Text { x: parent.text-x; y: root.text-y; width: end.x - self.x - 13px; height: 20px; vertical-alignment: center; text: root.item.title; color: root.current ? (S.light ? S.accent.mix(#17131f, 0.45) : S.accent) : S.text; font-size: 15px; font-weight: 600; overflow: elide; }
-            SubLine { x: parent.text-x; y: root.text-y + 22px; width: end.x - self.x - 13px; item: root.item; }
+            SubLine {
+                x: parent.text-x; y: root.text-y + 22px; width: end.x - self.x - 13px; item: root.item;
+                plain: !S.choosing && root.how == 0 && !root.gone;
+                pressed(e, y) => { root.press(e, y); }
+                dragged(y) => { root.drag(y); }
+                clicked => { root.click(); }
+                released(e) => { root.release(e); }
+            }
             end := Rectangle {
                 width: root.item.badge != "" ? badge.preferred-width + 18px : dur.preferred-width;
                 x: parent.width - 99px - self.width; height: 24px;
@@ -172,7 +242,7 @@ export component SongRow inherits Rectangle {
                 Text { text: "×"; color: dt.has-hover ? S.text : S.sub; font-size: 15px; }
                 dt := TouchArea { mouse-cursor: pointer; clicked => { S.drop-played(root.item); } }
             }
-            if root.hover: DotsButton { x: parent.width - 47px; item: root.item; }
+            if root.hover && !root.held && !S.choosing: DotsButton { x: parent.width - 47px; item: root.item; }
         }
     }
 }
@@ -183,6 +253,7 @@ export component RowList inherits Rectangle {
     in property <int> cols: 1;
     in property <length> row-h: 66px;
     in property <bool> numbered;
+    in property <bool> movable;
     // Where the list begins, seen from the top of the scrolling area, and how high that is.
     in property <length> top;
     in property <length> view-h;
@@ -198,16 +269,30 @@ export component RowList inherits Rectangle {
     init => { want(first * cols, count); }
     changed ask => { want(first * cols, count); }
     changed count => { want(first * cols, count); }
+    // The row being dragged, how far below its upper edge it is held, and the place it would get:
+    // rows change places once it lies over more than half of the next one.
+    property <int> from: -1;
+    property <length> grab;
+    property <bool> dragging: S.lifting && from >= 0 && from < rows.length;
+    property <length> held-y: clamp(S.lift-y - root.absolute-position.y - grab, -12px, max(0px, (rows.length - 1) * pitch) + 12px);
+    property <int> to: clamp(round(held-y / pitch), 0, max(0, rows.length - 1));
     for n in root.count: SongRow {
         property <int> i: root.first * root.cols + n;
         visible: i < root.rows.length;
+        // Not hidden, or it would lose the pointer.
+        opacity: root.dragging && i == root.from ? 0 : 1;
+        movable: root.movable;
+        lifted(at) => { root.grab = at; root.from = i; }
+        dropped => { if (root.dragging && root.to != root.from) { S.move-song(root.rows[root.from], root.from, root.to); } root.from = -1; }
         x: mod(n, root.cols) * (root.col-w + 30px);
-        y: floor(i / root.cols) * root.pitch;
+        y: (floor(i / root.cols) + (!root.dragging ? 0 : i > root.from && i <= root.to ? -1 : i < root.from && i >= root.to ? 1 : 0)) * root.pitch;
         width: root.col-w;
         height: root.row-h;
         item: root.rows[i];
         index: root.numbered ? i : -1;
     }
+    if root.dragging: Rectangle { y: root.to * root.pitch; height: root.row-h; border-radius: 15px; border-width: 1.5px; border-color: S.accent.with-alpha(0.8); background: S.accent.with-alpha(0.10); }
+    if root.dragging: SongRow { y: root.held-y; width: root.width; height: root.row-h; item: root.rows[root.from]; index: root.numbered ? root.to : -1; movable: true; held: true; }
 }
 
 export component Card inherits VerticalLayout {
@@ -346,6 +431,7 @@ export component SectionBlock inherits VerticalLayout {
         cols: root.row-cols;
         row-h: root.data.thumbs ? 66px : 56px;
         numbered: root.data.numbered;
+        movable: root.where == 1 && root.row-cols == 1 && S.can-arrange && !S.choosing;
         top: root.top + self.y;
         view-h: root.view-h;
         want(first, count) => { S.want-items(root.where, root.index, false, first, count); }

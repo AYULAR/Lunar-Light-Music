@@ -32,6 +32,11 @@ fn singer(v: &Value) -> String {
 }
 
 impl Sift {
+    /// All songs are shown, in the playlist's own order.
+    pub fn is_plain(&self) -> bool {
+        self.order == 0 && self.query.trim().is_empty()
+    }
+
     fn view(&self, songs: &[Value]) -> Vec<Value> {
         let words = plain(&self.query);
         let words: Vec<&str> = words.split_whitespace().collect();
@@ -63,7 +68,7 @@ impl App {
     }
 
     /// All songs of the open page, in its own order.
-    fn page_songs(&self) -> Vec<Value> {
+    pub fn page_songs(&self) -> Vec<Value> {
         let p = self.pages.borrow();
         let sections = p.shown["sections"].as_array().into_iter().flatten();
         sections
@@ -108,6 +113,7 @@ impl App {
             (n, _) => format!("{n}曲が見つかりました"),
         };
         self.fill_list(&json!([{ "title": title, "items": seen }]));
+        self.sync_arrange();
     }
 }
 

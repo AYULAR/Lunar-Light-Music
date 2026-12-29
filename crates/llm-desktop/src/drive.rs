@@ -56,9 +56,11 @@ fn act(app: &Rc<App>, words: &[String]) {
             delta_x: 0.,
             delta_y: n(3),
         }),
-        "key" => {
+        "key" | "hold" | "let" => {
             let text: slint::SharedString = match words.get(1).map_or("", |w| w.as_str()) {
                 "space" => " ".into(),
+                "ctrl" => slint::platform::Key::Control.into(),
+                "shift" => slint::platform::Key::Shift.into(),
                 "enter" => slint::platform::Key::Return.into(),
                 "downarrow" => slint::platform::Key::DownArrow.into(),
                 "uparrow" => slint::platform::Key::UpArrow.into(),
@@ -66,8 +68,13 @@ fn act(app: &Rc<App>, words: &[String]) {
                 "esc" => slint::platform::Key::Escape.into(),
                 k => k.into(),
             };
-            send(WindowEvent::KeyPressed { text: text.clone() });
-            send(WindowEvent::KeyReleased { text });
+            // "hold ctrl" and "let ctrl" for what is pressed meanwhile.
+            if words[0] != "let" {
+                send(WindowEvent::KeyPressed { text: text.clone() });
+            }
+            if words[0] != "hold" {
+                send(WindowEvent::KeyReleased { text });
+            }
         }
         "menu" => {
             send(WindowEvent::PointerMoved { position });
@@ -113,6 +120,8 @@ fn act(app: &Rc<App>, words: &[String]) {
             }
         }
         "log" => app.log(),
+        #[cfg(feature = "account-test")]
+        "order-test" => app.order_test(),
         #[cfg(feature = "account-test")]
         "ticks-test" => app.ticks_test(),
         #[cfg(feature = "account-test")]

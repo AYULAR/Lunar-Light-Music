@@ -395,11 +395,12 @@ export component Main inherits Window {
             if (S.splash && !S.splash-out) { S.splash-done(); }
             if (S.key-wait != "") { S.key-take(e.text, e.modifiers.control || e.modifiers.alt || e.modifiers.meta); return accept; }
             if (e.modifiers.control && e.text == "k") { bar.focus-search(); return accept; }
+            if (e.modifiers.control && e.text == "a" && S.view != "home" && !S.expanded && !S.mini && S.modal == "") { S.choose-all(); return accept; }
             if (e.modifiers.alt && e.text == Key.LeftArrow) { S.go-back(); return accept; }
             if (e.modifiers.alt && e.text == Key.RightArrow) { S.go-forward(); return accept; }
             if (e.modifiers.control || e.modifiers.alt || e.modifiers.meta) { return reject; }
             if (e.text == Key.Escape) {
-                if (S.choice-for != "") { S.close-choice(); } else if (S.modal != "") { S.modal = ""; } else if (S.menu-open) { S.menu-open = false; } else if (S.more-open) { S.more-open = false; } else if (S.panel != "" && !S.mini) { S.close-panel(); } else if (S.mini) { S.mini = false; } else if (S.theater && !S.closing) { S.toggle-theater(); } else { S.hide-player(); }
+                if (S.choice-for != "") { S.close-choice(); } else if (S.modal != "") { S.modal = ""; } else if (S.menu-open) { S.menu-open = false; } else if (S.more-open) { S.more-open = false; } else if (S.lifting) { S.lifting = false; } else if (S.choosing && !S.expanded && !S.mini) { S.choose-none(); } else if (S.panel != "" && !S.mini) { S.close-panel(); } else if (S.mini) { S.mini = false; } else if (S.theater && !S.closing) { S.toggle-theater(); } else { S.hide-player(); }
                 return accept;
             }
             return S.key(e.text, e.repeat) ? accept : reject;

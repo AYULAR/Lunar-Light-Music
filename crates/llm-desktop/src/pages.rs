@@ -151,6 +151,11 @@ pub enum Act {
     AddTo,
     /// Passes an artist over, or no longer.
     Pass(String),
+    /// Chooses the song, or takes it out of the chosen ones.
+    Choose,
+    /// Something for all chosen songs.
+    Chosen(&'static str),
+    ChooseNone,
     Download,
     DropFrom,
     DropPlayed,
@@ -341,7 +346,7 @@ async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
 }
 
 /// A playlist can hold a song more than once; its place there tells them apart.
-fn place_key(id: &str, place: &str) -> String {
+pub fn place_key(id: &str, place: &str) -> String {
     format!("{id} {place}")
 }
 
@@ -415,14 +420,18 @@ impl App {
             asked: false,
             img: Image::default(),
             ready: false,
+            chosen: false,
         }
     }
 
     fn page_item(&self, v: &Value) -> Item {
-        self.page_items
-            .borrow_mut()
-            .insert(place_key(text(v, "id"), text(v, "setVideoId")), v.clone());
-        Self::make_item(v)
+        let key = place_key(text(v, "id"), text(v, "setVideoId"));
+        let chosen = is_song(v) && self.choice.borrow().has(&key);
+        self.page_items.borrow_mut().insert(key, v.clone());
+        Item {
+            chosen,
+            ..Self::make_item(v)
+        }
     }
 
     /// What a list entry was made of.
@@ -539,7 +548,9 @@ impl App {
         if self.pages.borrow().now != to {
             self.finish_drop();
             self.sift_reset();
+            self.choose_none();
         }
+        s.set_lifting(false);
         let turn = {
             let mut p = self.pages.borrow_mut();
             p.now = to.clone();
@@ -693,7 +704,13 @@ impl App {
                 let p = app.pages.borrow();
                 p.turn == turn && p.dropped == dropped && p.shown == was
             };
-            if still && v != was && s.get_page_scroll() < 24. && !s.get_menu_open() {
+            if still
+                && v != was
+                && s.get_page_scroll() < 24.
+                && !s.get_menu_open()
+                && !s.get_lifting()
+                && !s.get_choosing()
+            {
                 s.set_intro(false);
                 let chip = s.get_chip();
                 let at = app.scroll_now();
@@ -872,6 +889,7 @@ impl App {
         let s = self.s();
         s.set_page_loading(false);
         self.sweep_anew();
+        s.set_lifting(false);
         self.page_items.borrow_mut().clear();
         let mut list = vec![];
         if s.get_view() == "search" {
@@ -929,6 +947,8 @@ impl App {
             self.sift_page();
         }
         self.sweep_lists();
+        self.sync_arrange();
+        self.renew_choice();
         self.jump_soon(scroll);
     }
 
@@ -1513,6 +1533,24 @@ impl App {
         let id = text(&v, "id").to_string();
         let kind = text(&v, "kind");
         let mut list: Vec<(&str, Act)> = vec![];
+        if index < 0 && self.s().get_view() != "home" && is_song(&v) {
+            if self.is_chosen(&v) {
+                list.extend([
+                    ("次に再生", Act::Chosen("next")),
+                    ("キューに追加", Act::Chosen("queue")),
+                    ("プレイリストに追加", Act::Chosen("list")),
+                ]);
+                if self.list_is_own() {
+                    list.push(("プレイリストから削除", Act::Chosen("drop")));
+                }
+                list.extend([
+                    ("この曲を選択から外す", Act::Choose),
+                    ("選択をやめる", Act::ChooseNone),
+                ]);
+                return self.show_menu(v, index, list, x, y);
+            }
+            list.push(("選択", Act::Choose));
+        }
         if is_song(&v) {
             list.extend([
                 ("再生", Act::Play),
@@ -1594,6 +1632,10 @@ impl App {
                 _ => format!("{site}/watch?v={id}"),
             }),
         ));
+        self.show_menu(v, index, list, x, y);
+    }
+
+    fn show_menu(&self, v: Value, index: i32, list: Vec<(&str, Act)>, x: f32, y: f32) {
         let s = self.s();
         s.set_menu(ModelRc::new(VecModel::from(
             list.iter()
@@ -1645,9 +1687,12 @@ impl App {
             Act::Remove => self.queue_remove(at.unwrap_or(usize::MAX)),
             Act::Download => self.download_value(&v),
             Act::Compare => self.go(Nav::compare(&v)),
-            Act::AddTo => self.ask_pick(v.clone()),
             Act::Pass(name) => self.pass_artist(&name, pic),
-            Act::DropFrom => self.drop_from_list(&v),
+            Act::AddTo => self.ask_pick(vec![v.clone()]),
+            Act::Choose => self.choose(Self::make_item(&v), false),
+            Act::Chosen(what) => self.chosen_do(what),
+            Act::ChooseNone => self.choose_none(),
+            Act::DropFrom => self.drop_from_list(std::slice::from_ref(&v)),
             Act::DropPlayed => self.drop_played(text(&v, "id")),
             Act::Save => self.toggle_saved(text(&v, "id"), title, pic),
             Act::Open(kind, id) => {

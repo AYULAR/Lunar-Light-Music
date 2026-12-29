@@ -149,7 +149,7 @@ impl App {
 
     pub fn add_current(self: &Rc<Self>) {
         if let Some(t) = self.current() {
-            self.ask_pick(json!({ "kind": "song", "id": t.id, "title": t.title, "subtitle": t.artists.join(", "), "thumbnail": t.thumbnail_url.unwrap_or_default() }));
+            self.ask_pick(vec![json!({ "kind": "song", "id": t.id, "title": t.title, "subtitle": t.artists.join(", "), "thumbnail": t.thumbnail_url.unwrap_or_default() })]);
         }
     }
 

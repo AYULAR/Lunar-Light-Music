@@ -19,6 +19,8 @@ export struct Item {
     asked: bool,
     img: image,
     ready: bool,
+    // One of several songs something is to be done with.
+    chosen: bool,
 }
 
 export struct Section {
@@ -138,6 +140,18 @@ export global S {
     in property <string> sift-order;
     callback sift(string);
     callback set-chip(string);
+    // Several songs of a list at once: how many, and what a press with Ctrl (or Shift: all up to there) does.
+    in property <int> chosen;
+    out property <bool> choosing: chosen > 0;
+    callback choose(Item, bool);
+    callback choose-all();
+    callback choose-none();
+    callback chosen-do(string);
+    // Songs of an own playlist can be dragged; where the pointer is in the window while one is.
+    in property <bool> can-arrange;
+    in-out property <bool> lifting;
+    in-out property <length> lift-y;
+    callback move-song(Item, int, int);
     callback empty-clicked();
     // where (0 home, 1 page), section, cards?, first, count
     callback want-items(int, int, bool, int, int);
@@ -188,6 +202,8 @@ export global S {
     in property <[Item]> picks;
     in property <[bool]> picks-on;
     in property <bool> picks-changed;
+    // How many songs they are chosen for
+    in property <int> picks-for: 1;
     callback save-picks();
     // The card of a song, to pass on
     in property <image> card;

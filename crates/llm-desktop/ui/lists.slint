@@ -103,7 +103,7 @@ export component ListModal inherits Sheet {
     property <bool> pick: S.modal == "pick";
     property <bool> new: S.modal == "new";
     property <length> list-h: S.picks.length > 0 ? S.picks.length * 60px : 43px;
-    title: new ? "新しいプレイリスト" : pick ? "プレイリストに追加" : "プレイリストを管理";
+    title: new ? "新しいプレイリスト" : pick ? (S.picks-for > 1 ? S.picks-for + "曲をプレイリストに追加" : "プレイリストに追加") : "プレイリストを管理";
     // Everything in it, from the top edge of the window.
     tall: pick ? (S.form-loading ? 147px : 73px + list-h + 16px + 38px + 21px) : new ? 427px : 416px;
 
