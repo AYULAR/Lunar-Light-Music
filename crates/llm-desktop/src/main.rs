@@ -23,6 +23,7 @@ mod single;
 #[cfg(windows)]
 mod smtc;
 mod splash;
+mod stage;
 mod stats;
 mod tools;
 mod tray;
@@ -241,7 +242,7 @@ struct App {
     error_seen: Cell<bool>,
     anim: RefCell<Anim>,
     viz: RefCell<viz::Viz>,
-    viz_paths: RefCell<[String; 3]>,
+    stage: Rc<RefCell<stage::Scene>>,
     viz_on: Cell<bool>,
     fixed_viz: bool,
     frames: Timer,
@@ -993,6 +994,17 @@ impl App {
         *self.video.borrow_mut() = Some(v);
     }
 
+    /// Lets the window take pictures drawn on the graphics card, from the first time there is one.
+    pub fn connect_card(&self) {
+        if !self.video_ready.replace(true) {
+            if let Err(e) = video::attach(&self.ui, &self.video, &self.stage) {
+                eprintln!("card: {e}");
+                self.stage.borrow_mut().broken = true;
+                self.set_accent(self.anim.borrow().accent_now);
+            }
+        }
+    }
+
     /// With a picture the bars move with its frames, so that the window is drawn once for both.
     fn picture_came(self: &Rc<Self>) {
         if self.video_size.get() != self.video_lines() && self.video.borrow().is_some() {
@@ -1622,18 +1634,14 @@ impl App {
         };
         self.s()
             .set_bar_ground(slint::Color::from_rgb_u8(c[0], c[1], c[2]));
-        let bars: Vec<slint::Color> =
-            viz::colors(c, self.s().get_light(), look, gaming, st.viz_intensity)
-                .into_iter()
-                .map(|(r, g, b, a)| {
-                    slint::Color::from_argb_f32(
-                        a,
-                        r as f32 / 255.,
-                        g as f32 / 255.,
-                        b as f32 / 255.,
-                    )
-                })
-                .collect();
+        let inks = viz::colors(c, self.s().get_light(), look, gaming, st.viz_intensity);
+        self.stage.borrow_mut().inks(inks, c);
+        let bars: Vec<slint::Color> = inks
+            .into_iter()
+            .map(|(r, g, b, a)| {
+                slint::Color::from_argb_f32(a, r as f32 / 255., g as f32 / 255., b as f32 / 255.)
+            })
+            .collect();
         self.s().set_bar_colors(ModelRc::new(VecModel::from(bars)));
     }
 
@@ -1761,52 +1769,33 @@ impl App {
             } else {
                 (w - s.get_side(), h)
             };
-            let mut paths = self.viz_paths.borrow_mut();
             let look = self.viz_look.borrow();
             let all = viz::alpha(self.set.borrow().viz_intensity, s.get_light(), look.wave);
-            let f = self.viz.borrow_mut().step(
-                &look,
-                ms,
-                dt.as_secs_f32() * 1000.,
-                w,
-                h - 48.,
-                playing,
-                &mut paths,
-            );
-            if look.wave {
-                s.set_wave_back(paths[0].as_str().into());
-                s.set_wave_middle(paths[1].as_str().into());
-                s.set_bars(paths[2].as_str().into());
+            let past = dt.as_secs_f32() * 1000.;
+            let f = self
+                .viz
+                .borrow_mut()
+                .step(&look, ms, past, w, h - 48., playing);
+            self.connect_card();
+            if self.stage.borrow().broken {
+                self.outline(&f, h - 48., all);
             } else {
-                s.set_bars(paths[0].as_str().into());
-            }
-            s.set_floor_alpha(f.floor * all);
-            let motes: Vec<Mote> = f
-                .motes
-                .into_iter()
-                .map(|(x, y, r, alpha)| Mote {
-                    x,
-                    y,
-                    r,
-                    alpha: alpha * all,
-                })
-                .collect();
-            let model = s.get_motes();
-            match model.as_any().downcast_ref::<VecModel<Mote>>() {
-                Some(m) if m.row_count() == motes.len() => motes
-                    .into_iter()
-                    .enumerate()
-                    .for_each(|(i, v)| m.set_row_data(i, v)),
-                _ => s.set_motes(ModelRc::new(VecModel::from(motes))),
+                let mut stage = self.stage.borrow_mut();
+                stage.light = s.get_light();
+                let heights = (s.get_viz_high(), s.get_viz_top());
+                stage.show(&f, (w, h - 48.), self.scale(), all, heights);
+                self.ui.window().request_redraw();
             }
             if f.settled {
                 self.viz_on.set(false);
             }
         } else if self.viz_on.replace(false) {
             *self.viz.borrow_mut() = viz::Viz::new();
+            self.stage.borrow_mut().over = true;
             s.set_bars("".into());
             s.set_floor_alpha(0.);
             s.set_motes(ModelRc::default());
+            self.ui.window().request_redraw();
         }
         let eq = playing && (s.get_panel() == "queue" || !s.get_expanded() && self.row_playing());
         if eq && !moving {
@@ -1824,6 +1813,33 @@ impl App {
             } else if self.frames.interval() != EQ_STEP {
                 self.run_frames(EQ_STEP);
             }
+        }
+    }
+
+    /// The bars as Slint draws them itself, where the graphics card cannot be asked.
+    fn outline(&self, f: &viz::Frame, h: f32, all: f32) {
+        let s = self.s();
+        let [first, second, third] = viz::outlines(f, h);
+        if f.wave.is_some() {
+            s.set_wave_back(first.into());
+            s.set_wave_middle(second.into());
+            s.set_bars(third.into());
+        } else {
+            s.set_bars(first.into());
+        }
+        s.set_floor_alpha(f.floor * all);
+        let motes = f.motes.iter().map(|&(x, y, r, alpha)| Mote {
+            x,
+            y,
+            r,
+            alpha: alpha * all,
+        });
+        let model = s.get_motes();
+        match model.as_any().downcast_ref::<VecModel<Mote>>() {
+            Some(m) if m.row_count() == motes.len() => {
+                motes.enumerate().for_each(|(i, v)| m.set_row_data(i, v))
+            }
+            _ => s.set_motes(ModelRc::new(VecModel::from_iter(motes))),
         }
     }
 
@@ -2548,7 +2564,7 @@ fn main() {
             hue: 0,
         }),
         viz: RefCell::new(viz::Viz::new()),
-        viz_paths: RefCell::default(),
+        stage: Rc::default(),
         viz_on: Cell::new(false),
         fixed_viz: flag("--demo-viz"),
         frames: Timer::default(),

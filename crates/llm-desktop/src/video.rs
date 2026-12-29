@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use glow::HasContext;
 use slint::{ComponentHandle, GraphicsAPI, Image, RenderingState};
 
+use crate::stage::{Scene, Stage};
 use crate::{on_ui, Back, S};
 
 /// Frames that are taken from ffmpeg before they are due.
@@ -273,7 +274,7 @@ fn keep(shared: &Shared, data: Vec<u8>) {
 
 /// What the graphics card holds for the picture.
 struct Card {
-    gl: glow::Context,
+    gl: Rc<glow::Context>,
     program: glow::Program,
     vertices: glow::Buffer,
     array: Option<glow::VertexArray>,
@@ -301,26 +302,8 @@ void main() {
 }";
 
 impl Card {
-    unsafe fn new(gl: glow::Context) -> Result<Self, String> {
-        let program = gl.create_program()?;
-        for (kind, text) in [
-            (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
-        ] {
-            let s = gl.create_shader(kind)?;
-            gl.shader_source(s, text);
-            gl.compile_shader(s);
-            if !gl.get_shader_compile_status(s) {
-                return Err(gl.get_shader_info_log(s));
-            }
-            gl.attach_shader(program, s);
-            gl.delete_shader(s);
-        }
-        gl.bind_attrib_location(program, 0, "p");
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            return Err(gl.get_program_info_log(program));
-        }
+    unsafe fn new(gl: Rc<glow::Context>) -> Result<Self, String> {
+        let program = crate::stage::program(&gl, VERTEX, FRAGMENT, &["p"])?;
         let vertices = gl.create_buffer()?;
         let was = gl.get_parameter_buffer(glow::ARRAY_BUFFER_BINDING);
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertices));
@@ -473,7 +456,7 @@ impl Card {
     }
 }
 
-unsafe fn smooth(gl: &glow::Context) {
+pub unsafe fn smooth(gl: &glow::Context) {
     for (k, v) in [
         (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
         (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
@@ -502,74 +485,136 @@ impl Drop for Card {
     }
 }
 
-/// Lets the window take frames of the picture, from the first time it is wanted on.
-pub fn attach(ui: &crate::Main, now: &Rc<RefCell<Option<Video>>>) -> Result<(), String> {
-    let (weak, now) = (ui.as_weak(), now.clone());
+/// Lets the window take frames of the picture and what moves behind the player, from the first
+/// time one of them is wanted on.
+pub fn attach(
+    ui: &crate::Main,
+    now: &Rc<RefCell<Option<Video>>>,
+    scene: &Rc<RefCell<Scene>>,
+) -> Result<(), String> {
+    let (weak, now, scene) = (ui.as_weak(), now.clone(), scene.clone());
+    let mut gl: Option<Rc<glow::Context>> = None;
     let mut card: Option<Card> = None;
+    let mut stage: Option<Stage> = None;
     let mut broken = false;
     ui.window()
         .set_rendering_notifier(move |state, api| match state {
-            RenderingState::BeforeRendering if !broken => {
-                let Some(ui) = weak.upgrade() else { return };
-                let s = ui.global::<S>();
-                let corner = if s.get_film() {
-                    0.
-                } else {
-                    s.get_video_corner()
-                };
-                let shared = now.borrow().as_ref().map(|v| v.shared.clone());
-                let due = shared.as_ref().and_then(|s| s.due.lock().unwrap().take());
-                let (Some(shared), Some(f)) = (shared, due) else {
-                    match &mut card {
-                        Some(_) if !s.get_has_video() => {
-                            s.set_video(Image::default());
-                            card = None;
-                        }
-                        // Into the theater or out of it between two frames.
-                        Some(c) if c.corner != corner => {
-                            unsafe { c.draw(None, corner) };
-                        }
-                        _ => {}
+            RenderingState::RenderingSetup | RenderingState::BeforeRendering => {
+                if gl.is_none() {
+                    if let GraphicsAPI::NativeOpenGL { get_proc_address } = api {
+                        gl = Some(Rc::new(unsafe {
+                            glow::Context::from_loader_function_cstr(|n| get_proc_address(n))
+                        }));
                     }
+                }
+                let Some(ui) = weak.upgrade() else { return };
+                let Some(gl) = &gl else {
+                    scene.borrow_mut().broken = true;
                     return;
                 };
-                if card.is_none() {
-                    let GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
-                        return;
-                    };
-                    let made = unsafe {
-                        Card::new(glow::Context::from_loader_function_cstr(|n| {
-                            get_proc_address(n)
-                        }))
-                    };
-                    match made {
-                        Ok(c) => card = Some(c),
-                        Err(e) => {
-                            eprintln!("video: {e}");
-                            broken = true;
-                            return;
-                        }
-                    }
+                if matches!(state, RenderingState::RenderingSetup) {
+                    return;
                 }
-                let c = card.as_mut().unwrap();
-                if unsafe { c.draw(Some(&f), corner) } || !s.get_has_video() {
-                    let image = unsafe {
-                        slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
-                            c.out.0,
-                            (f.w, f.h).into(),
-                        )
-                        .build()
-                    };
-                    s.set_video(image);
-                    s.set_video_aspect(f.w as f32 / f.h as f32);
-                    s.set_has_video(true);
-                    s.set_video_waits(false);
-                    on_ui(|a| a.video_shadow());
+                moving(gl, &ui, &mut stage, &scene);
+                if !broken {
+                    broken = picture(gl, &ui, &mut card, &now).is_err();
                 }
-                keep(&shared, f.data);
             }
-            RenderingState::RenderingTeardown => card = None,
+            RenderingState::RenderingTeardown => {
+                (card, stage, gl) = (None, None, None);
+                if let Some(ui) = weak.upgrade() {
+                    ui.global::<S>().set_stage(Image::default());
+                }
+            }
             _ => {}
         })
         .map_err(|e| format!("{e:?}"))
+}
+
+fn borrowed(texture: glow::Texture, size: (u32, u32)) -> Image {
+    unsafe {
+        slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(texture.0, size.into()).build()
+    }
+}
+
+/// The bars, if they moved.
+fn moving(
+    gl: &Rc<glow::Context>,
+    ui: &crate::Main,
+    stage: &mut Option<Stage>,
+    scene: &RefCell<Scene>,
+) {
+    let mut scene = scene.borrow_mut();
+    let s = ui.global::<S>();
+    if scene.over {
+        scene.over = false;
+        if stage.take().is_some() {
+            s.set_stage(Image::default());
+        }
+    }
+    if !scene.waits() || scene.broken {
+        return;
+    }
+    if stage.is_none() {
+        match unsafe { Stage::new(gl.clone()) } {
+            Ok(made) => *stage = Some(made),
+            Err(e) => {
+                eprintln!("bars: {e}");
+                scene.broken = true;
+                return;
+            }
+        }
+    }
+    let Some(c) = stage else { return };
+    if unsafe { c.draw(&mut scene, ui.window().size()) } {
+        s.set_stage(borrowed(c.out(), c.size));
+        let k = ui.window().scale_factor();
+        s.set_stage_w(c.size.0 as f32 / k);
+        s.set_stage_h(c.size.1 as f32 / k);
+    }
+}
+
+/// The frame of the video that is due.
+fn picture(
+    gl: &Rc<glow::Context>,
+    ui: &crate::Main,
+    card: &mut Option<Card>,
+    now: &RefCell<Option<Video>>,
+) -> Result<(), ()> {
+    let s = ui.global::<S>();
+    let corner = if s.get_film() {
+        0.
+    } else {
+        s.get_video_corner()
+    };
+    let shared = now.borrow().as_ref().map(|v| v.shared.clone());
+    let due = shared.as_ref().and_then(|s| s.due.lock().unwrap().take());
+    let (Some(shared), Some(f)) = (shared, due) else {
+        match card {
+            Some(_) if !s.get_has_video() => {
+                s.set_video(Image::default());
+                *card = None;
+            }
+            // Into the theater or out of it between two frames.
+            Some(c) if c.corner != corner => {
+                unsafe { c.draw(None, corner) };
+            }
+            _ => {}
+        }
+        return Ok(());
+    };
+    if card.is_none() {
+        let made = unsafe { Card::new(gl.clone()) };
+        *card = Some(made.map_err(|e| eprintln!("video: {e}"))?);
+    }
+    let c = card.as_mut().unwrap();
+    if unsafe { c.draw(Some(&f), corner) } || !s.get_has_video() {
+        s.set_video(borrowed(c.out, (f.w, f.h)));
+        s.set_video_aspect(f.w as f32 / f.h as f32);
+        s.set_has_video(true);
+        s.set_video_waits(false);
+        on_ui(|a| a.video_shadow());
+    }
+    keep(&shared, f.data);
+    Ok(())
 }

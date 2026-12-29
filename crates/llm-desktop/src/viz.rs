@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 const BANDS: usize = 48;
-const POINTS: usize = 13;
+pub const POINTS: usize = 13;
 /// Of the wave, from back to front: lowest and highest band, height at rest, height
 /// with sound, opacity, turn of the colour, speed.
 const WAVES: [(f32, f32, f32, f32, f32, f32, f32); 3] = [
@@ -64,6 +64,12 @@ pub struct Frame {
     pub floor: f32,
     /// x, y, radius, alpha
     pub motes: Vec<(f32, f32, f32, f32)>,
+    /// left, right, top, radius of the upper corners
+    pub bars: Vec<(f32, f32, f32, f32)>,
+    /// How high the layers of the wave stand at each point, from the top of their part.
+    pub wave: Option<[[f32; POINTS]; 3]>,
+    /// The size of what the bars or the wave stand in.
+    pub area: (f32, f32),
     pub settled: bool,
 }
 
@@ -117,19 +123,9 @@ impl Viz {
         self.prev = std::mem::replace(&mut self.last, (bands, now_ms));
     }
 
-    /// Moves on by `dt` ms and writes the bars into the first of `paths`, or the three layers
-    /// of the wave, in pixels of an area `w` wide that ends at the bottom of `h`.
+    /// Moves on by `dt` ms; the frame is in pixels of an area `w` wide and `h` high.
     #[allow(clippy::too_many_arguments)]
-    pub fn step(
-        &mut self,
-        look: &Look,
-        now: f32,
-        dt: f32,
-        w: f32,
-        h: f32,
-        playing: bool,
-        paths: &mut [String; 3],
-    ) -> Frame {
+    pub fn step(&mut self, look: &Look, now: f32, dt: f32, w: f32, h: f32, playing: bool) -> Frame {
         let dt = dt.clamp(8., 50.);
         let k = 1. - (-dt / 90.).exp();
         let fps = (1000. / dt).clamp(20., 120.);
@@ -190,26 +186,18 @@ impl Viz {
         if look.wave {
             self.presence +=
                 (if playing { 1. } else { 0. } - self.presence) * (1. - (-dt / 260.).exp());
-            for (l, path) in paths.iter_mut().enumerate() {
-                wave(
-                    path,
-                    l,
-                    &soft,
-                    now,
-                    w,
-                    h * 0.28,
-                    self.presence,
-                    (look.height / 0.26).min(1.5),
-                );
-            }
+            let scale = (look.height / 0.26).min(1.5);
+            let layer = |l| wave(l, &soft, now, h * 0.28, self.presence, scale);
             return Frame {
                 floor: 0.,
                 motes: vec![],
+                bars: vec![],
+                wave: Some([layer(0), layer(1), layer(2)]),
+                area: (w, h * 0.28),
                 settled: !playing && top < 0.003 && self.presence < 0.01,
             };
         }
 
-        let path = &mut paths[0];
         let bars = look.bars;
         // A bar may be higher than the setting says, up to the ceiling.
         let (max_h, area) = (
@@ -218,9 +206,7 @@ impl Viz {
         );
         let slot = w / bars as f32;
         let bw = (slot * look.width).max(2.);
-        path.clear();
-        // Two points in the corners keep the outline, and with it the colours, in place.
-        let _ = write!(path, "M0 0L0 0ZM{w:.1} {area:.1}L{w:.1} {area:.1}Z");
+        let mut stand = Vec::with_capacity(bars);
         for i in 0..bars {
             let breathe = if playing {
                 0.016 + 0.011 * (now * 0.0011 + i as f32 * 0.42).sin()
@@ -240,13 +226,8 @@ impl Viz {
                 continue;
             }
             let r = (bw / 2.).min(6.).min(bh);
-            let (x0, y0) = (i as f32 * slot + (slot - bw) / 2., area - bh);
-            let x1 = x0 + bw;
-            let _ = write!(
-                path,
-                "M{x0:.2} {area:.2}L{x0:.2} {:.2}Q{x0:.2} {y0:.2} {:.2} {y0:.2}L{:.2} {y0:.2}Q{x1:.2} {y0:.2} {x1:.2} {:.2}L{x1:.2} {area:.2}Z",
-                y0 + r, x0 + r, x1 - r, y0 + r
-            );
+            let (x0, y0) = (i as f32 * slot + (slot - bw) / 2., h - bh);
+            stand.push((x0, x0 + bw, y0, r));
         }
 
         if self.motes.is_empty() {
@@ -285,24 +266,24 @@ impl Viz {
         Frame {
             floor: (fade * (0.16 + self.bass * 0.45)).min(0.65),
             motes,
+            // From the top of the whole.
+            bars: stand,
+            wave: None,
+            area: (w, area),
             settled: !playing && top < 0.003 && self.level < 0.003,
         }
     }
 }
 
-/// One layer of the wave as an outline: a smooth line through a few points, mirrored
-/// around the middle.
-#[allow(clippy::too_many_arguments)]
+/// One layer of the wave: how high it stands at a few points, mirrored around the middle.
 fn wave(
-    path: &mut String,
     layer: usize,
     bands: &[f32; BANDS],
     now: f32,
-    w: f32,
     h: f32,
     presence: f32,
     scale: f32,
-) {
+) -> [f32; POINTS] {
     let (lo, hi, base, amp, _, _, speed) = WAVES[layer];
     let from_middle = |i: usize| (i as f32 / (POINTS - 1) as f32 - 0.5).abs() * 2.;
     let v: [f32; POINTS] = std::array::from_fn(|i| {
@@ -310,7 +291,7 @@ fn wave(
         let at = pos as usize;
         bands[at] + (bands[(at + 1).min(BANDS - 1)] - bands[at]) * (pos - at as f32)
     });
-    let y: [f32; POINTS] = std::array::from_fn(|i| {
+    std::array::from_fn(|i| {
         let v = 0.5 * v[i] + 0.25 * (v[i.saturating_sub(1)] + v[(i + 1).min(POINTS - 1)]);
         let swell = 0.045 * (now * speed + i as f32 * 0.85 + layer as f32 * 2.1).sin();
         let lift = base
@@ -320,9 +301,37 @@ fn wave(
                 * (0.4 + 0.6 * (from_middle(i) * std::f32::consts::FRAC_PI_2).cos())
                 * scale;
         h - (lift * presence).min(0.97) * h
-    });
+    })
+}
+
+/// The bars as an outline in the first text, or the three layers of the wave: for where the
+/// graphics card is not asked itself (see stage.rs).
+pub fn outlines(f: &Frame, h: f32) -> [String; 3] {
+    let mut paths = <[String; 3]>::default();
+    let (w, area) = f.area;
+    if let Some(layers) = &f.wave {
+        for (path, y) in paths.iter_mut().zip(layers) {
+            curve(path, y, w, area);
+        }
+        return paths;
+    }
+    let path = &mut paths[0];
+    // Two points in the corners keep the outline, and with it the colours, in place.
+    let _ = write!(path, "M0 0L0 0ZM{w:.1} {area:.1}L{w:.1} {area:.1}Z");
+    for &(x0, x1, top, r) in &f.bars {
+        let y0 = top - (h - area);
+        let _ = write!(
+            path,
+            "M{x0:.2} {area:.2}L{x0:.2} {:.2}Q{x0:.2} {y0:.2} {:.2} {y0:.2}L{:.2} {y0:.2}Q{x1:.2} {y0:.2} {x1:.2} {:.2}L{x1:.2} {area:.2}Z",
+            y0 + r, x0 + r, x1 - r, y0 + r
+        );
+    }
+    paths
+}
+
+/// A smooth line through the points, closed at the bottom.
+fn curve(path: &mut String, y: &[f32; POINTS], w: f32, h: f32) {
     let step = w / (POINTS - 1) as f32;
-    path.clear();
     let _ = write!(path, "M0 0L0 0ZM0 {:.2}", y[0]);
     for i in 0..POINTS - 1 {
         let (before, a, b, after) = (
@@ -440,29 +449,28 @@ mod tests {
 
     #[test]
     fn bars_rise_with_sound_and_settle_after_it() {
-        let (mut viz, mut path, look) = (Viz::new(), <[String; 3]>::default(), Look::default());
+        let (mut viz, look) = (Viz::new(), Look::default());
         let mut now = 0.;
         for _ in 0..120 {
             now += 16.;
             viz.push([0.4; BANDS], now);
-            let f = viz.step(&look, now, 16., 952., 712., true, &mut path);
+            let f = viz.step(&look, now, 16., 952., 712., true);
             assert!(!f.settled);
+            assert_eq!(f.bars.len(), look.bars);
+            assert_eq!(outlines(&f, 712.)[0].matches('Q').count(), look.bars * 2);
         }
         assert!(viz.level > 0.5, "level {}", viz.level);
-        assert_eq!(path[0].matches('Q').count(), look.bars * 2);
         let settled = (0..400).any(|_| {
             now += 16.;
-            viz.step(&look, now, 16., 952., 712., false, &mut path)
-                .settled
+            viz.step(&look, now, 16., 952., 712., false).settled
         });
         assert!(settled);
     }
 
     #[test]
     fn the_wave_rises_stays_inside_and_settles() {
-        let (mut viz, mut path, look) = (
+        let (mut viz, look) = (
             Viz::new(),
-            <[String; 3]>::default(),
             Look {
                 wave: true,
                 ..Look::default()
@@ -474,16 +482,8 @@ mod tests {
             if playing {
                 viz.push([0.4; BANDS], now);
             }
-            let f = viz.step(&look, now, 16., 952., 712., playing, &mut path);
-            let front: f32 = path[2]
-                .split("C")
-                .nth(6)
-                .unwrap()
-                .split(' ')
-                .nth(5)
-                .unwrap()
-                .parse()
-                .unwrap();
+            let f = viz.step(&look, now, 16., 952., 712., playing);
+            let front = f.wave.unwrap()[2][6];
             (front, f.settled)
         };
         let first = heights(&mut viz, true).0;

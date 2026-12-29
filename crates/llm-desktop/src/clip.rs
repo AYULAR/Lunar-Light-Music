@@ -6,7 +6,7 @@ use llm_core::Track;
 use llm_ytm::clip::is_video;
 use slint::ComponentHandle;
 
-use crate::{on_ui, video, App};
+use crate::{on_ui, App};
 
 /// Up to here a song that was to start as its video still becomes it.
 const EARLY: f64 = 8.;
@@ -244,11 +244,7 @@ impl App {
         if runs && !seen {
             self.video.borrow_mut().take();
         } else if seen && !runs {
-            if !self.video_ready.replace(true) {
-                if let Err(e) = video::attach(&self.ui, &self.video) {
-                    eprintln!("video: {e}");
-                }
-            }
+            self.connect_card();
             s.set_video_waits(!s.get_has_video());
             self.start_video();
         }

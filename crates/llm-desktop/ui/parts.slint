@@ -401,6 +401,10 @@ export global S {
     in property <string> date;
 
     // Visualizer
+    // Drawn by the app itself on the graphics card; what follows is for where it cannot.
+    in property <image> stage;
+    in property <length> stage-w;
+    in property <length> stage-h;
     in property <string> bars;
     in property <[color]> bar-colors: [transparent, transparent, transparent];
     in property <float> floor-alpha;
