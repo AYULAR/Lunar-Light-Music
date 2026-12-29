@@ -1,5 +1,6 @@
 //! Fetching and preparing pictures away from the UI thread.
 use std::sync::Arc;
+use std::time::Duration;
 
 use image::RgbImage;
 use llm_storage::ImageDiskCache;
@@ -12,18 +13,46 @@ pub struct Art {
     http: reqwest::Client,
     cache: Option<Arc<ImageDiskCache>>,
     turns: Arc<Semaphore>,
+    lines: Arc<Semaphore>,
+    /// Asks again for what the connection did not bring.
+    patient: bool,
 }
+
+/// Pictures fetched at once, so that they leave room for the sound on a slow connection.
+const LINES: usize = 12;
+/// Seconds before each new try.
+const AGAIN: [u64; 14] = [1, 3, 10, 30, 30, 30, 30, 30, 60, 60, 60, 60, 60, 60];
 
 impl Art {
     pub fn new(cache: Option<Arc<ImageDiskCache>>) -> Self {
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(20))
+            .connect_timeout(Duration::from_secs(8))
+            .read_timeout(Duration::from_secs(12))
             .build()
             .unwrap_or_default();
         Self {
             http,
             cache,
             turns: Arc::new(Semaphore::new(4)),
+            lines: Arc::new(Semaphore::new(LINES)),
+            patient: false,
+        }
+    }
+
+    /// For pictures that have a place on the screen: they come when the connection does.
+    pub fn patient(&self) -> Self {
+        Self {
+            patient: true,
+            ..self.clone()
+        }
+    }
+
+    /// The address of a picture that is there already and close to `url`, or `url`.
+    pub fn at_hand(&self, url: &str, shape: Shape, scale: f32) -> String {
+        let small = smaller(url, shape.pixels(scale));
+        match &self.cache {
+            Some(c) if small != url && !c.has(url) && c.has(&small) => small,
+            _ => url.into(),
         }
     }
 
@@ -34,19 +63,31 @@ impl Art {
         if let Some(b) = self.cache.as_ref().and_then(|c| c.get_bytes(url)) {
             return Some(b);
         }
-        let r = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?;
-        let b = r.bytes().await.ok()?.to_vec();
+        let mut waits = AGAIN.iter();
+        let b = loop {
+            match self.fetch(url).await {
+                Ok(b) => break b,
+                // The picture is not there, or nobody waits for it.
+                Err(gone) if gone || !self.patient => return None,
+                Err(_) => tokio::time::sleep(Duration::from_secs(*waits.next()?)).await,
+            }
+        };
         if let Some(c) = &self.cache {
             c.put_bytes(url, &b);
         }
         Some(b)
+    }
+
+    /// The error says whether another try is of no use.
+    async fn fetch(&self, url: &str) -> Result<Vec<u8>, bool> {
+        let _line = self.lines.acquire().await.map_err(|_| true)?;
+        let r = self.http.get(url).send().await;
+        let r = r.map_err(|e| e.is_builder())?;
+        let status = r.status();
+        if !status.is_success() {
+            return Err(!status.is_server_error() && status.as_u16() != 429);
+        }
+        Ok(r.bytes().await.map_err(|_| false)?.to_vec())
     }
 
     /// The first of `urls` that is a real picture. YouTube answers with a 120x90
@@ -72,7 +113,9 @@ impl Art {
 
     /// A thumbnail in exactly the pixels it is shown in.
     pub async fn thumb(&self, url: String, shape: Shape, scale: f32) -> Option<Pixels> {
-        let img = self.picture(&[url]).await?;
+        let mut urls = vec![smaller(&url, shape.pixels(scale)), url];
+        urls.dedup();
+        let img = self.picture(&urls).await?;
         tokio::task::spawn_blocking(move || {
             let (w, h, r) = match shape {
                 Shape::Strip { radius } => (
@@ -107,6 +150,46 @@ pub enum Shape {
         side: f32,
         radius: f32,
     },
+}
+
+impl Shape {
+    /// The longer side in pixels of the screen.
+    fn pixels(self, scale: f32) -> u32 {
+        let side = match self {
+            Shape::Strip { .. } => 96.,
+            Shape::Video => 88.,
+            Shape::Square { side, .. } | Shape::Tile { side, .. } => side,
+        };
+        (side * scale).ceil() as u32
+    }
+}
+
+/// The same picture in fewer bytes, if that still has the `need`ed pixels each way.
+fn smaller(url: &str, need: u32) -> String {
+    if url.contains("i.ytimg.com/vi/") {
+        let base = url.split('?').next().unwrap_or(url);
+        for big in ["/hq720.jpg", "/maxresdefault.jpg"] {
+            // Both are 16:9 like this one, which has 320x180.
+            if let Some(dir) = base.strip_suffix(big).filter(|_| need <= 180) {
+                return format!("{dir}/mqdefault.jpg");
+            }
+        }
+        return url.into();
+    }
+    let need = need.max(120);
+    let large = |at: &str| {
+        let digits = |s: &str| -> String { s.chars().take_while(char::is_ascii_digit).collect() };
+        let w = digits(at);
+        let square = match at[w.len()..].strip_prefix("-h") {
+            Some(h) => digits(h) == w,
+            None => true,
+        };
+        square && w.parse().is_ok_and(|w: u32| w > need)
+    };
+    match url.rfind("=w").or_else(|| url.rfind("=s")) {
+        Some(at) if large(&url[at + 2..]) => resized(url, need),
+        _ => url.into(),
+    }
 }
 
 /// Bigger versions of a thumbnail address, best first.
@@ -164,6 +247,53 @@ pub fn cropped(img: &RgbImage) -> RgbImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_places_get_small_pictures() {
+        let same = |u: &str, need| assert_eq!(smaller(u, need), u);
+        assert_eq!(
+            smaller("https://i.ytimg.com/vi/ID/hq720.jpg?sqp=1", 96),
+            "https://i.ytimg.com/vi/ID/mqdefault.jpg"
+        );
+        same("https://i.ytimg.com/vi/ID/hq720.jpg?sqp=1", 200);
+        same("https://i.ytimg.com/vi/ID/hqdefault.jpg", 96);
+        assert_eq!(
+            smaller("https://x/abc=w544-h544-l90-rj", 96),
+            "https://x/abc=w120-h120-l90-rj"
+        );
+        assert_eq!(smaller("https://x/abc=s1200", 200), "https://x/abc=s200");
+        same("https://x/abc=w120-h120-l90-rj", 96);
+        same("https://x/abc=w544-h306-l90-rj", 96);
+        same("https://x/abc", 96);
+    }
+
+    /// The connection is gone at first and comes back.
+    #[tokio::test]
+    async fn waits_for_the_connection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/a", l.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for n in 0..100 {
+                let (mut sock, _) = l.accept().await.unwrap();
+                if n % 2 == 0 {
+                    continue;
+                }
+                let _ = sock.read(&mut [0; 2048]).await;
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi",
+                    )
+                    .await;
+            }
+        });
+        let art = Art::new(None);
+        assert_eq!(art.bytes(&url).await, None);
+        // The second connection works; the third does not.
+        assert_eq!(art.bytes(&url).await, Some(b"hi".to_vec()));
+        assert_eq!(art.patient().bytes(&url).await, Some(b"hi".to_vec()));
+        server.abort();
+    }
 
     #[test]
     fn sizes_are_rewritten() {

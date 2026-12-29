@@ -1,16 +1,26 @@
 //! Asks YouTube for a song's address directly, which takes a fraction of the time that
 //! starting yt-dlp does. yt-dlp stays for whatever this cannot get.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use llm_core::{AudioSourceResolver, ResolvedAudioStream};
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 
 use crate::YtDlpResolver;
 
-/// Longer than this and yt-dlp has its turn.
-const PATIENCE: Duration = Duration::from_secs(5);
+/// Longer than this and only yt-dlp is left.
+const PATIENCE: Duration = Duration::from_secs(15);
+/// After this long, or this many refused ids, yt-dlp is asked at the same time.
+const HEAD_START: Duration = Duration::from_secs(4);
+const REFUSALS: usize = 2;
+/// An address that stops working after this long has run out, and a new one will do.
+const RAN_OUT: Duration = Duration::from_secs(10 * 60);
+/// How long an id that worked is used in later launches.
+const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 const VISITOR_TTL: Duration = Duration::from_secs(30 * 60);
 /// A visitor id can be one that YouTube refuses; the next one mostly is not.
 const VISITORS: usize = 5;
@@ -40,6 +50,10 @@ pub struct DirectResolver {
     rt: tokio::runtime::Handle,
     http: reqwest::Client,
     visitor: Mutex<Option<(String, Instant)>>,
+    /// Where an id that worked is kept for the next launch.
+    kept: Option<PathBuf>,
+    /// When a song last got its address here.
+    given: Mutex<HashMap<String, Instant>>,
     slow: YtDlpResolver,
 }
 
@@ -49,13 +63,63 @@ impl DirectResolver {
             rt,
             http: reqwest::Client::new(),
             visitor: Mutex::new(None),
+            kept: None,
+            given: Mutex::default(),
             slow,
+        }
+    }
+
+    /// Goes on with the id in `path` if it worked lately, and keeps the next good one there.
+    pub fn keeping(mut self, path: PathBuf) -> Self {
+        let young = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age < KEPT_FOR);
+        let id = std::fs::read_to_string(&path).unwrap_or_default();
+        if young && !id.trim().is_empty() {
+            self.visitor = Mutex::new(Some((id.trim().into(), Instant::now())));
+        }
+        self.kept = Some(path);
+        self
+    }
+
+    /// `id` got a song, so it is good for the next ones.
+    fn worked(&self, id: &str, video_id: &str) {
+        let now = Instant::now();
+        let mut given = self.given.lock().unwrap_or_else(|e| e.into_inner());
+        given.retain(|_, at| at.elapsed() < KEPT_FOR);
+        given.insert(video_id.into(), now);
+        let mut visitor = self.visitor.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, at)) = visitor.as_mut().filter(|(v, _)| v == id) {
+            *at = now;
+            if let Some(path) = &self.kept {
+                if std::fs::read_to_string(path).ok().as_deref() != Some(id) {
+                    let _ = std::fs::write(path, id);
+                }
+            }
         }
     }
 
     /// Gets the visitor id and opens the connection that the first song then finds ready.
     pub async fn warm_up(&self) {
-        let _ = tokio::time::timeout(PATIENCE, self.visitor(None)).await;
+        let known = self
+            .visitor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        let _ = tokio::time::timeout(PATIENCE, async {
+            if known {
+                let _ = self
+                    .http
+                    .get("https://www.youtube.com/generate_204")
+                    .send()
+                    .await;
+            } else {
+                let _ = self.visitor(None).await;
+            }
+        })
+        .await;
     }
 
     /// `refused` is an id that was no good.
@@ -153,13 +217,20 @@ impl DirectResolver {
         &self,
         video_id: &str,
         prefer_aac: bool,
+        in_trouble: &Notify,
     ) -> Result<ResolvedAudioStream, String> {
         let mut refused = None;
         let mut why = String::new();
-        for _ in 0..VISITORS {
+        for n in 0..VISITORS {
+            if n == REFUSALS {
+                in_trouble.notify_one();
+            }
             let id = self.visitor(refused.as_deref()).await.map_err(|r| r.why)?;
             match self.ask(video_id, prefer_aac, &id).await {
-                Ok(found) => return Ok(found),
+                Ok(found) => {
+                    self.worked(&id, video_id);
+                    return Ok(found);
+                }
                 Err(r) if r.visitor => {
                     why = r.why;
                     refused = Some(id);
@@ -173,24 +244,79 @@ impl DirectResolver {
 
 impl AudioSourceResolver for DirectResolver {
     fn resolve(&self, video_id: &str, prefer_aac: bool) -> Result<ResolvedAudioStream, String> {
-        let quick = self.rt.block_on(async {
-            tokio::time::timeout(PATIENCE, self.direct(video_id, prefer_aac))
+        let in_trouble = Notify::new();
+        let quick = async {
+            tokio::time::timeout(PATIENCE, self.direct(video_id, prefer_aac, &in_trouble))
                 .await
                 .unwrap_or_else(|_| Err("took too long".into()))
-        });
-        quick.or_else(|why| {
-            eprintln!("[llm] address of {video_id}: {why}; asking yt-dlp");
-            self.slow.resolve(video_id, prefer_aac)
-        })
+        };
+        let late = async {
+            tokio::select! {
+                _ = in_trouble.notified() => {}
+                _ = tokio::time::sleep(HEAD_START) => {}
+            }
+        };
+        let slow = || {
+            let (slow, id) = (self.slow.clone(), video_id.to_string());
+            async move {
+                tokio::task::spawn_blocking(move || slow.resolve(&id, prefer_aac))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()))
+            }
+        };
+        self.rt.block_on(first_good(quick, late, slow))
     }
 
-    /// The address stopped working, so the other way comes first.
+    /// The address stopped working. Unless it was an old one, the other way comes first.
     fn resolve_for_retry(
         &self,
         video_id: &str,
         prefer_aac: bool,
     ) -> Result<ResolvedAudioStream, String> {
+        let ran_out = self
+            .given
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(video_id)
+            .is_some_and(|at| at.elapsed() > RAN_OUT);
+        if ran_out {
+            return self.resolve(video_id, prefer_aac);
+        }
         self.slow.resolve_for_retry(video_id, prefer_aac)
+    }
+}
+
+/// What `quick` gets, or `slow` if that is done sooner. `slow` begins when `quick` fails or
+/// `late` is over.
+async fn first_good<T, S: std::future::Future<Output = Result<T, String>>>(
+    quick: impl std::future::Future<Output = Result<T, String>>,
+    late: impl std::future::Future<Output = ()>,
+    slow: impl FnOnce() -> S,
+) -> Result<T, String> {
+    tokio::pin!(quick);
+    let early = tokio::select! {
+        got = &mut quick => Some(got),
+        _ = late => None,
+    };
+    match early {
+        Some(Ok(got)) => return Ok(got),
+        Some(Err(why)) => {
+            eprintln!("[llm] no direct address: {why}; asking yt-dlp");
+            return slow().await;
+        }
+        None => eprintln!("[llm] a direct address takes long; asking yt-dlp as well"),
+    }
+    let slow = slow();
+    tokio::pin!(slow);
+    tokio::select! {
+        got = &mut quick => match got {
+            Ok(got) => Ok(got),
+            Err(_) => slow.await,
+        },
+        got = &mut slow => match got {
+            Ok(got) => Ok(got),
+            Err(why) => quick.await.map_err(|_| why),
+        },
     }
 }
 
@@ -315,6 +441,50 @@ mod tests {
             ),
         ]);
         assert_eq!(pick(&a, false).unwrap().url, "https://example.test/120000");
+    }
+
+    #[tokio::test]
+    async fn the_sooner_way_wins() {
+        async fn after(ms: u64, r: Result<&'static str, &str>) -> Result<&'static str, String> {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            r.map_err(String::from)
+        }
+        let late = || tokio::time::sleep(Duration::from_millis(100));
+        let never = || async { panic!("not needed") };
+        let got = first_good(after(50, Ok("quick")), late(), never).await;
+        assert_eq!(got, Ok("quick"));
+        let got = first_good(after(900, Ok("quick")), late(), || after(300, Ok("slow"))).await;
+        assert_eq!(got, Ok("slow"));
+        let got = first_good(after(200, Ok("quick")), late(), || after(300, Ok("slow"))).await;
+        assert_eq!(got, Ok("quick"));
+        let got = first_good(after(10, Err("no")), late(), || after(300, Ok("slow"))).await;
+        assert_eq!(got, Ok("slow"));
+        let got = first_good(after(200, Err("no")), late(), || after(300, Ok("slow"))).await;
+        assert_eq!(got, Ok("slow"));
+        let got = first_good(after(900, Ok("quick")), late(), || after(300, Err("no"))).await;
+        assert_eq!(got, Ok("quick"));
+        let got = first_good(after(200, Err("a")), late(), || after(300, Err("b"))).await;
+        assert_eq!(got, Err("b".into()));
+    }
+
+    #[test]
+    fn an_id_that_worked_is_kept() {
+        let dir = std::env::temp_dir().join(format!("lunar-visitor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("id");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let new = || {
+            DirectResolver::new(rt.handle().clone(), YtDlpResolver::with_cookies(None))
+                .keeping(path.clone())
+        };
+        let r = new();
+        assert!(r.visitor.lock().unwrap().is_none());
+        *r.visitor.lock().unwrap() = Some(("good".into(), Instant::now()));
+        r.worked("refused", "song");
+        assert!(!path.exists());
+        r.worked("good", "song");
+        assert_eq!(new().visitor.lock().unwrap().as_ref().unwrap().0, "good");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

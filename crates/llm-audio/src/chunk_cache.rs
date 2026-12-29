@@ -252,6 +252,16 @@ fn insert_chunk_locked(state: &mut CacheState, chunk_idx: u64, chunk_vec: Vec<u8
     cvar.notify_all();
 }
 
+/// Makes the unfinished `chunk_idx` a chunk: the file ends in it.
+fn keep_partial(state: &mut CacheState, chunk_idx: u64, cvar: &Condvar) {
+    if let Some((_, bytes)) = state
+        .partial
+        .take_if(|(idx, bytes)| *idx == chunk_idx && !bytes.is_empty())
+    {
+        insert_chunk_locked(state, chunk_idx, bytes, cvar);
+    }
+}
+
 /// Waits before trying again during an outage that began at `since`. False once
 /// `patience` is used up. The caller checks for a cancelled download.
 async fn sit_out_outage(
@@ -329,11 +339,17 @@ async fn download_chunks(
             continue;
         };
 
-        let start = chunk_idx * CHUNK_SIZE;
+        // What came of this chunk before the connection broke is not fetched again.
+        let have = match &shared.0.lock().unwrap().partial {
+            Some((idx, bytes)) if *idx == chunk_idx => bytes.len() as u64,
+            _ => 0,
+        };
+        let start = chunk_idx * CHUNK_SIZE + have;
         if let Some(total) = total_len {
             if start >= total {
                 let (lock, cvar) = &*shared;
                 let mut state = lock.lock().unwrap();
+                keep_partial(&mut state, chunk_idx, cvar);
                 state.finished_all = true;
                 cvar.notify_all();
                 break;
@@ -416,8 +432,13 @@ async fn download_chunks(
                                 url = new_stream.url;
                                 http = new_stream.http;
                                 if chunk_idx == 0 {
+                                    let mut state = shared.0.lock().unwrap();
+                                    if new_stream.total_len != total_len {
+                                        // Another file: its beginning is needed as well.
+                                        state.partial = None;
+                                    }
                                     if let Some(new_total) = new_stream.total_len {
-                                        shared.0.lock().unwrap().total_len = Some(new_total);
+                                        state.total_len = Some(new_total);
                                     }
                                 }
                                 continue;
@@ -461,9 +482,10 @@ async fn download_chunks(
             cvar.notify_all();
             break;
         }
-        if status.as_u16() == 416 && chunk_idx > 0 {
+        if status.as_u16() == 416 && start > 0 {
             let (lock, cvar) = &*shared;
             let mut state = lock.lock().unwrap();
+            keep_partial(&mut state, chunk_idx, cvar);
             state.finished_all = true;
             cvar.notify_all();
             break;
@@ -521,7 +543,9 @@ async fn download_chunks(
             chunk_idx
         };
         let chunk_sz = CHUNK_SIZE as usize;
-        shared.0.lock().unwrap().partial = Some((cur_chunk_idx, Vec::with_capacity(chunk_sz)));
+        if have == 0 || status.as_u16() == 200 {
+            shared.0.lock().unwrap().partial = Some((cur_chunk_idx, Vec::with_capacity(chunk_sz)));
+        }
         let mut window_bytes_read: u64 = 0;
 
         loop {
@@ -547,6 +571,11 @@ async fn download_chunks(
             match next_piece {
                 Ok(Some(bytes)) => {
                     window_bytes_read += bytes.len() as u64;
+                    if window_bytes_read > 32 * 1024 {
+                        // It gets somewhere, if in pieces.
+                        transient_retries = 0;
+                        outage_since = None;
+                    }
                     let (lock, cvar) = &*shared;
                     let mut state = lock.lock().unwrap();
                     if state.cancelled {
@@ -1012,6 +1041,55 @@ mod tests {
             .await
             .expect("stops at once")
             .unwrap();
+        server.abort();
+    }
+
+    /// Breaks every connection after 100 KiB, as a bad one does.
+    #[tokio::test]
+    async fn a_broken_connection_loses_nothing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let data: Vec<u8> = (0..CHUNK_SIZE as u32 + 200_000)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/x", listener.local_addr().unwrap());
+        let starts = Arc::new(Mutex::new(Vec::new()));
+        let (body, seen) = (data.clone(), Arc::clone(&starts));
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut head = vec![0; 4096];
+                let n = sock.read(&mut head).await.unwrap();
+                let head = String::from_utf8_lossy(&head[..n]).to_lowercase();
+                let range = head.split("bytes=").nth(1).unwrap();
+                let from: usize = range.split('-').next().unwrap().parse().unwrap();
+                seen.lock().unwrap().push(from);
+                let left = body.len() - from;
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {left}\r\nContent-Range: bytes {from}-{}/{}\r\n\r\n",
+                    body.len() - 1,
+                    body.len()
+                );
+                sock.write_all(head.as_bytes()).await.unwrap();
+                let piece = &body[from..from + left.min(100 * 1024)];
+                sock.write_all(piece).await.unwrap();
+                sock.flush().await.unwrap();
+            }
+        });
+        let cache = Arc::new(ChunkedRangeCache::new(Some(data.len() as u64)));
+        let download = download_chunks(
+            reqwest::Client::new().into(),
+            url,
+            Arc::clone(&cache.shared),
+            Arc::clone(&cache.notify),
+            None,
+            Duration::from_secs(60),
+        );
+        tokio::time::timeout(Duration::from_secs(30), download)
+            .await
+            .expect("gets to the end");
+        assert_eq!(cache.assemble_complete_bytes(), Some(data));
+        let starts = starts.lock().unwrap();
+        assert!(starts.windows(2).all(|w| w[1] > w[0]), "{starts:?}");
         server.abort();
     }
 

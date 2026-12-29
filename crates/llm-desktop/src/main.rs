@@ -405,6 +405,7 @@ impl App {
         if shown.is_some() {
             self.s().set_intro(false);
         }
+        self.s().set_home_error("".into());
         self.show_home(&page);
         *self.home_page.borrow_mut() = Some(page);
     }
@@ -524,7 +525,7 @@ impl App {
         if url.is_empty() {
             return;
         }
-        let (art, scale) = (self.back.art.clone(), self.scale());
+        let (art, scale) = (self.back.art.patient(), self.scale());
         let (url, id) = (url.to_string(), id.to_string());
         self.back.rt.spawn(async move {
             let Some(px) = art.thumb(url, shape, scale).await else {
@@ -559,12 +560,37 @@ impl App {
     fn fetch_home(self: &Rc<Self>) {
         self.s().set_loading_home(self.home_page.borrow().is_none());
         self.s().set_home_error("".into());
+        self.ask_home(0);
+    }
+
+    /// Asks again later, without a word, when the connection did not bring the home page.
+    fn home_later(self: &Rc<Self>, tries: usize) {
+        let wait = [5, 10, 20, 40, 60].get(tries).copied().unwrap_or(120);
+        let (me, turn) = (self.clone(), self.home_turn.get());
+        Timer::single_shot(Duration::from_secs(wait), move || {
+            if me.home_turn.get() == turn {
+                me.ask_home(tries + 1);
+            }
+        });
+    }
+
+    fn ask_home(self: &Rc<Self>, tries: usize) {
+        let shown = self.home_page.borrow().is_some();
         let turn = self.home_turn.get() + 1;
         self.home_turn.set(turn);
         let back = self.back.clone();
         self.back.rt.spawn(async move {
             if let Some(client) = back.client() {
-                if let Ok((sections, next)) = client.fetch_home_feed(None).await {
+                let own = client.fetch_home_feed(None).await;
+                if own.is_err() && shown {
+                    // The page for everyone does not take the place of one's own.
+                    return on_ui(move |app| {
+                        if app.home_turn.get() == turn {
+                            app.home_later(tries);
+                        }
+                    });
+                }
+                if let Ok((sections, next)) = own {
                     if !sections.is_empty() {
                         let (quick, sections) = home_feed::split_quick_picks(
                             home_feed::with_straplines(sections, &back.account()),
@@ -614,6 +640,7 @@ impl App {
                     return;
                 }
                 if empty {
+                    app.home_later(tries);
                     if app.home_page.borrow().is_some() {
                         return;
                     }
@@ -1482,7 +1509,7 @@ impl App {
         } - 22.;
         let inner = w - if w <= 900. { 66. } else { 228. } - 72.;
         let side = (inner * 0.42).clamp(280., 640.) - 22.;
-        let art = self.back.art.clone();
+        let art = self.back.art.patient();
         let id = track.id.clone();
         let (light, flat, ..) = self.back_look.get();
         let flat = flat.then_some(light);
@@ -1490,7 +1517,8 @@ impl App {
             // What the list already has comes first, the sharp one replaces it.
             let mut found = again;
             let sharp = art::large(&url, ((side * scale) as u32).clamp(544, 1200));
-            for (fresh, urls) in [(true, vec![url.clone()]), (false, sharp)] {
+            let first = art.at_hand(&url, Shape::Strip { radius: 0. }, scale);
+            for (fresh, urls) in [(true, vec![first]), (false, sharp)] {
                 if fresh && again {
                     continue;
                 }
@@ -2342,7 +2370,10 @@ fn main() {
     } else {
         let own = Arc::new(YtDlpResolver::with_cookies(None));
         // Clones share the cookies that a login sets.
-        let direct = Arc::new(DirectResolver::new(rt.handle().clone(), (*own).clone()));
+        let direct = Arc::new(
+            DirectResolver::new(rt.handle().clone(), (*own).clone())
+                .keeping(cached.join("song_visitor")),
+        );
         let first = direct.clone();
         rt.spawn(async move { first.warm_up().await });
         let resolver: Arc<dyn AudioSourceResolver> = direct;

@@ -280,7 +280,8 @@ impl DiskLruCache {
 pub struct ImageDiskCache {
     dir: PathBuf,
     max_bytes: u64,
-    lock: Mutex<()>,
+    /// Bytes written since the last look through the files.
+    lock: Mutex<u64>,
 }
 
 impl ImageDiskCache {
@@ -296,7 +297,7 @@ impl ImageDiskCache {
         Ok(Self {
             dir,
             max_bytes,
-            lock: Mutex::new(()),
+            lock: Mutex::new(u64::MAX / 2),
         })
     }
 
@@ -310,11 +311,21 @@ impl ImageDiskCache {
         if bytes.is_empty() {
             return;
         }
-        let _guard = self.lock.lock().unwrap();
+        let mut new_bytes = self.lock.lock().unwrap();
         let path = self.dir.join(format!("{}.img", fnv1a_hex(key)));
-        if atomic_write(&path, bytes).is_ok() {
+        if atomic_write(&path, bytes).is_err() {
+            return;
+        }
+        // Looking through all files takes a while, so only after enough new ones.
+        *new_bytes += bytes.len() as u64;
+        if *new_bytes > self.max_bytes / 32 {
+            *new_bytes = 0;
             self.evict_if_needed_locked();
         }
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.dir.join(format!("{}.img", fnv1a_hex(key))).exists()
     }
 
     fn evict_if_needed_locked(&self) {

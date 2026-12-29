@@ -976,7 +976,7 @@ impl App {
     }
 
     fn page_art(&self, url: String, wide: bool, turn: u64) {
-        let (art, scale) = (self.back.art.clone(), self.scale());
+        let (art, scale) = (self.back.art.patient(), self.scale());
         self.back.rt.spawn(async move {
             let mut urls = vec![url.clone()];
             if !wide {

@@ -727,8 +727,21 @@ impl AudioEngine {
         let out_channels = self.out_channels.load(Ordering::Relaxed);
 
         let pref = self.current_preferred_codec();
+        let (ahead, on_the_way) = (
+            Arc::clone(&self.prefetch_cache),
+            Arc::clone(&self.prefetch_in_flight),
+        );
         let task = self.rt.spawn(async move {
-            let resolved = match Self::resolve_with_fallback(&resolver, &track.id, pref).await {
+            // Being asked for already: that answer is here sooner than a new one.
+            while on_the_way.lock().unwrap().contains(&track.id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let ready = ahead.lock().unwrap().remove(&track.id);
+            let resolved = match ready {
+                Some(p) => Ok(p.resolved),
+                None => Self::resolve_with_fallback(&resolver, &track.id, pref).await,
+            };
+            let resolved = match resolved {
                 Ok(stream) => stream,
                 Err(err) => {
                     Self::set_session_error(&state_arc, session_id, err);
@@ -932,8 +945,10 @@ impl AudioEngine {
             Some(client) => client.clone(),
             None => {
                 let client = reqwest::Client::builder()
-                    .connect_timeout(Duration::from_secs(15))
-                    .read_timeout(Duration::from_secs(30))
+                    // A connection that died without a word is given up soon; what is there
+                    // already stays, so a slow one loses little.
+                    .connect_timeout(Duration::from_secs(8))
+                    .read_timeout(Duration::from_secs(10))
                     .build()
                     .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
                 shared.stream_client.get_or_init(|| client).clone()
