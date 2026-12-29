@@ -970,7 +970,7 @@ fn outside_lines(st: &AppSettings, a: &Around) -> Vec<Line> {
 
 /// The phones that may steer this computer.
 fn phone_lines(a: &Around) -> Vec<Line> {
-    let mut lines = vec![toggle("phone", "スマホからこのPCの再生を操作", a.phone_on)];
+    let mut lines = vec![toggle("phone", "スマホからの操作", a.phone_on)];
     if a.phone_on {
         lines.extend(a.phones.iter().enumerate().map(|(i, (name, here))| {
             let state = if *here { "接続中" } else { "登録済み" };
