@@ -41,10 +41,16 @@ fn way() -> Option<Way> {
         let app = exe.ancestors().nth(3)?;
         return (app.extension()? == "app").then(|| Way::Bundle(app.into()));
     }
+    image().map(Way::AppImage)
+}
+
+/// The AppImage this runs from, if it does.
+pub fn image() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
     let image = PathBuf::from(std::env::var_os("APPIMAGE")?);
     // The variable is also there in what another AppImage has started.
     let inside = std::env::var_os("APPDIR").is_some_and(|d| exe.starts_with(d));
-    (inside && image.is_file()).then_some(Way::AppImage(image))
+    (inside && image.is_file()).then_some(image)
 }
 
 pub fn possible() -> bool {
@@ -290,7 +296,7 @@ impl App {
                     crate::on_ui(move |app| {
                         app.toast(
                             &format!("v{version} のダウンロードが完了しました"),
-                            "設定の「アップデート」から再起動すると切り替わります",
+                            "設定の「このアプリについて」から再起動すると切り替わります",
                             "",
                         )
                     });
@@ -321,9 +327,9 @@ impl App {
                 Some(s) if s.status == UpdateStatus::Available => me.toast(
                     &format!("新しいバージョン v{} が利用可能です", s.available_version),
                     if possible() {
-                        "設定の「アップデート」から更新できます"
+                        "設定の「このアプリについて」から更新できます"
                     } else {
-                        "更新の手順は設定の「アップデート」にあります"
+                        "更新の手順は設定の「このアプリについて」にあります"
                     },
                     "",
                 ),

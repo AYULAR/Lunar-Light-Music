@@ -148,6 +148,7 @@ component Row inherits VerticalLayout {
             if c.id != "": Chip { text: c.hint; clicked => { S.set-click(c.id); } }
         }
     }
+    if line.kind == "head": VerticalLayout { padding-top: 14px; padding-bottom: 4px; Text { height: 17px; vertical-alignment: center; text: root.line.label; color: S.light ? S.accent.darker(0.6) : S.accent; font-size: 12.5px; font-weight: 700; letter-spacing: 0.5px; } }
     if line.kind == "note": VerticalLayout { padding-top: 12.5px; padding-bottom: 12.5px; Text { min-height: 18px; text: root.line.label; color: S.sub; font-size: 12.5px; wrap: word-wrap; } }
     if line.kind == "hint": VerticalLayout { padding-top: 7px; padding-bottom: 16px; Text { min-height: 21px; text: root.line.label; color: S.text; font-size: 16px; wrap: word-wrap; } }
 }
@@ -162,7 +163,8 @@ export component Settings inherits VerticalLayout {
             VerticalLayout {
                 padding: 17px; padding-left: 19px; padding-right: 19px;
                 SectionTitle { text: g.title; }
-                Rectangle { height: 9px; }
+                HorizontalLayout { padding-left: 28px; Text { height: 17px; vertical-alignment: center; text: g.note; color: S.sub; font-size: 12px; overflow: elide; } }
+                Rectangle { height: 7px; }
                 for l in g.lines: Row { line: l; }
             }
         }

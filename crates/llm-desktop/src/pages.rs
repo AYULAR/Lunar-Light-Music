@@ -639,7 +639,7 @@ impl App {
                 self.jump_soon(scroll);
             }
             Nav::Page { kind, .. } if kind == "stats" => self.show_stats(scroll),
-            Nav::Page { kind, .. } if kind == "library" && self.back.client().is_none() => self.need_login("YouTube Music にログインしていません", "ライブラリや個人用プレイリストを表示するには、設定画面から Cookie 認証またはアプリ内ログインを行ってください。"),
+            Nav::Page { kind, .. } if kind == "library" && self.back.client().is_none() => self.need_login("YouTube Music にログインしていません", "ライブラリや個人用プレイリストを表示するには、設定の一番上からログインしてください。"),
             Nav::Page { kind, .. } if kind == "history" && self.back.client().is_none() => self.show_history(scroll),
             // It is on its way already, and is shown when it comes.
             Nav::Page { .. } if self.pages.borrow().ahead.contains(&to.key()) => {}
@@ -761,9 +761,7 @@ impl App {
     fn need_login(&self, title: &str, body: &str) {
         let s = self.s();
         s.set_page_loading(false);
-        s.set_page_status(
-            "ログインが必要です。設定画面の「YouTube Music 認証」からログインしてください。".into(),
-        );
+        s.set_page_status("ログインが必要です。設定の一番上からログインしてください。".into());
         s.set_empty_title(title.into());
         s.set_empty_text(body.into());
         s.set_empty_action("設定でログイン".into());

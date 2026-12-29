@@ -2,6 +2,7 @@
 // Without a console window next to it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod art;
+mod autostart;
 mod backdrop;
 mod card;
 mod clip;

@@ -34,11 +34,11 @@ const CODECS: [(AudioCodecPreference, &str); 3] = [
     (AudioCodecPreference::Aac, "AAC 優先"),
 ];
 const IN_APP: &str = if cfg!(windows) {
-    "3. アプリ内ログイン (WebView2)"
+    "アプリ内ログイン (WebView2)"
 } else if cfg!(target_os = "macos") {
-    "3. アプリ内ログイン (WKWebView)"
+    "アプリ内ログイン (WKWebView)"
 } else {
-    "3. アプリ内ログイン (WebKitGTK)"
+    "アプリ内ログイン (WebKitGTK)"
 };
 const PORTS: [u16; 6] = [26538, 26539, 8080, 8765, 9000, 10000];
 const DISCORD: [(&str, &str); 3] = [
@@ -65,6 +65,10 @@ pub struct Around {
     pub browser: usize,
     pub cookie_file: String,
     pub login: String,
+    /// Whether the other ways to sign in are shown.
+    pub login_more: bool,
+    /// Whether the system opens the app after signing in to it.
+    pub autostart: bool,
     pub diagnosis: Vec<String>,
     pub discord: String,
     pub update: Option<llm_api::UpdateState>,
@@ -198,8 +202,228 @@ fn swatches() -> Vec<[u8; 3]> {
         .collect()
 }
 
-fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
-    let mut audio = vec![
+/// A part of the page, with a line under its name that says what is in it.
+struct Group {
+    title: &'static str,
+    note: &'static str,
+    lines: Vec<Line>,
+}
+
+/// Over the lines of a group that belong together.
+fn head(text: &str) -> Line {
+    Line {
+        kind: "head",
+        ..line(text, vec![])
+    }
+}
+fn note(text: &str) -> Line {
+    Line {
+        kind: "note",
+        ..line(text, vec![])
+    }
+}
+fn block(label: &str, cells: Vec<SetCell>) -> Line {
+    Line {
+        kind: "block",
+        ..line(label, cells)
+    }
+}
+
+fn login_lines(a: &Around) -> Vec<Line> {
+    let signed_in = a.login.starts_with("認証済み");
+    let waits = a.login.starts_with("ログイン完了後");
+    // Where the cookies came from is told further down.
+    let state = if signed_in {
+        let who = a.login.split(" [").next().unwrap_or_default();
+        who.replacen("認証済み", "ログイン済み", 1)
+    } else if a.login.is_empty() {
+        "未ログイン".into()
+    } else {
+        a.login.clone()
+    };
+    let mut lines = vec![block(
+        "ログイン状態",
+        vec![SetCell {
+            hint: "ログアウト".into(),
+            ..cell("", if signed_in { "logout" } else { "" }, &state)
+        }],
+    )];
+    if !signed_in {
+        let mut ways = vec![chip("open-login", "ログイン", true)];
+        if waits {
+            ways.push(chip("sync-login", "Cookie を同期", false));
+        }
+        lines.push(line("YouTube Musicのライブラリや高評価を使えます", ways));
+    }
+    lines.push(line(
+        "ほかのログイン方法・詳しい情報",
+        vec![chip(
+            "login-more",
+            if a.login_more { "閉じる" } else { "表示" },
+            a.login_more,
+        )],
+    ));
+    if !a.login_more {
+        return lines;
+    }
+    let diagnosis = if a.diagnosis.is_empty() {
+        vec![cell("", "", "Cookie なし")]
+    } else {
+        a.diagnosis.iter().map(|d| cell("", "", d)).collect()
+    };
+    let mut window = vec![];
+    if signed_in {
+        window.push(chip("open-login", "ログイン画面を開く", false));
+    }
+    if !waits {
+        window.push(chip("sync-login", "Cookie を同期", false));
+    }
+    lines.extend([
+        head("ほかのログイン方法"),
+        line(
+            "ブラウザから自動読込",
+            vec![
+                select("browser", BROWSERS[a.browser], 148.),
+                chip("import-browser", "読込", false),
+            ],
+        ),
+        line(
+            "cookies.txt ファイル",
+            vec![
+                field(
+                    "pill",
+                    "cookie-file",
+                    &a.cookie_file,
+                    "/path/to/cookies.txt",
+                    false,
+                ),
+                chip("import-file", "読込", false),
+            ],
+        ),
+        line(
+            "Cookie ヘッダー貼付",
+            vec![
+                field(
+                    "pill",
+                    "cookie-header",
+                    "",
+                    "SAPISID=...; __Secure-1PSID=...",
+                    true,
+                ),
+                chip("import-header", "適用", false),
+            ],
+        ),
+    ]);
+    if !window.is_empty() {
+        lines.push(line(IN_APP, window));
+    }
+    lines.push(head("詳しい情報"));
+    if signed_in {
+        lines.push(block("認証状態", vec![cell("", "", &a.login)]));
+    }
+    lines.push(block("Cookie 診断 (値は非表示)", diagnosis));
+    lines
+}
+
+fn play_lines(st: &AppSettings) -> Vec<Line> {
+    vec![
+        head("続きと速さ"),
+        toggle(
+            "go-on",
+            "キューの最後で似た曲を続けて再生",
+            st.auto_continue,
+        ),
+        toggle("resume", "前回の再生状況を復元", st.resume_playback),
+        line(
+            "再生速度（既定）",
+            SPEEDS
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    chip(
+                        &format!("speed:{i}"),
+                        &format!("{v}x"),
+                        (st.playback_speed - v).abs() < 0.001,
+                    )
+                })
+                .collect(),
+        ),
+        head("曲のつなぎ"),
+        slider(
+            "cross",
+            "クロスフェード",
+            st.crossfade_secs as f32,
+            if st.crossfade_secs > 0 {
+                format!("{}秒", st.crossfade_secs)
+            } else {
+                "オフ".into()
+            },
+        ),
+        slider(
+            "fade",
+            "フェードイン",
+            st.fade_in_sec,
+            format!("{}秒", st.fade_in_sec),
+        ),
+        toggle("silence", "無音をスキップ", st.skip_silence),
+        head("ミュージックビデオ"),
+        toggle(
+            "songs-only",
+            "曲のみにする（ミュージックビデオを使わない）",
+            st.songs_only,
+        ),
+        line(
+            "最初に再生するもの",
+            vec![
+                chip("first:song", "曲", !st.video_first),
+                chip("first:video", "映像", st.video_first),
+            ],
+        ),
+        head("通知"),
+        toggle("toast", "曲切り替え通知", st.toast_enabled),
+        toggle("next-up", "次の曲を通知", st.notify_next_up),
+        toggle("os-note", "曲切り替え時にOS通知", st.notify_on_track_change),
+    ]
+}
+
+fn sound_lines(st: &AppSettings, a: &Around) -> Vec<Line> {
+    let mut device = select(
+        "device",
+        if st.audio_output_device.is_empty() {
+            "システム既定"
+        } else {
+            &st.audio_output_device
+        },
+        0.,
+    );
+    let missing = !st.audio_output_device.is_empty()
+        && !a.devices.is_empty()
+        && !a.devices.contains(&st.audio_output_device);
+    if missing {
+        device.text = format!("{}（未接続）", st.audio_output_device).into();
+    }
+    let codec = CODECS.iter().find(|c| c.0 == st.preferred_codec);
+    let mut lines = vec![
+        head("音質と音量"),
+        Line {
+            gap: 8.,
+            ..line(
+                "出力デバイス",
+                vec![device, cell("button", "devices", "更新")],
+            )
+        },
+        line(
+            "優先コーデック",
+            vec![select("codec", codec.map_or("", |c| c.1), 320.)],
+        ),
+        line("再生エンジン", vec![chip("", "Rust Native", true)]),
+        toggle(
+            "loudness",
+            "音量を均一化（ラウドネス正規化）",
+            st.loudness_normalize,
+        ),
+        toggle("limiter", "リミッター", st.limiter_enabled),
+        head("イコライザー"),
         toggle("eq", "イコライザー", st.eq_enabled),
         line(
             "プリセット",
@@ -219,53 +443,128 @@ fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
         .iter()
         .enumerate()
     {
-        audio.push(slider(
+        lines.push(slider(
             &format!("eq-gain:{i}"),
             f,
             st.eq_gains_db[i],
             format!("{} dB", st.eq_gains_db[i]),
         ));
     }
-    audio.extend([
+    lines.push(slider(
+        "preamp",
+        "プリエンプ",
+        st.preamp_db,
+        format!("{} dB", st.preamp_db),
+    ));
+    lines
+}
+
+fn look_lines(st: &AppSettings) -> Vec<Line> {
+    let theme = |m: ThemeMode, i: usize, t: &str| chip(&format!("theme:{i}"), t, st.theme == m);
+    let opacity = (st.window_opacity * 100.).round();
+    vec![
+        head("色"),
+        line(
+            "テーマ",
+            vec![
+                theme(ThemeMode::Dark, 0, "ダーク"),
+                theme(ThemeMode::Light, 1, "ライト"),
+                theme(ThemeMode::System, 2, "自動（OS連動）"),
+            ],
+        ),
+        line(
+            "アクセントカラー（手動）",
+            vec![
+                SetCell {
+                    color: paint(hex(&st.accent_color).unwrap_or(ACCENT)),
+                    ..cell("color", "accent", "")
+                },
+                chip("accent-auto", "自動に戻す", false),
+            ],
+        ),
+        head("透過・ぼかし・動き"),
         slider(
-            "preamp",
-            "プリエンプ",
-            st.preamp_db,
-            format!("{} dB", st.preamp_db),
-        ),
-        toggle("limiter", "リミッター", st.limiter_enabled),
-        toggle(
-            "loudness",
-            "音量を均一化（ラウドネス正規化）",
-            st.loudness_normalize,
-        ),
-        toggle("silence", "無音をスキップ", st.skip_silence),
-        toggle(
-            "go-on",
-            "キューの最後で似た曲を続けて再生",
-            st.auto_continue,
-        ),
-        slider(
-            "fade",
-            "フェードイン",
-            st.fade_in_sec,
-            format!("{}秒", st.fade_in_sec),
-        ),
-        slider(
-            "cross",
-            "クロスフェード",
-            st.crossfade_secs as f32,
-            if st.crossfade_secs > 0 {
-                format!("{}秒", st.crossfade_secs)
+            "opacity",
+            "ウィンドウの不透明度（透過）",
+            opacity,
+            if opacity >= 100. {
+                "100%（不透明）".into()
             } else {
-                "オフ".into()
+                format!("{opacity}%")
             },
         ),
-    ]);
+        slider(
+            "blur",
+            "ぼかしの強さ",
+            st.blur_strength as f32,
+            if st.blur_strength == 0 {
+                "なし".into()
+            } else {
+                format!("{}%", st.blur_strength)
+            },
+        ),
+        slider(
+            "blur-opacity",
+            "ぼかしの不透明度",
+            st.blur_opacity as f32,
+            if st.blur_opacity == 0 {
+                "透明".into()
+            } else {
+                format!("{}%", st.blur_opacity)
+            },
+        ),
+        toggle("still", "視差を減らす", st.reduce_motion),
+        head("起動とサイドバー"),
+        line(
+            "起動時の画面",
+            vec![
+                chip("start:home", "ホーム", st.start_view != "player"),
+                chip("start:player", "プレイヤー", st.start_view == "player"),
+            ],
+        ),
+        toggle("splash", "スプラッシュアニメーションを表示", st.show_splash),
+        toggle("moon", "月齢表示（サイドバー）", st.show_moon_phase),
+    ]
+}
+
+fn player_lines(st: &AppSettings) -> Vec<Line> {
+    vec![
+        head("歌詞"),
+        slider(
+            "lyrics-size",
+            "歌詞のフォントサイズ",
+            st.lyrics_font_size as f32,
+            format!("{}px", st.lyrics_font_size),
+        ),
+        toggle(
+            "follow",
+            "歌詞を自動で追従スクロール",
+            st.lyrics_auto_scroll,
+        ),
+        head("再生画面"),
+        toggle(
+            "clock",
+            "時計表示（拡大プレイヤー／シアター）",
+            st.show_ambient_clock,
+        ),
+        toggle(
+            "expand",
+            "拡大プレイヤーの操作を三点メニューに畳まない",
+            st.expand_player_actions,
+        ),
+        toggle(
+            "unofficial",
+            "「Unofficial client」表記",
+            st.show_unofficial_note,
+        ),
+    ]
+}
+
+fn viz_lines(st: &AppSettings) -> Vec<Line> {
     let colour = |m: VizColorMode, i: usize, t: &str| {
         chip(&format!("viz-color:{i}"), t, st.viz_color_mode == m)
     };
-    let look = vec![
+    vec![
         toggle("viz", "ビジュアライザー", st.visualizer_enabled),
         line(
             "プリセット",
@@ -347,61 +646,62 @@ fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
                 })
                 .collect(),
         ),
-    ];
-    let theme = |m: ThemeMode, i: usize, t: &str| chip(&format!("theme:{i}"), t, st.theme == m);
-    let opacity = (st.window_opacity * 100.).round();
-    let mut device = select(
-        "device",
-        if st.audio_output_device.is_empty() {
-            "システム既定"
-        } else {
-            &st.audio_output_device
-        },
-        0.,
-    );
-    device.w = 0.;
-    let missing = !st.audio_output_device.is_empty()
-        && !a.devices.is_empty()
-        && !a.devices.contains(&st.audio_output_device);
-    if missing {
-        device.text = format!("{}（未接続）", st.audio_output_device).into();
-    }
-    let general = vec![
-        toggle("toast", "曲切り替え通知", st.toast_enabled),
-        toggle("next-up", "次の曲を通知", st.notify_next_up),
-        line("起動時の画面", vec![chip("start:home", "ホーム", st.start_view != "player"), chip("start:player", "プレイヤー", st.start_view == "player")]),
-        toggle("songs-only", "曲のみにする（ミュージックビデオを使わない）", st.songs_only),
-        line("最初に再生するもの", vec![chip("first:song", "曲", !st.video_first), chip("first:video", "映像", st.video_first)]),
-        toggle("splash", "スプラッシュアニメーションを表示", st.show_splash),
-        line("テーマ", vec![theme(ThemeMode::Dark, 0, "ダーク"), theme(ThemeMode::Light, 1, "ライト"), theme(ThemeMode::System, 2, "自動（OS連動）")]),
-        slider("opacity", "ウィンドウの不透明度（透過）", opacity, if opacity >= 100. { "100%（不透明）".into() } else { format!("{opacity}%") }),
-        toggle("still", "視差を減らす", st.reduce_motion),
-        slider("blur", "ぼかしの強さ", st.blur_strength as f32, if st.blur_strength == 0 { "なし".into() } else { format!("{}%", st.blur_strength) }),
-        slider("blur-opacity", "ぼかしの不透明度", st.blur_opacity as f32, if st.blur_opacity == 0 { "透明".into() } else { format!("{}%", st.blur_opacity) }),
-        toggle("flat", "軽量モード（ゲーム・省電力向け）", st.lightweight_mode),
-        Line { kind: "note", ..line("ぼかし効果・背景演出・ビジュアライザーをオフにして描画負荷を大幅に下げます。ゲーム中など描画が重いときに有効にしてください。", vec![]) },
-        line("再生速度（既定）", SPEEDS.iter().enumerate().map(|(i, v)| chip(&format!("speed:{i}"), &format!("{v}x"), (st.playback_speed - v).abs() < 0.001)).collect()),
-        line("再生エンジン", vec![chip("", "Rust Native", true)]),
-        line("優先コーデック", vec![select("codec", CODECS.iter().find(|c| c.0 == st.preferred_codec).map_or("", |c| c.1), 320.)]),
-        toggle("os-note", "曲切り替え時にOS通知", st.notify_on_track_change),
-        toggle("media-keys", "メディアキー（アプリ外でも有効）", st.media_keys),
-        toggle("tray", "システムトレイにアイコンを表示", st.show_tray_icon),
-        toggle("into-tray", "ウィンドウを閉じたときにトレイに格納", st.close_to_tray),
-        Line { gap: 8., ..line("出力デバイス", vec![device, cell("button", "devices", "更新")]) },
-        toggle("unofficial", "「Unofficial client」表記", st.show_unofficial_note),
-        toggle("clock", "時計表示（拡大プレイヤー／シアター）", st.show_ambient_clock),
-        toggle("expand", "拡大プレイヤーの操作を三点メニューに畳まない", st.expand_player_actions),
-        toggle("moon", "月齢表示（サイドバー）", st.show_moon_phase),
-        toggle("api", "APIサーバー（127.0.0.1 / Pear互換 /api/v1）", st.api_enabled),
-        line("APIポート", vec![select("api-port", &port_label(st.api_port), 320.)]),
-        line("APIトークン（任意）", vec![field("field", "api-token", &st.api_token, "空欄で認証なし（Pear互換）", true)]),
-        line("キーボードショートカット", vec![chip("keys", "一覧を表示", false)]),
-        toggle("follow", "歌詞を自動で追従スクロール", st.lyrics_auto_scroll),
-        slider("lyrics-size", "歌詞のフォントサイズ", st.lyrics_font_size as f32, format!("{}px", st.lyrics_font_size)),
-        line("アクセントカラー（手動）", vec![SetCell { color: paint(hex(&st.accent_color).unwrap_or(ACCENT)), ..cell("color", "accent", "") }, chip("accent-auto", "自動に戻す", false)]),
-        line("ダウンロード先", vec![cell("text", "", if st.download_dir.is_empty() { "ミュージック / LunarMusic（既定）" } else { &st.download_dir }), chip("download-dir", "フォルダを選択", false)]),
-    ];
-    let cache = vec![
+    ]
+}
+
+fn use_lines(st: &AppSettings, a: &Around) -> Vec<Line> {
+    vec![
+        head("キー操作"),
+        toggle(
+            "media-keys",
+            "メディアキー（アプリ外でも有効）",
+            st.media_keys,
+        ),
+        line(
+            "キーボードショートカット",
+            vec![chip("keys", "一覧を表示", false)],
+        ),
+        head("自動起動とトレイ"),
+        toggle("autostart", "PCの起動時に自動で起動", a.autostart),
+        toggle(
+            "tray",
+            "システムトレイにアイコンを表示",
+            st.show_tray_icon,
+        ),
+        toggle(
+            "into-tray",
+            "ウィンドウを閉じたときにトレイに格納",
+            st.close_to_tray,
+        ),
+        head("軽さ"),
+        toggle(
+            "flat",
+            "軽量モード（ゲーム・省電力向け）",
+            st.lightweight_mode,
+        ),
+        note("ぼかし効果・背景演出・ビジュアライザーをオフにして描画負荷を大幅に下げます。ゲーム中など描画が重いときに有効にしてください。"),
+    ]
+}
+
+fn kept_lines(st: &AppSettings, a: &Around) -> Vec<Line> {
+    vec![
+        head("ダウンロード"),
+        line(
+            "ダウンロード先",
+            vec![
+                cell(
+                    "text",
+                    "",
+                    if st.download_dir.is_empty() {
+                        "ミュージック / LunarMusic（既定）"
+                    } else {
+                        &st.download_dir
+                    },
+                ),
+                chip("download-dir", "フォルダを選択", false),
+            ],
+        ),
+        head("音声キャッシュ"),
         line(
             "キャッシュ使用量",
             vec![cell(
@@ -426,28 +726,109 @@ fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
             "音声キャッシュ",
             vec![cell("button", "cache-clear", "キャッシュをクリア")],
         ),
-        Line {
-            gap: 8.,
-            ..line(
-                "設定のバックアップ（JSON）",
-                vec![
-                    cell("button", "export", "設定をエクスポート"),
-                    cell("button", "import", "設定をインポート"),
-                ],
-            )
-        },
-    ];
-    let block = |label: &str, texts: Vec<SetCell>| Line {
-        kind: "block",
-        ..line(label, texts)
-    };
-    let privacy = vec![
+    ]
+}
+
+fn private_lines(st: &AppSettings) -> Vec<Line> {
+    vec![
         toggle(
             "history",
             "再生をYouTube Music履歴に記録",
             st.ytm_history_sync,
         ),
-        toggle("resume", "前回の再生状況を復元", st.resume_playback),
+        toggle("searches", "検索履歴を保存", st.record_search_history),
+        toggle(
+            "recent-plays",
+            "検索候補に最近再生した曲を表示",
+            st.show_recent_plays,
+        ),
+    ]
+}
+
+fn outside_lines(st: &AppSettings, a: &Around) -> Vec<Line> {
+    let connected = !st.lastfm_session_key.is_empty();
+    let words = match (connected, a.lastfm.is_empty(), a.lastfm_waits) {
+        (true, ..) if st.lastfm_username.is_empty() => "接続済み".to_string(),
+        (true, ..) => format!("接続済み: {}", st.lastfm_username),
+        (_, false, _) => a.lastfm.clone(),
+        (_, _, true) => "ブラウザで承認後「認証を完了」を押してください".into(),
+        _ => "未接続".into(),
+    };
+    let mut lastfm = vec![cell(
+        if connected || words == "未接続" {
+            "value"
+        } else {
+            "text"
+        },
+        "",
+        &words,
+    )];
+    if connected {
+        lastfm.push(chip("lastfm-leave", "切断", false));
+    } else {
+        lastfm.push(chip("lastfm-start", "認証を開始", false));
+        if a.lastfm_waits {
+            lastfm.push(chip("lastfm-finish", "認証を完了", true));
+        }
+    }
+    vec![
+        Line {
+            kind: "hint",
+            ..line(
+                "各機能を有効にした場合のみ外部サーバーと通信します（初期値はすべてオフ）。",
+                vec![],
+            )
+        },
+        head("SponsorBlock"),
+        toggle(
+            "sponsor",
+            "SponsorBlock（非音楽・スポンサー区間を自動スキップ）",
+            st.sponsor_block_enabled,
+        ),
+        Line {
+            gap: 0.,
+            ..line(
+                "スキップ対象カテゴリ",
+                SEGMENTS
+                    .iter()
+                    .map(|c| {
+                        chip(
+                            &format!("segment:{}", c.0),
+                            c.1,
+                            st.sponsor_block_categories.iter().any(|s| s == c.0),
+                        )
+                    })
+                    .collect(),
+            )
+        },
+        head("Last.fm"),
+        toggle(
+            "lastfm",
+            "Last.fm Scrobbler（再生履歴をLast.fmへ送信）",
+            st.lastfm_enabled,
+        ),
+        line(
+            "Last.fm API Key",
+            vec![field(
+                "field",
+                "lastfm-key",
+                &st.lastfm_api_key,
+                "Last.fm API Key",
+                false,
+            )],
+        ),
+        line(
+            "Last.fm Shared Secret",
+            vec![field(
+                "field",
+                "lastfm-secret",
+                &st.lastfm_api_secret,
+                "Shared Secret",
+                true,
+            )],
+        ),
+        line("Last.fm アカウント連携", lastfm),
+        head("Discord"),
         toggle("discord", "Discordのステータスに表示", st.discord_presence),
         line(
             "Discord Client ID",
@@ -493,38 +874,30 @@ fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
             "Discordに「YouTube Musicで聴く」ボタンを表示",
             st.discord_show_buttons,
         ),
-        toggle("searches", "検索履歴を保存", st.record_search_history),
+        head("ほかのアプリからの操作"),
         toggle(
-            "recent-plays",
-            "検索候補に最近再生した曲を表示",
-            st.show_recent_plays,
+            "api",
+            "APIサーバー（127.0.0.1 / Pear互換 /api/v1）",
+            st.api_enabled,
         ),
-    ];
-    let connected = !st.lastfm_session_key.is_empty();
-    let words = match (connected, a.lastfm.is_empty(), a.lastfm_waits) {
-        (true, ..) if st.lastfm_username.is_empty() => "接続済み".to_string(),
-        (true, ..) => format!("接続済み: {}", st.lastfm_username),
-        (_, false, _) => a.lastfm.clone(),
-        (_, _, true) => "ブラウザで承認後「認証を完了」を押してください".into(),
-        _ => "未接続".into(),
-    };
-    let mut lastfm = vec![cell(
-        if connected || words == "未接続" {
-            "value"
-        } else {
-            "text"
-        },
-        "",
-        &words,
-    )];
-    if connected {
-        lastfm.push(chip("lastfm-leave", "切断", false));
-    } else {
-        lastfm.push(chip("lastfm-start", "認証を開始", false));
-        if a.lastfm_waits {
-            lastfm.push(chip("lastfm-finish", "認証を完了", true));
-        }
-    }
+        line(
+            "APIポート",
+            vec![select("api-port", &port_label(st.api_port), 320.)],
+        ),
+        line(
+            "APIトークン（任意）",
+            vec![field(
+                "field",
+                "api-token",
+                &st.api_token,
+                "空欄で認証なし（Pear互換）",
+                true,
+            )],
+        ),
+    ]
+}
+
+fn about_lines(st: &AppSettings, a: &Around) -> Vec<Line> {
     let (words, fetch) = crate::outside::update_words(&a.update);
     let mut update_line = vec![
         cell(
@@ -540,7 +913,8 @@ fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
     ];
     match a.update.as_ref().map(|u| u.status) {
         Some(UpdateStatus::Available) if crate::update::possible() => {
-            update_line.push(chip("update-get", "更新をダウンロード", true))
+            update_line.push(chip("update-get", "更新をダウンロード", true));
+            update_line.push(chip("update-open", "変更点を見る", false));
         }
         Some(UpdateStatus::Downloaded) => {
             update_line.push(chip("update-restart", "再起動してインストール", true))
@@ -548,63 +922,8 @@ fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
         _ if fetch => update_line.push(chip("update-open", "GitHub Releases を開く", false)),
         _ => {}
     }
-    let outside = vec![
-        Line {
-            kind: "hint",
-            ..line(
-                "各機能を有効にした場合のみ外部サーバーと通信します（初期値はすべてオフ）。",
-                vec![],
-            )
-        },
-        toggle(
-            "sponsor",
-            "SponsorBlock（非音楽・スポンサー区間を自動スキップ）",
-            st.sponsor_block_enabled,
-        ),
-        Line {
-            gap: 0.,
-            ..line(
-                "スキップ対象カテゴリ",
-                SEGMENTS
-                    .iter()
-                    .map(|c| {
-                        chip(
-                            &format!("segment:{}", c.0),
-                            c.1,
-                            st.sponsor_block_categories.iter().any(|s| s == c.0),
-                        )
-                    })
-                    .collect(),
-            )
-        },
-        toggle(
-            "lastfm",
-            "Last.fm Scrobbler（再生履歴をLast.fmへ送信）",
-            st.lastfm_enabled,
-        ),
-        line(
-            "Last.fm API Key",
-            vec![field(
-                "field",
-                "lastfm-key",
-                &st.lastfm_api_key,
-                "Last.fm API Key",
-                false,
-            )],
-        ),
-        line(
-            "Last.fm Shared Secret",
-            vec![field(
-                "field",
-                "lastfm-secret",
-                &st.lastfm_api_secret,
-                "Shared Secret",
-                true,
-            )],
-        ),
-        line("Last.fm アカウント連携", lastfm),
-    ];
-    let mut update = vec![
+    let mut lines = vec![
+        head("バージョンと更新"),
         line(
             "現在のバージョン",
             vec![cell("value", "", &format!("v{}", crate::outside::VERSION))],
@@ -612,81 +931,23 @@ fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
         toggle("auto-update", "更新を自動確認", st.auto_check_updates),
         line("アップデート確認", update_line),
     ];
-    // Always there, since lines are not added to a page that is open.
     if let Some(steps) = crate::update::by_hand() {
-        update.push(Line {
-            kind: "hint",
-            ..line(steps, vec![])
-        });
+        lines.push(note(steps));
     }
-    let signed_in = a.login.starts_with("認証済み");
-    let diagnosis = if a.diagnosis.is_empty() {
-        vec!["Cookie なし".to_string()]
-    } else {
-        a.diagnosis.clone()
-    };
-    let auth = vec![
-        block(
-            "認証状態",
-            vec![SetCell {
-                hint: "ログアウト".into(),
-                ..cell(
-                    "",
-                    if signed_in { "logout" } else { "" },
-                    if a.login.is_empty() {
-                        "未ログイン (ゲストモード)"
-                    } else {
-                        &a.login
-                    },
-                )
-            }],
-        ),
-        block(
-            "Cookie 診断 (値は非表示)",
-            diagnosis.iter().map(|d| cell("", "", d)).collect(),
-        ),
-        line(
-            "1. ブラウザから自動読込",
-            vec![
-                select("browser", BROWSERS[a.browser], 148.),
-                chip("import-browser", "読込", true),
-            ],
-        ),
-        line(
-            "2a. cookies.txt ファイル",
-            vec![
-                field(
-                    "pill",
-                    "cookie-file",
-                    &a.cookie_file,
-                    "/path/to/cookies.txt",
-                    false,
-                ),
-                chip("import-file", "読込", false),
-            ],
-        ),
-        line(
-            "2b. Cookie ヘッダー貼付",
-            vec![
-                field(
-                    "pill",
-                    "cookie-header",
-                    "",
-                    "SAPISID=...; __Secure-1PSID=...",
-                    true,
-                ),
-                chip("import-header", "適用", false),
-            ],
-        ),
-        line(
-            IN_APP,
-            vec![
-                chip("open-login", "ログイン画面を開く", true),
-                chip("sync-login", "Cookie を同期", false),
-            ],
-        ),
-    ];
-    let license = vec![
+    lines.extend([
+        head("設定のバックアップ"),
+        Line {
+            gap: 8.,
+            ..line(
+                "設定のバックアップ（JSON）",
+                vec![
+                    cell("button", "export", "設定をエクスポート"),
+                    cell("button", "import", "設定をインポート"),
+                ],
+            )
+        },
+        head("ライセンス"),
+        note("YouTube Musicの非公式クライアントです。GoogleおよびYouTubeとは関係ありません。"),
         Line {
             gap: 6.,
             ..line(
@@ -705,21 +966,64 @@ fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
                 vec![],
             )
         },
-    ];
+    ]);
+    lines
+}
+
+fn page(st: &AppSettings, a: &Around) -> Vec<Group> {
+    let group = |title, note, lines| Group { title, note, lines };
     let mut all = vec![
-        ("オーディオ", audio),
-        ("ビジュアライザー", look),
-        ("一般", general),
-        ("音声キャッシュ・設定バックアップ", cache),
-        ("履歴・プライバシー", privacy),
-        ("外部連携（オプトイン）", outside),
-        ("アップデート", update),
-        ("YouTube Music 認証 (3段ハイブリッド)", auth),
-        ("ライセンス", license),
+        group(
+            "YouTube Music ログイン",
+            "ライブラリ、高評価、おすすめ",
+            login_lines(a),
+        ),
+        group(
+            "再生",
+            "続けて再生、曲のつなぎ、速度、ミュージックビデオ、通知",
+            play_lines(st),
+        ),
+        group(
+            "音質・イコライザー",
+            "出力デバイス、コーデック、音量、イコライザー",
+            sound_lines(st, a),
+        ),
+        group(
+            "見た目",
+            "テーマ、色、透過、ぼかし、起動画面",
+            look_lines(st),
+        ),
+        group(
+            "再生画面・歌詞",
+            "歌詞の大きさ、時計、ボタンの並び、表記",
+            player_lines(st),
+        ),
+        group("ビジュアライザー", "形、色、動き", viz_lines(st)),
+        group(
+            "操作・動作",
+            "メディアキー、ショートカット、自動起動、トレイ、軽量モード",
+            use_lines(st, a),
+        ),
+        group(
+            "ダウンロード・キャッシュ",
+            "保存先、使っている容量",
+            kept_lines(st, a),
+        ),
+        group("履歴・プライバシー", "再生と検索の記録", private_lines(st)),
+        group(
+            "外部連携（オプトイン）",
+            "SponsorBlock、Last.fm、Discord、APIサーバー",
+            outside_lines(st, a),
+        ),
+        group(
+            "このアプリについて",
+            "バージョン、更新、設定のバックアップ、ライセンス",
+            about_lines(st, a),
+        ),
     ];
     let (id, words, failed) = &a.note;
     if !words.is_empty() {
-        for l in all.iter_mut().flat_map(|g| &mut g.1) {
+        for l in all.iter_mut().flat_map(|g| &mut g.lines) {
             if l.cells.iter().any(|c| c.id == id.as_str()) {
                 l.cells.push(SetCell {
                     on: *failed,
@@ -764,21 +1068,34 @@ impl App {
             gap: l.gap,
             cells: model(l.cells),
         };
+        let whole = |g: Group| SetGroup {
+            title: g.title.into(),
+            note: g.note.into(),
+            lines: ModelRc::new(VecModel::from(
+                g.lines.into_iter().map(made).collect::<Vec<_>>(),
+            )),
+        };
         if self.set_groups.row_count() != groups.len() {
-            let all = groups.into_iter().map(|(title, lines)| SetGroup {
-                title: title.into(),
-                lines: ModelRc::new(VecModel::from(
-                    lines.into_iter().map(made).collect::<Vec<_>>(),
-                )),
-            });
+            let all = groups.into_iter().map(whole);
             self.set_groups.set_vec(all.collect::<Vec<_>>());
             return;
         }
-        for (g, (_, lines)) in groups.into_iter().enumerate() {
+        for (g, new) in groups.into_iter().enumerate() {
             let Some(old) = self.set_groups.row_data(g) else {
                 continue;
             };
-            for (i, l) in lines.into_iter().enumerate() {
+            // Lines came or went, such as the other ways to sign in.
+            let same = old.lines.row_count() == new.lines.len()
+                && old
+                    .lines
+                    .iter()
+                    .zip(&new.lines)
+                    .all(|(a, b)| a.label == b.label);
+            if !same {
+                self.set_groups.set_row_data(g, whole(new));
+                continue;
+            }
+            for (i, l) in new.lines.into_iter().enumerate() {
                 let Some(have) = old.lines.row_data(i) else {
                     continue;
                 };
@@ -798,6 +1115,7 @@ impl App {
     pub fn show_settings(self: &Rc<Self>) {
         self.s().set_page_title("設定".into());
         self.s().set_page_loading(false);
+        self.around.borrow_mut().autostart = crate::autostart::is_on();
         self.sync_settings();
         self.count_cache();
         self.find_devices();
@@ -1074,6 +1392,14 @@ impl App {
             "os-note" => self.change(|s| s.notify_on_track_change ^= true),
             "media-keys" => self.change(|s| s.media_keys ^= true),
             "tray" => self.change(|s| s.show_tray_icon ^= true),
+            "autostart" => {
+                let done = crate::autostart::set(!self.around.borrow().autostart);
+                self.around.borrow_mut().autostart = crate::autostart::is_on();
+                match done {
+                    Ok(()) => self.sync_settings(),
+                    Err(e) => self.set_note(id, &format!("変更できませんでした: {e}"), true),
+                }
+            }
             "into-tray" => self.change(|s| s.close_to_tray ^= true),
             "moon" => {
                 self.show_moon();
@@ -1117,6 +1443,10 @@ impl App {
             "expand" => self.change(|s| s.expand_player_actions ^= true),
             "download-dir" => self.pick_download_dir(),
             "open-login" => self.open_login(),
+            "login-more" => {
+                self.around.borrow_mut().login_more ^= true;
+                self.sync_settings();
+            }
             "sync-login" => self.sync_window(),
             "logout" => self.logout(),
             _ => {}
@@ -1131,7 +1461,7 @@ impl App {
             let model = page(&self.set.borrow(), &self.around.borrow());
             let now = model
                 .iter()
-                .flat_map(|g| &g.1)
+                .flat_map(|g| &g.lines)
                 .flat_map(|l| &l.cells)
                 .find(|c| c.id == id)
                 .map(|c| c.at);
@@ -1654,24 +1984,36 @@ mod tests {
 
     #[test]
     fn every_setting_has_its_own_name() {
-        let all = page(&AppSettings::default(), &Around::default());
-        let mut ids: Vec<String> = all
-            .iter()
-            .flat_map(|g| &g.1)
-            .flat_map(|l| &l.cells)
-            .filter(|c| !c.id.is_empty())
-            .map(|c| c.id.to_string())
-            .collect();
-        let n = ids.len();
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), n);
-        // Whatever can be pressed has a name to answer to.
-        assert!(all
-            .iter()
-            .flat_map(|g| &g.1)
-            .flat_map(|l| &l.cells)
-            .all(|c| c.kind != "chip" || !c.id.is_empty() || c.on));
+        for (login, login_more) in [
+            ("", false),
+            ("", true),
+            ("認証済み (x) [a]", true),
+            ("ログイン完了後", true),
+        ] {
+            let around = Around {
+                login: login.into(),
+                login_more,
+                ..Default::default()
+            };
+            let all = page(&AppSettings::default(), &around);
+            let mut ids: Vec<String> = all
+                .iter()
+                .flat_map(|g| &g.lines)
+                .flat_map(|l| &l.cells)
+                .filter(|c| !c.id.is_empty())
+                .map(|c| c.id.to_string())
+                .collect();
+            let n = ids.len();
+            ids.sort();
+            ids.dedup();
+            assert_eq!(ids.len(), n);
+            // Whatever can be pressed has a name to answer to.
+            assert!(all
+                .iter()
+                .flat_map(|g| &g.lines)
+                .flat_map(|l| &l.cells)
+                .all(|c| c.kind != "chip" || !c.id.is_empty() || c.on));
+        }
     }
 
     #[test]
@@ -1679,7 +2021,7 @@ mod tests {
         let all = page(&AppSettings::default(), &Around::default());
         let at = |id: &str| {
             all.iter()
-                .flat_map(|g| &g.1)
+                .flat_map(|g| &g.lines)
                 .flat_map(|l| &l.cells)
                 .find(|c| c.id == id)
                 .unwrap()

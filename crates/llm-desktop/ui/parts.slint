@@ -38,7 +38,7 @@ export struct Hit { title: string, artist: string, facts: string, near: bool, fi
 // A setting: a line with a name and what it can be set with.
 export struct SetCell { kind: string, id: string, text: string, hint: string, on: bool, at: float, w: length, wmin: length, color: color }
 export struct SetLine { kind: string, label: string, gap: length, cells: [SetCell] }
-export struct SetGroup { title: string, lines: [SetLine] }
+export struct SetGroup { title: string, note: string, lines: [SetLine] }
 export struct StatTile { label: string, value: string, sub: string }
 export struct StatBar { label: string, tip: string, share: float, peak: bool }
 export struct StatRank { title: string, sub: string, mark: string, plays: string, secs: string, share: float, img: image, ready: bool }
