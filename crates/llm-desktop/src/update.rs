@@ -51,6 +51,25 @@ pub fn possible() -> bool {
     way().is_some()
 }
 
+/// What to do by hand where this copy cannot replace itself.
+pub fn by_hand() -> Option<&'static str> {
+    if possible() {
+        return None;
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    Some(steps(std::env::consts::OS, &exe))
+}
+
+fn steps(os: &str, exe: &Path) -> &'static str {
+    match os {
+        "windows" => "ポータブル版は自動で更新できません。GitHub Releases から新しい portable.zip をダウンロードし、中身を今のフォルダーと入れ替えてください。設定とログインは残ります。",
+        "macos" => "この起動方法では自動で更新できません。GitHub Releases から新しい .dmg をダウンロードし、アプリを「アプリケーション」に入れてください。設定とログインは残ります。",
+        // Where the .deb puts it.
+        _ if exe.starts_with("/usr/bin") => ".deb で入れた版は自動で更新できません。GitHub Releases から新しい .deb をダウンロードし、入れ直してください。設定とログインは残ります。",
+        _ => "この起動方法では自動で更新できません。GitHub Releases の AppImage から起動すると、次からアプリの中で更新できます。設定とログインは残ります。",
+    }
+}
+
 fn platform() -> &'static str {
     match (cfg!(windows), cfg!(target_os = "macos")) {
         (true, _) => "windows-x86_64",
@@ -301,7 +320,11 @@ impl App {
             match state {
                 Some(s) if s.status == UpdateStatus::Available => me.toast(
                     &format!("新しいバージョン v{} が利用可能です", s.available_version),
-                    "設定の「アップデート」から更新できます",
+                    if possible() {
+                        "設定の「アップデート」から更新できます"
+                    } else {
+                        "更新の手順は設定の「アップデート」にあります"
+                    },
                     "",
                 ),
                 Some(s) if s.status == UpdateStatus::Checking && tries > 0 => {
@@ -342,6 +365,14 @@ mod tests {
             "0.3.0"
         )
         .is_none());
+    }
+
+    #[test]
+    fn each_way_of_installing_has_its_steps() {
+        assert!(steps("linux", "/usr/bin/lunar-light-music-tauri".as_ref()).contains(".deb を"));
+        assert!(steps("linux", "/home/a/lunar".as_ref()).contains("AppImage"));
+        assert!(steps("windows", "C:\\a\\lunar.exe".as_ref()).contains("portable.zip"));
+        assert!(steps("macos", "/a/lunar".as_ref()).contains(".dmg"));
     }
 
     #[cfg(unix)]

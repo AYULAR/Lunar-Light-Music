@@ -604,7 +604,7 @@ fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
         ),
         line("Last.fm アカウント連携", lastfm),
     ];
-    let update = vec![
+    let mut update = vec![
         line(
             "現在のバージョン",
             vec![cell("value", "", &format!("v{}", crate::outside::VERSION))],
@@ -612,6 +612,13 @@ fn page(st: &AppSettings, a: &Around) -> Vec<(&'static str, Vec<Line>)> {
         toggle("auto-update", "更新を自動確認", st.auto_check_updates),
         line("アップデート確認", update_line),
     ];
+    // Always there, since lines are not added to a page that is open.
+    if let Some(steps) = crate::update::by_hand() {
+        update.push(Line {
+            kind: "hint",
+            ..line(steps, vec![])
+        });
+    }
     let signed_in = a.login.starts_with("認証済み");
     let diagnosis = if a.diagnosis.is_empty() {
         vec!["Cookie なし".to_string()]
