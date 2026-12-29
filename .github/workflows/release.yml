@@ -184,8 +184,9 @@ jobs:
           if [ "$RUNNER_OS" = "Linux" ]; then
             # Packed again smaller, and so signed again.
             for APP in ../../target/release/bundle/appimage/*.AppImage; do
-              ../../packaging/appimage.sh "$APP"
-              if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+              if ! ../../packaging/appimage.sh "$APP"; then
+                echo "warning: $APP stays as the bundler made it"
+              elif [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
                 rm -f "$APP.sig"
                 cargo tauri signer sign "$APP"
               fi

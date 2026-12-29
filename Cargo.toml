@@ -38,10 +38,41 @@ md-5 = "0.10"
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "windows-native", "apple-native"] }
 
 [profile.release]
-opt-level = 3
-lto = "thin"
+# Small, but for the parts below, where the time goes: that is as fast as all of it at 3.
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
 strip = true
+
+[profile.release.package]
+llm-desktop.opt-level = 3
+llm-audio.opt-level = 3
+llm-core.opt-level = 3
+rustfft.opt-level = 3
+rubato.opt-level = 3
+realfft.opt-level = 3
+ringbuf.opt-level = 3
+cpal.opt-level = 3
+opus.opt-level = 3
+symphonia.opt-level = 3
+symphonia-core.opt-level = 3
+symphonia-codec-aac.opt-level = 3
+symphonia-format-mkv.opt-level = 3
+symphonia-format-isomp4.opt-level = 3
+symphonia-metadata.opt-level = 3
+symphonia-utils-xiph.opt-level = 3
+image.opt-level = 3
+image-webp.opt-level = 3
+zune-jpeg.opt-level = 3
+zune-core.opt-level = 3
+png.opt-level = 3
+fdeflate.opt-level = 3
+miniz_oxide.opt-level = 3
+femtovg.opt-level = 3
+swash.opt-level = 3
+zeno.opt-level = 3
+skrifa.opt-level = 3
+memchr.opt-level = 3
 
 # For trying things out: only the workspace is built with less care.
 [profile.quick]
@@ -51,3 +82,8 @@ opt-level = 1
 codegen-units = 16
 incremental = true
 strip = false
+
+[profile.quick.package]
+llm-desktop.opt-level = 1
+llm-audio.opt-level = 1
+llm-core.opt-level = 1
