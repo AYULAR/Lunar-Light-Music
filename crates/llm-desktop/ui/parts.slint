@@ -487,7 +487,8 @@ export component Enter inherits Rectangle {
     animate t { duration: root.here ? root.time : 0ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     out property <length> dy: (1 - t) * rise;
     opacity: t;
-    Timer { interval: max(root.wait, 1ms); running: !root.here && !root.skip; triggered => { root.here = true; } }
+    // Read first: a value nobody has asked for yet, as after a key, would start at its end.
+    Timer { interval: max(root.wait, 1ms); running: !root.here && !root.skip; triggered => { root.here = root.t >= 0; } }
     @children
 }
 

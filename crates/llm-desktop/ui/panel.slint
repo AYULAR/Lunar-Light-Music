@@ -269,7 +269,8 @@ export component SidePanel inherits Rectangle {
     property <bool> here;
     property <float> t: here && !S.panel-closing ? 1 : 0;
     animate t { duration: S.panel-closing ? 140ms : 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-    Timer { interval: 1ms; running: !root.here; triggered => { root.here = true; } }
+    // Read first: a value nobody has asked for yet, as after a key, would start at its end.
+    Timer { interval: 1ms; running: !root.here; triggered => { root.here = root.t >= 0; } }
     opacity: t;
     in property <int> show-now-turn;
     changed show-now-turn => { queue-now-timer.running = true; }
