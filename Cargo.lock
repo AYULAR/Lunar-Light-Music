@@ -4554,6 +4554,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lunar-together"
+version = "0.5.0"
+dependencies = [
+ "llm-core",
+ "lunar-link",
+ "tokio",
+]
+
+[[package]]
 name = "lyon_algorithms"
 version = "1.0.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"

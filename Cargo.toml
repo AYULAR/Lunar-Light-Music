@@ -10,6 +10,7 @@ members = [
     "crates/llm-login",
     "crates/lunar-link",
     "crates/lunar-pair",
+    "crates/lunar-together",
 ]
 
 [workspace.package]
