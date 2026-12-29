@@ -221,9 +221,9 @@ jobs:
 
   release:
     needs: build
-    # Publish whatever artifacts succeeded. A cancelled/failed matrix entry
-    # (e.g. macOS runners unavailable) must not lose the other platforms.
-    if: ${{ always() && github.ref_type == 'tag' }}
+    # Only with the files of every system. When no Mac was free, run the failed jobs
+    # again: the others keep what they made, and this follows by itself.
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
