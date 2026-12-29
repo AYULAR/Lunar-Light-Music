@@ -199,6 +199,26 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn media_keys_are_on_until_switched_off() {
+        let dir = test_dir("media-keys");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let store = SettingsStore::with_path(path.clone());
+        let auth = AuthStore::with_dir_file_only(dir.clone());
+
+        fs::write(&path, r#"{ "media_keys": false, "volume": 0.5 }"#).unwrap();
+        let mut s = store.load_with_secrets(&auth);
+        assert!(s.media_keys);
+        assert_eq!(s.volume, 0.5);
+
+        s.media_keys = false;
+        store.save(&s, &auth).unwrap();
+        assert!(!store.load_with_secrets(&auth).media_keys);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn settings_corrupt_file_is_backed_up_and_defaults_used() {
         let dir = test_dir("corrupt");

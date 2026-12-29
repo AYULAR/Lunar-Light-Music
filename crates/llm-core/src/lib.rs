@@ -198,6 +198,9 @@ pub struct AppSettings {
     pub notify_next_up: bool,
     /// Behind the last song of the queue come songs like it.
     pub auto_continue: bool,
+    /// On Linux this is the player on the session bus, which every desktop expects of a
+    /// music player. Files written before hold the old default, off, so it has a new name.
+    #[cfg_attr(target_os = "linux", serde(rename = "session_bus_player"))]
     pub media_keys: bool,
     pub show_unofficial_note: bool,
     pub show_ambient_clock: bool,
@@ -288,7 +291,7 @@ impl Default for AppSettings {
             notify_on_track_change: false,
             notify_next_up: true,
             auto_continue: true,
-            media_keys: false,
+            media_keys: cfg!(target_os = "linux"),
             show_unofficial_note: true,
             show_ambient_clock: true,
             show_moon_phase: false,
