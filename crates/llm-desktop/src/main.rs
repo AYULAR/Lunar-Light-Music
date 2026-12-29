@@ -14,6 +14,7 @@ mod feed;
 mod home_feed;
 mod lists;
 mod login;
+mod lounge;
 mod memory;
 #[cfg(target_os = "linux")]
 mod mpris;
@@ -22,6 +23,8 @@ mod pages;
 mod panel;
 mod pass;
 mod phone;
+#[cfg(feature = "probe")]
+mod probe;
 mod settings;
 mod sift;
 mod single;
@@ -63,6 +66,7 @@ use llm_ytm::cookies::fetch_up_next_public;
 use llm_ytm::guest::GuestContinuation;
 use llm_ytm::sponsorblock::SponsorBlockClient;
 use llm_ytm::{DirectResolver, YtDlpResolver, YtmClient};
+use lunar_link::Command;
 use serde_json::{json, Value};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -218,6 +222,8 @@ struct App {
     notice_timer: Timer,
     outside: RefCell<outside::Outside>,
     phone: RefCell<phone::Phone>,
+    lounge: RefCell<lounge::Lounge>,
+    lounge_picks: Rc<VecModel<bool>>,
     tell_timer: Timer,
     states_timer: Timer,
     splash: Timer,
@@ -738,6 +744,15 @@ impl App {
     /// Plays a song picked by hand and fills the queue with what goes on from it.
     /// `list` is the album, playlist or radio it is part of, `index` its place in the queue.
     fn start(self: &Rc<Self>, track: Track, list: Option<String>, index: Option<usize>) {
+        // A song of the queue is jumped to; another one joins those that are there.
+        let at = (list.is_none() || list == *self.queue_list.borrow())
+            .then(|| self.queue.borrow().find(&track.id, index))
+            .flatten();
+        match at.filter(|_| self.in_lounge()) {
+            Some(i) => return self.play_at(i),
+            None if self.lounge_starts(vec![track.clone()]) => return,
+            None => {}
+        }
         self.fresh_start();
         let id = track.id.clone();
         let mut fresh = false;
@@ -806,6 +821,9 @@ impl App {
     /// Close behind the last song of the queue, songs like it are lined up.
     fn go_on(self: &Rc<Self>, cur: &Track) {
         const AGAIN: Duration = Duration::from_secs(30);
+        if self.is_guest() {
+            return;
+        }
         let last = {
             let mut q = self.queue.borrow_mut();
             q.repeat == RepeatMode::Off && q.peek_next().is_none()
@@ -862,6 +880,11 @@ impl App {
 
     /// Plays one of these songs, with all of them as the queue.
     fn start_all(self: &Rc<Self>, songs: &[Value], at: usize, list: Option<String>) {
+        if self.in_lounge()
+            && self.lounge_starts(songs[at..].iter().map(js_item_to_track).collect())
+        {
+            return;
+        }
         self.fresh_start();
         // An answer still on its way is for another queue.
         self.radio.set(self.radio.get() + 1);
@@ -951,7 +974,7 @@ impl App {
     }
 
     /// Starts the song once more, from this place on.
-    fn play_again(self: &Rc<Self>, at: f64) {
+    pub fn play_again(self: &Rc<Self>, at: f64) {
         let Some(e) = &self.back.engine else { return };
         let Some(track) = e.snapshot().current_track else {
             return;
@@ -964,6 +987,9 @@ impl App {
 
     /// To a place someone chose. A song that was over goes on from there.
     pub fn go_to(self: &Rc<Self>, to: f64) {
+        if self.asks_host(Command::Seek { position: to * 1e3 }) {
+            return;
+        }
         if let Some(e) = &self.back.engine {
             self.moved.set(true);
             e.seek(to);
@@ -971,6 +997,13 @@ impl App {
     }
 
     fn step_queue(self: &Rc<Self>, forward: bool) {
+        if self.asks_host(if forward {
+            Command::Next
+        } else {
+            Command::Previous
+        }) {
+            return;
+        }
         let t = {
             let mut q = self.queue.borrow_mut();
             if forward {
@@ -1078,6 +1111,13 @@ impl App {
         if self.s().get_id().is_empty() {
             return;
         }
+        if self.asks_host(if self.host_plays() {
+            Command::Pause
+        } else {
+            Command::Play
+        }) {
+            return;
+        }
         // What goes on at the phone comes back here.
         if self.at_phone() {
             return self.where_to(false);
@@ -1163,7 +1203,8 @@ impl App {
     }
 
     fn pass_over(self: &Rc<Self>) {
-        if self.skips.get() < MAX_SKIPS
+        if !self.is_guest()
+            && self.skips.get() < MAX_SKIPS
             && self.sleep.get() != tools::Sleep::SongEnd
             && self.queue.borrow().items.len() > 1
         {
@@ -1274,7 +1315,12 @@ impl App {
             PlaybackStatus::Ended => {
                 self.moved.set(false);
                 // Moved to its end while paused, the song waits there.
-                if !self.slept() && !paused {
+                if self.is_guest() {
+                    // The next song comes from the one who invited.
+                    if self.slept() {
+                        self.end_lounge();
+                    }
+                } else if !self.slept() && !paused {
                     self.step_queue(true);
                 }
             }
@@ -1305,6 +1351,9 @@ impl App {
         let Some(cur) = &snap.current_track else {
             return false;
         };
+        if self.is_guest() {
+            return false;
+        }
         let st = self.set.borrow();
         let left = snap.duration_secs - snap.position_secs;
         if st.sponsor_block_enabled {
@@ -1436,18 +1485,23 @@ impl App {
 
     /// Keeps the song, its place and the queue for the next start.
     fn keep_playback(&self) {
-        let (Some(store), Some(e)) = (&self.back.playback, &self.back.engine) else {
-            return;
-        };
-        let snap = e.snapshot();
-        let Some(track) = snap.current_track else {
+        let Some(store) = &self.back.playback else {
             return;
         };
         if !self.set.borrow().resume_playback {
             return;
         }
+        let now = self.own_playback().unwrap_or_else(|| self.playback_now());
+        if let Some(now) = now {
+            let _ = store.save(&now);
+        }
+    }
+
+    pub fn playback_now(&self) -> Option<SavedPlaybackState> {
+        let snap = self.back.engine.as_ref()?.snapshot();
+        let track = snap.current_track?;
         let q = self.queue.borrow();
-        let _ = store.save(&SavedPlaybackState {
+        Some(SavedPlaybackState {
             track,
             // A song that was over starts anew the next time.
             position_secs: if snap.status == PlaybackStatus::Ended && !self.moved.get() {
@@ -1467,7 +1521,7 @@ impl App {
                 ids.filter(|t| p.auto.contains(*t)).cloned().collect()
             },
             saved_at: chrono::Utc::now().timestamp(),
-        });
+        })
     }
 
     fn restore_playback(self: &Rc<Self>) {
@@ -1480,6 +1534,11 @@ impl App {
         else {
             return;
         };
+        self.bring_back(saved);
+    }
+
+    /// The song, its place and the queue as they were, paused.
+    pub fn bring_back(self: &Rc<Self>, saved: SavedPlaybackState) {
         let at = if saved.position_secs > 2. && saved.duration_secs > 2. {
             saved.position_secs.min(saved.duration_secs - 2.)
         } else {
@@ -1973,11 +2032,18 @@ impl App {
         });
         on!(on_toggle_shuffle, |me| {
             let on = !me.s().get_shuffle();
+            if me.asks_host(Command::Shuffle { on }) {
+                return;
+            }
             me.queue.borrow_mut().set_shuffle(on);
             me.s().set_shuffle(on);
             me.publish();
         });
         on!(on_cycle_repeat, |me| {
+            let mode = me.queue.borrow().repeat.next();
+            if me.asks_host(Command::Repeat { mode }) {
+                return;
+            }
             let mut q = me.queue.borrow_mut();
             q.repeat = q.repeat.next();
             me.show_repeat(q.repeat);
@@ -1988,7 +2054,7 @@ impl App {
         on!(on_seek_start, |me| {
             let was = me.s().get_playing();
             me.seeking.set(Some(was));
-            if let (Some(e), true) = (&me.back.engine, was) {
+            if let (Some(e), true) = (&me.back.engine, was && !me.is_guest()) {
                 e.set_paused(true);
             }
         });
@@ -2000,7 +2066,7 @@ impl App {
                     me.leave_ab(at as f64 * d);
                     me.go_to(at as f64 * d);
                 }
-                if was {
+                if was && !me.is_guest() {
                     e.set_paused(false);
                 }
             }
@@ -2040,9 +2106,21 @@ impl App {
             me.close_choice();
             me.ui.invoke_blur();
             me.end_pairing();
+            me.lounge_window_gone();
         });
         on!(on_where_to, |me, phone| me.where_to(phone));
         on!(on_pair_again, |me| me.meet_phone());
+        on!(on_lounge_window, |me| me.show_lounge_window());
+        on!(on_lounge_invite, |me| me.open_lounge());
+        on!(on_lounge_join, |me| me.join_lounge());
+        on!(on_lounge_copy, |me, anew| me.copy_invite(anew));
+        on!(on_lounge_answer, |me, yes| me.answer_guest(yes));
+        on!(on_lounge_switch, |me, i| me.switch_lounge(i));
+        on!(on_lounge_send_away, |me, n| me.send_away(n));
+        on!(on_lounge_leave, |me| me.end_lounge());
+        on!(on_lounge_choose, |me| me.choose_lists());
+        on!(on_lounge_pick, |me, i| me.pick_lounge_list(i as usize));
+        on!(on_lounge_add_lists, |me| me.add_lists());
         on!(on_fold_lists, |me| me.change(|s| s
             .sidebar_playlists_collapsed =
             !s.sidebar_playlists_collapsed));
@@ -2612,6 +2690,8 @@ fn main() {
         notice_timer: Timer::default(),
         outside: RefCell::default(),
         phone: RefCell::default(),
+        lounge: RefCell::default(),
+        lounge_picks: Rc::new(VecModel::default()),
         tell_timer: Timer::default(),
         states_timer: Timer::default(),
         splash: Timer::default(),
@@ -2704,6 +2784,9 @@ fn main() {
     s.set_lists(ModelRc::from(
         app.side_lists.clone() as Rc<dyn Model<Data = Item>>
     ));
+    s.set_lounge_picks(ModelRc::from(
+        app.lounge_picks.clone() as Rc<dyn Model<Data = bool>>
+    ));
     s.set_picks_on(ModelRc::from(
         app.picks_on.clone() as Rc<dyn Model<Data = bool>>
     ));
@@ -2728,6 +2811,9 @@ fn main() {
         }
     } else {
         app.start_phone(&dir);
+        app.load_lounge(&dir);
+        #[cfg(feature = "probe")]
+        probe::start(&app);
         app.show_last_home();
         app.fetch_home();
         app.refresh_lists();
@@ -2797,6 +2883,7 @@ fn main() {
     slint::run_event_loop_until_quit().expect("event loop");
 
     app.leave_phone();
+    app.leave_lounge();
     app.finish_drop_at_end();
     app.finish_listening();
     app.keep_playback();
@@ -3076,6 +3163,14 @@ fn demo_page(app: &Rc<App>, dir: &str, page: &str) {
             app.open_panel(page);
         }
         "settings" => app.go_name(page),
+        p if p.starts_with("lounge") => {
+            {
+                let mut q = app.queue.borrow_mut();
+                q.items = many[..6].iter().map(js_item_to_track).collect();
+                q.current_index = Some(0);
+            }
+            app.demo_lounge(p);
+        }
         p if p.starts_with("phone") || p.starts_with("pair") => app.demo_phone(p),
         "keys" => {
             app.go_name("settings");

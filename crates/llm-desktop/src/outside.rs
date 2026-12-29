@@ -298,6 +298,9 @@ impl App {
                 track,
                 insert_after_current,
             } => {
+                if self.lounge_adds(vec![track.clone()], insert_after_current) {
+                    return;
+                }
                 if insert_after_current {
                     self.queue.borrow_mut().play_next(track)
                 } else {
@@ -321,6 +324,7 @@ impl App {
         let Some(e) = &self.back.engine else { return };
         let snap = e.snapshot();
         self.tell_phone(&snap);
+        self.tell_lounge(&snap);
         {
             let q = self.queue.borrow();
             let mut w = self.back.say.write().unwrap();
@@ -435,10 +439,29 @@ impl App {
     }
 
     pub fn notify_song(&self, t: &Track) {
-        if !self.set.borrow().notify_on_track_change || self.back.engine.is_none() {
+        if self.set.borrow().notify_on_track_change {
+            self.notify_as(t.clone());
+        }
+    }
+
+    /// A message of the system that is not about a song.
+    pub fn notify_words(&self, title: &str, words: &str) {
+        self.notify_as(Track {
+            id: String::new(),
+            title: title.into(),
+            artists: vec![words.into()],
+            artist_id: None,
+            album: None,
+            album_id: None,
+            duration_secs: None,
+            thumbnail_url: None,
+        });
+    }
+
+    fn notify_as(&self, t: Track) {
+        if self.back.engine.is_none() {
             return;
         }
-        let t = t.clone();
         #[cfg(target_os = "linux")]
         {
             let back = self.back.clone();

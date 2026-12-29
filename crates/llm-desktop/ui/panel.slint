@@ -1,4 +1,5 @@
 import { S, Item, Hit, LyricLine, Glass, GhostButton, TextButton } from "parts.slint";
+import { Badge } from "lounge.slint";
 import { Scroll, SectionTitle, SubLine, Picture, DotsButton, Bone, Skeleton } from "list.slint";
 
 component QueueRow inherits Rectangle {
@@ -25,8 +26,10 @@ component QueueRow inherits Rectangle {
     if !now: Text { x: 11px; width: 24px; horizontal-alignment: right; text: (root.index < 9 ? "0" : "") + (root.index + 1); color: S.sub; font-size: 11px; opacity: 0.7; }
     pic := Picture { x: 45px; y: 10px; item: root.item; rad: 12px; }
     if !root.item.thumb: Text { x: 45px; width: 48px; horizontal-alignment: center; text: "♪"; color: S.sub; font-size: 13px; }
+    property <bool> mark: S.lounge && index < S.lounge-by.length && S.lounge-by[index].n >= 0 && !(hover && !now);
+    if root.mark: Badge { x: root.width - 11px - 20px; size: 20px; who: S.lounge-by[root.index]; }
     property <length> text-x: 55px + pic.width;
-    property <length> end-x: root.width - 11px - (now ? 0px : dur.preferred-width + 10px) - (hover ? (now ? 0px : 60px) : 0px);
+    property <length> end-x: root.width - 11px - (now ? 0px : dur.preferred-width + 10px) - (mark ? 28px : 0px) - (hover ? (now ? 0px : 60px) : 0px);
     Text { x: root.text-x; y: 15px; width: root.end-x - self.x; height: 20px; vertical-alignment: center; text: root.item.title; color: root.now ? S.accent : S.text; font-size: 15px; font-weight: 600; overflow: elide; }
     if !root.hover || held: Text { x: root.text-x; y: 37px; width: root.end-x - self.x; height: 16px; vertical-alignment: center; text: root.item.sub; color: S.sub; font-size: 12.5px; overflow: elide; }
     if root.hover && !held: SubLine { x: root.text-x; y: 37px; width: root.end-x - self.x; item: root.item; }
@@ -91,11 +94,12 @@ component QueueView inherits Rectangle {
         bar-color: S.accent.with-alpha(0.45);
         Rectangle {
             x: 12px; y: 6px; width: root.wide; height: 23px;
-            SectionTitle { x: 0; y: 1px; width: parent.width - 145px; text: S.queue.length > 0 ? "キュー (" + S.queue.length + "曲)" : "キュー"; }
+            SectionTitle { x: 0; y: 1px; width: parent.width - (S.lounge ? 205px : 145px); text: S.queue.length > 0 ? "キュー (" + S.queue.length + "曲)" : "キュー"; }
             HorizontalLayout {
                 x: parent.width - self.preferred-width; width: self.preferred-width; spacing: 6px;
                 if S.queue-now >= 0: TextButton { height: 23px; border-radius: 8px; fill: transparent; hover-fill: (S.light ? S.mark : #ffffff1a); ink: S.sub; text: "現在位置へ"; clicked => { root.show-now(true); } }
-                if S.queue-now >= 0: TextButton { height: 23px; border-radius: 8px; fill: transparent; hover-fill: (S.light ? S.mark : #ffffff1a); ink: S.sub; text: "すべて削除"; clicked => { S.queue-clear(); } }
+                if S.lounge && (S.lounge-host || S.lounge-add): TextButton { height: 23px; border-radius: 8px; fill: S.accent.with-alpha(0.18); hover-fill: S.accent.with-alpha(0.3); ink: S.text; text: "プレイリストを足す"; clicked => { S.lounge-choose(); } }
+                if S.queue-now >= 0 && !S.lounge: TextButton { height: 23px; border-radius: 8px; fill: transparent; hover-fill: (S.light ? S.mark : #ffffff1a); ink: S.sub; text: "すべて削除"; clicked => { S.queue-clear(); } }
             }
         }
         area := TouchArea {

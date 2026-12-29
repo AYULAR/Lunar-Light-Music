@@ -1289,11 +1289,23 @@ impl App {
         }
     }
 
+    /// How the engine is to sound. In a lounge nothing is left out of a song, or the places
+    /// would no longer be the same, and those who came go at the speed of the one who invited.
+    pub fn set_dsp(&self) {
+        let Some(e) = &self.back.engine else { return };
+        let mut to = self.set.borrow().dsp_settings();
+        if self.in_lounge() {
+            to.skip_silence = false;
+            to.playback_speed = self.lounge_speed().unwrap_or(to.playback_speed);
+        }
+        e.apply_dsp_settings(to);
+    }
+
     /// Makes everything follow the settings.
     pub fn apply_settings(self: &Rc<Self>) {
         let st = self.set.borrow().clone();
         if let Some(e) = &self.back.engine {
-            e.apply_dsp_settings(st.dsp_settings());
+            self.set_dsp();
             e.set_fade_in(st.fade_in_sec);
             e.set_preferred_codec(st.preferred_codec);
         }

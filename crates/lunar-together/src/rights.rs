@@ -14,7 +14,11 @@ pub struct Rights {
 
 impl Default for Rights {
     fn default() -> Self {
-        Self { play: true, add: true, arrange: true }
+        Self {
+            play: true,
+            add: true,
+            arrange: true,
+        }
     }
 }
 
@@ -40,9 +44,27 @@ mod tests {
     fn each_right_opens_only_its_own() {
         let all = [
             (Command::Pause, 0),
-            (Command::PlayAt { index: 1, edition: 1 }, 0),
-            (Command::Add { tracks: vec![], next: true }, 1),
-            (Command::Remove { index: 1, edition: 1 }, 2),
+            (
+                Command::PlayAt {
+                    index: 1,
+                    edition: 1,
+                },
+                0,
+            ),
+            (
+                Command::Add {
+                    tracks: vec![],
+                    next: true,
+                },
+                1,
+            ),
+            (
+                Command::Remove {
+                    index: 1,
+                    edition: 1,
+                },
+                2,
+            ),
             (Command::Shuffle { on: true }, 2),
             (Command::Volume { to: 0. }, 3),
             (Command::Fetch, 3),
@@ -50,7 +72,11 @@ mod tests {
         for (c, kind) in all {
             assert_eq!(Rights::default().allows(&c), kind < 3, "{c:?}");
             for only in 0..3 {
-                let r = Rights { play: only == 0, add: only == 1, arrange: only == 2 };
+                let r = Rights {
+                    play: only == 0,
+                    add: only == 1,
+                    arrange: only == 2,
+                };
                 assert_eq!(r.allows(&c), kind == only, "{c:?} with {r:?}");
             }
         }

@@ -50,6 +50,9 @@ export struct StatBar { label: string, tip: string, share: float, peak: bool }
 export struct StatRank { title: string, sub: string, mark: string, plays: string, secs: string, share: float, img: image, ready: bool }
 export struct KeyLine { id: string, label: string, keys: [string], note: string, y: length, h: length }
 
+// Someone in the lounge.
+export struct Guest { n: int, name: string, letter: string, paint: color, here: bool, you: bool }
+
 export struct Star { x: float, y: float, size: length, alpha: float }
 export struct Mote { x: length, y: length, r: length, alpha: float }
 
@@ -362,6 +365,46 @@ export global S {
     in property <image> pair-picture;
     callback pair-again();
 
+    // Lunar Lounge: who is there, whether there is a connection, and whether we invited
+    in property <bool> lounge;
+    in property <bool> lounge-host;
+    in property <bool> lounge-here;
+    in property <[Guest]> lounge-people;
+    // Who added each song of the queue
+    in property <[Guest]> lounge-by;
+    // What those who came may do, and whether the songs go round
+    in property <bool> lounge-play;
+    in property <bool> lounge-add;
+    in property <bool> lounge-arrange;
+    in property <bool> lounge-turns;
+    in-out property <bool> lounge-open;
+    in-out property <length> lounge-x;
+    in-out property <length> lounge-y;
+    in-out property <bool> lounge-up;
+    public function show-lounge(x: length, y: length, up: bool) { lounge-x = x; lounge-y = y; lounge-up = up; lounge-open = !lounge-open; }
+    // The windows: "" or "opening", "joining", "loading"
+    in property <string> lounge-step;
+    in property <string> lounge-note;
+    in-out property <string> lounge-name;
+    in-out property <string> lounge-paste;
+    in-out property <bool> lounge-hidden;
+    // The name of the one who waits to be let in
+    in property <string> lounge-asks;
+    in property <[bool]> lounge-picks;
+    in property <int> lounge-picked;
+    in-out property <bool> lounge-skip: true;
+    callback lounge-window();
+    callback lounge-invite();
+    callback lounge-join();
+    callback lounge-copy(bool);
+    callback lounge-answer(bool);
+    callback lounge-switch(int);
+    callback lounge-send-away(int);
+    callback lounge-leave();
+    callback lounge-choose();
+    callback lounge-pick(int);
+    callback lounge-add-lists();
+
     // Queue and lyrics at the right
     in property <string> panel;
     in property <bool> panel-closing;
@@ -444,7 +487,7 @@ export global S {
     callback toggle-video();
     // The buttons of the player leave with a pointer at rest, but not from under something open.
     in property <bool> awake: true;
-    out property <float> tools: awake || menu-open || more-open || where-open || modal != "" || choice-for != "" ? 1 : 0;
+    out property <float> tools: awake || menu-open || more-open || where-open || lounge-open || modal != "" || choice-for != "" ? 1 : 0;
     in property <bool> shuffle;
     in property <int> repeat;
     in-out property <bool> liked;

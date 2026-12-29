@@ -1,5 +1,5 @@
 import { Palette } from "std-widgets.slint";
-import { S, Item, Part, Section, Suggest, Hit, LyricLine, Star, Mote, SetCell, SetLine, SetGroup, StatTile, StatBar, StatRank, KeyLine, Glass, Enter, GhostButton, PlayButton, PillButton, Slider } from "parts.slint";
+import { S, Guest, Item, Part, Section, Suggest, Hit, LyricLine, Star, Mote, SetCell, SetLine, SetGroup, StatTile, StatBar, StatRank, KeyLine, Glass, Enter, GhostButton, PlayButton, PillButton, Slider } from "parts.slint";
 import { Home } from "home.slint";
 import { Page } from "page.slint";
 import { SidePanel } from "panel.slint";
@@ -7,8 +7,9 @@ import { Choice, Modal } from "settings.slint";
 import { ListModal, SideLists } from "lists.slint";
 import { ToolModal, TextModal, KeyModal, ShareModal } from "tools.slint";
 import { PlaceChip, WherePanel, PairModal } from "phone.slint";
+import { LoungeChip, LoungePanel, LoungeAsk, LoungeModal, LoungeLists } from "lounge.slint";
 import { Player, Bars, RepeatButton, MoreMenu } from "player.slint";
-export { S, Item, Part, Section, Suggest, Hit, LyricLine, Star, Mote, SetCell, SetLine, SetGroup, StatTile, StatBar, StatRank, KeyLine }
+export { S, Guest, Item, Part, Section, Suggest, Hit, LyricLine, Star, Mote, SetCell, SetLine, SetGroup, StatTile, StatBar, StatRank, KeyLine }
 
 component NavItem inherits Rectangle {
     in property <image> icon;
@@ -72,7 +73,7 @@ component Toolbar inherits Glass {
     GhostButton { x: 14px; y: 1.5px; icon-size: 19px; icon: @image-url("icons/back.svg"); enabled: S.can-back || S.expanded; label: "戻る"; clicked => { S.go-back(); } }
     GhostButton { x: 64px; y: 1.5px; icon-size: 19px; icon: @image-url("icons/forward.svg"); enabled: S.can-forward; label: "進む"; clicked => { S.go-forward(); } }
     Rectangle {
-        x: 124px; y: 7.5px; height: 32px; width: min(460px, parent.width - 290px);
+        x: 124px; y: 7.5px; height: 32px; width: min(460px, parent.width - 340px);
         border-radius: 16px; border-width: 1px;
         border-color: field.has-focus ? S.accent.with-alpha(0.65) : S.line;
         background: field.has-focus ? (S.light ? S.mark : #ffffff1c) : S.glass;
@@ -96,10 +97,15 @@ component Toolbar inherits Glass {
         }
     }
     if S.query != "": Rectangle {
-        x: 549px + min(0px, parent.width - 750px); y: 12.5px; width: 22px; height: 22px; border-radius: 11px;
+        x: 549px + min(0px, parent.width - 800px); y: 12.5px; width: 22px; height: 22px; border-radius: 11px;
         background: wipe.has-hover ? (S.light ? S.mark : #ffffff1f) : transparent;
         Text { y: 0.5px; height: 21px; vertical-alignment: center; text: "×"; color: wipe.has-hover ? S.text : S.sub; font-size: 16px; }
         wipe := TouchArea { mouse-cursor: pointer; clicked => { S.clear-query(); field.focus(); } }
+    }
+    PillButton {
+        x: parent.width - 190px; y: 7.5px; width: 38px; height: 32px; icon-size: 18px; icon: @image-url("icons/people.svg"); label: "Lunar Lounge";
+        fill: S.lounge ? S.accent.with-alpha(0.20) : S.glass;
+        clicked => { if (S.lounge) { S.show-lounge(self.absolute-position.x + 38px - 340px, self.absolute-position.y + 42px, false); } else { S.lounge-window(); } }
     }
     PillButton { x: parent.width - 140px; y: 7.5px; width: 38px; height: 32px; icon-size: 15px; icon: @image-url("icons/winmin.svg"); label: "最小化"; clicked => { S.minimize(); } }
     PillButton { x: parent.width - 96px; y: 7.5px; width: 38px; height: 32px; icon-size: 15px; icon: @image-url("icons/winmax.svg"); label: "最大化"; clicked => { S.maximize(); } }
@@ -121,16 +127,17 @@ component MiniBar inherits Glass {
     property <length> names: root.width / 2 - 123px - 14px - 76px;
     if S.has-art: Image { x: 18px; y: 13.5px; width: 46px; height: 46px; source: S.mini-art; image-fit: cover; }
     VerticalLayout {
-        x: 76px; y: 18px; width: root.names - (S.phone-there ? place.width + 12px : 0px); alignment: start;
+        x: 76px; y: 18px; width: root.names - (S.phone-there && !S.lounge ? place.width + 12px : S.lounge ? lounge.width + 12px : 0px); alignment: start;
         Text { height: 20px; vertical-alignment: top; text: S.id == "" ? "—" : S.title; color: S.text; font-size: 14px; font-weight: 600; overflow: elide; }
         Text { height: 16px; vertical-alignment: center; text: S.artist; color: S.sub; font-size: 12px; overflow: elide; }
     }
     place := PlaceChip {
-        x: 76px + root.names - self.width; y: 20.5px; visible: S.phone-there;
+        x: 76px + root.names - self.width; y: 20.5px; visible: S.phone-there && !S.lounge;
         words: root.names < 400px ? "" : S.at-phone ? "スマホで再生中" : "スマホとつながっています";
         icon: @image-url("icons/phone.svg"); beats: S.at-phone;
         clicked => { S.show-where(self.absolute-position.x + self.width / 2 - 159px, self.absolute-position.y - 16px, true); }
     }
+    lounge := LoungeChip { x: 76px + root.names - self.width; y: 19.5px; visible: S.lounge; bare: root.names < 360px; most: max(90px, root.names * 0.6); up: true; }
     Rectangle {
         x: (parent.width - self.width) / 2; y: 13.5px; width: 246px; height: 46px;
         GhostButton { x: 0; y: 1px; icon: @image-url("icons/shuffle.svg"); active: S.shuffle; label: "シャッフル"; clicked => { S.toggle-shuffle(); } }
@@ -355,8 +362,8 @@ export component Main inherits Window {
     default-font-size: 14px;
     default-font-weight: 400;
     init => { S.win-w = self.width; S.win-h = self.height; keys.focus(); }
-    changed width => { S.win-w = self.width; S.more-open = false; S.where-open = false; root.resized(); }
-    changed height => { S.win-h = self.height; S.more-open = false; S.where-open = false; root.resized(); }
+    changed width => { S.win-w = self.width; S.more-open = false; S.where-open = false; S.lounge-open = false; root.resized(); }
+    changed height => { S.win-h = self.height; S.more-open = false; S.where-open = false; S.lounge-open = false; root.resized(); }
     callback resized();
     // The system's own setting, for the automatic theme.
     out property <bool> system-light: Palette.color-scheme == ColorScheme.light;
@@ -370,7 +377,7 @@ export component Main inherits Window {
     property <int> panel-turn;
     // What lies above the rest at a point: 1 the suggestions, 2 the menu, 3 the panel, 4 what leaves the panel open.
     public pure function over(x: length, y: length) -> int {
-        if (S.choice-for != "" || S.modal != "" || S.where-open) { return 5; }
+        if (S.choice-for != "" || S.modal != "" || S.where-open || S.lounge-open) { return 5; }
         if (S.menu-open && x >= S.menu-x - 230px && x <= S.menu-x + 230px && x >= clamp(S.menu-x, 8px, S.win-w - 230px) && x <= clamp(S.menu-x, 8px, S.win-w - 230px) + 214px && y >= clamp(S.menu-y, 8px, S.win-h - S.menu.length * 36px - 22px) && y <= clamp(S.menu-y, 8px, S.win-h - S.menu.length * 36px - 22px) + S.menu.length * 36px + 14px) { return 2; }
         if (S.more-open && ((y >= S.more-y - 162px && y <= S.more-y && x >= (S.theater ? S.more-x + 27px - S.more-w / 2 : S.more-x + 54px - S.more-w) && x <= (S.theater ? S.more-x + 27px + S.more-w / 2 : S.more-x + 54px)) || (x >= S.more-x && x <= S.more-x + 54px && y >= S.more-y && y <= S.more-y + 38px))) { return 6; }
         if (!S.theater && !S.mini && x >= S.side + 124px && x <= S.side + 585px && ((y <= 40px && y >= 7px) || (S.suggest-open && y >= 48px && y <= 430px))) { return 1; }
@@ -409,7 +416,7 @@ export component Main inherits Window {
             if (e.modifiers.alt && e.text == Key.RightArrow) { S.go-forward(); return accept; }
             if (e.modifiers.control || e.modifiers.alt || e.modifiers.meta) { return reject; }
             if (e.text == Key.Escape) {
-                if (S.choice-for != "") { S.close-choice(); } else if (S.modal != "") { S.modal = ""; } else if (S.where-open) { S.where-open = false; } else if (S.menu-open) { S.menu-open = false; } else if (S.more-open) { S.more-open = false; } else if (S.lifting) { S.lifting = false; } else if (S.choosing && !S.expanded && !S.mini) { S.choose-none(); } else if (S.panel != "" && !S.mini) { S.close-panel(); } else if (S.mini) { S.mini = false; } else if (S.theater && !S.closing) { S.toggle-theater(); } else { S.hide-player(); }
+                if (S.choice-for != "") { S.close-choice(); } else if (S.modal != "") { S.modal = ""; } else if (S.where-open) { S.where-open = false; } else if (S.lounge-open) { S.lounge-open = false; } else if (S.menu-open) { S.menu-open = false; } else if (S.more-open) { S.more-open = false; } else if (S.lifting) { S.lifting = false; } else if (S.choosing && !S.expanded && !S.mini) { S.choose-none(); } else if (S.panel != "" && !S.mini) { S.close-panel(); } else if (S.mini) { S.mini = false; } else if (S.theater && !S.closing) { S.toggle-theater(); } else { S.hide-player(); }
                 return accept;
             }
             return S.key(e.text, e.repeat) ? accept : reject;
@@ -450,15 +457,20 @@ export component Main inherits Window {
     if S.more-open && S.expanded: MoreMenu { }
     if S.where-open && S.phone-there: TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { S.where-open = false; } } }
     if S.where-open && S.phone-there: WherePanel { }
+    if S.lounge-open: TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { S.lounge-open = false; } } }
+    if S.lounge-open: LoungePanel { }
     property <bool> list-modal: S.modal == "new" || S.modal == "pick" || S.modal == "manage";
     property <bool> share-modal: S.modal == "share";
     changed share-modal => { if (!self.share-modal) { S.drop-card(); } }
     property <bool> tool-modal: S.modal == "pitch" || S.modal == "sleep";
-    if S.modal != "" && !list-modal && !tool-modal && S.modal != "keyset" && S.modal != "text" && S.modal != "pair" && !share-modal: Modal { }
+    if S.modal != "" && !list-modal && !tool-modal && S.modal != "keyset" && S.modal != "text" && S.modal != "pair" && S.modal != "lounge" && S.modal != "lounge-lists" && !share-modal: Modal { }
     if S.modal == "text": TextModal { }
     if share-modal: ShareModal { }
     if S.modal == "keyset": KeyModal { }
     if S.modal == "pair": PairModal { }
+    if S.modal == "lounge": LoungeModal { }
+    if S.modal == "lounge-lists": LoungeLists { }
+    if S.lounge-asks != "": LoungeAsk { }
     if tool-modal: ToolModal { }
     if list-modal: ListModal { }
     // A press or a turn of the wheel anywhere else closes the list.

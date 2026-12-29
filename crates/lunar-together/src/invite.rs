@@ -14,7 +14,9 @@ pub struct Invite {
 
 /// Notices a letter that got lost or changed on the way.
 fn sum(b: &[u8]) -> [u8; 2] {
-    let h = b.iter().fold(0x811c_9dc5u32, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+    let h = b.iter().fold(0x811c_9dc5u32, |h, &b| {
+        (h ^ b as u32).wrapping_mul(0x0100_0193)
+    });
     ((h >> 16) as u16 ^ h as u16).to_be_bytes()
 }
 
@@ -33,7 +35,8 @@ impl Invite {
     /// Finds the invitation in what was pasted: alone, in a link or in the middle of a message.
     pub fn read(text: &str) -> Option<Self> {
         let low = text.to_ascii_lowercase();
-        low.match_indices(MARK).find_map(|(i, _)| Self::decode(&low[i + MARK.len()..]))
+        low.match_indices(MARK)
+            .find_map(|(i, _)| Self::decode(&low[i + MARK.len()..]))
     }
 
     fn decode(s: &str) -> Option<Self> {
@@ -52,7 +55,10 @@ impl Invite {
             return None;
         }
         let host = PeerId::from_bytes(b[..32].try_into().ok()?).ok()?;
-        Some(Self { host, key: b[32..48].try_into().ok()? })
+        Some(Self {
+            host,
+            key: b[32..48].try_into().ok()?,
+        })
     }
 }
 
@@ -86,7 +92,13 @@ mod tests {
         let i = invite();
         let t = i.to_string();
         assert_eq!(t.len(), MARK.len() + 80);
-        for text in [t.clone(), t.to_uppercase(), format!("一緒に聴こう\n{t}\n1時間だけ使えます"), format!("https://example.org/lunar-lounge/#{t}"), format!("「{t}」")] {
+        for text in [
+            t.clone(),
+            t.to_uppercase(),
+            format!("一緒に聴こう\n{t}\n1時間だけ使えます"),
+            format!("https://example.org/lunar-lounge/#{t}"),
+            format!("「{t}」"),
+        ] {
             assert_eq!(Invite::read(&text), Some(i), "{text}");
         }
     }
@@ -100,7 +112,11 @@ mod tests {
         for at in MARK.len()..t.len() {
             let mut b = t.clone().into_bytes();
             b[at] = if b[at] == b'a' { b'b' } else { b'a' };
-            assert_eq!(Invite::read(std::str::from_utf8(&b).unwrap()), None, "letter {at}");
+            assert_eq!(
+                Invite::read(std::str::from_utf8(&b).unwrap()),
+                None,
+                "letter {at}"
+            );
         }
         assert_eq!(Invite::read("lunar-lounge-月"), None);
     }

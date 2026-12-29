@@ -21,9 +21,9 @@ export component Button inherits Rectangle {
     t := TouchArea { mouse-cursor: pointer; enabled: root.enabled; }
 }
 
-component Label inherits Text { height: 16px; vertical-alignment: center; color: S.sub; font-size: 12.5px; }
+export component Label inherits Text { height: 16px; vertical-alignment: center; color: S.sub; font-size: 12.5px; }
 
-component Entry inherits Rectangle {
+export component Entry inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> hint;
     in property <string> label;

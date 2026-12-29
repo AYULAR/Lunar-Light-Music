@@ -64,7 +64,13 @@ impl Door {
     /// The receiver hears who wants to come in.
     pub fn new() -> (Arc<Self>, mpsc::Receiver<Asked>) {
         let (ask, asked) = mpsc::channel(1);
-        (Arc::new(Self { state: Arc::default(), ask }), asked)
+        (
+            Arc::new(Self {
+                state: Arc::default(),
+                ask,
+            }),
+            asked,
+        )
     }
 
     /// From now on only this invitation counts. Those who are in stay.
@@ -96,7 +102,9 @@ impl Door {
     /// How long the invitation is good for.
     pub fn left(&self) -> Option<Duration> {
         let s = self.state.lock().unwrap();
-        s.open.as_ref().and_then(|(_, end)| end.checked_duration_since(Instant::now()))
+        s.open
+            .as_ref()
+            .and_then(|(_, end)| end.checked_duration_since(Instant::now()))
     }
 }
 
@@ -133,7 +141,11 @@ impl Gate for Door {
                 Place(self.state.clone())
             };
             let (answer, heard) = oneshot::channel();
-            let asked = Asked { who, name: shown_name(&hello.name), answer };
+            let asked = Asked {
+                who,
+                name: shown_name(&hello.name),
+                answer,
+            };
             if self.ask.send(asked).await.is_err() {
                 return no("closed");
             }
@@ -159,14 +171,27 @@ mod tests {
     use lunar_link::{id_of, new_key};
 
     fn hello(i: &Invite) -> Hello {
-        Hello { name: "ミナト\u{202e}\n".into(), purpose: PURPOSE.into(), proof: i.proof() }
+        Hello {
+            name: "ミナト\u{202e}\n".into(),
+            purpose: PURPOSE.into(),
+            proof: i.proof(),
+        }
     }
     fn who() -> PeerId {
         id_of(&new_key())
     }
 
-    async fn come(door: &Door, asked: &mut mpsc::Receiver<Asked>, who: PeerId, h: &Hello, yes: bool) -> Result<(), String> {
-        tokio::join!(door.admit(who, h), async { asked.recv().await.unwrap().answer(yes) }).0
+    async fn come(
+        door: &Door,
+        asked: &mut mpsc::Receiver<Asked>,
+        who: PeerId,
+        h: &Hello,
+        yes: bool,
+    ) -> Result<(), String> {
+        tokio::join!(door.admit(who, h), async {
+            asked.recv().await.unwrap().answer(yes)
+        })
+        .0
     }
 
     #[tokio::test]
@@ -196,7 +221,10 @@ mod tests {
         let i = Invite::new(who());
         door.invite(&i);
         let (stranger, h) = (who(), hello(&i));
-        assert_eq!(come(&door, &mut asked, stranger, &h, false).await, Err("refused".into()));
+        assert_eq!(
+            come(&door, &mut asked, stranger, &h, false).await,
+            Err("refused".into())
+        );
         assert_eq!(door.admit(stranger, &h).await, Err("refused".into()));
         assert!(asked.try_recv().is_err());
         assert_eq!(come(&door, &mut asked, who(), &h, true).await, Ok(()));
@@ -223,10 +251,26 @@ mod tests {
     async fn the_wrong_and_the_old_are_never_asked_about() {
         let (door, mut asked) = Door::new();
         let (i, friend) = (Invite::new(who()), who());
-        assert_eq!(door.admit(friend, &hello(&i)).await, Err("invitation".into()));
+        assert_eq!(
+            door.admit(friend, &hello(&i)).await,
+            Err("invitation".into())
+        );
         door.invite(&i);
-        assert_eq!(door.admit(friend, &hello(&Invite::new(i.host))).await, Err("invitation".into()));
-        assert_eq!(door.admit(friend, &Hello { purpose: "remote".into(), ..hello(&i) }).await, Err("purpose".into()));
+        assert_eq!(
+            door.admit(friend, &hello(&Invite::new(i.host))).await,
+            Err("invitation".into())
+        );
+        assert_eq!(
+            door.admit(
+                friend,
+                &Hello {
+                    purpose: "remote".into(),
+                    ..hello(&i)
+                }
+            )
+            .await,
+            Err("purpose".into())
+        );
         door.invite_until(&i, Instant::now());
         assert_eq!(door.admit(friend, &hello(&i)).await, Err("old".into()));
         assert!(asked.try_recv().is_err());
@@ -241,7 +285,9 @@ mod tests {
         let waited = tokio::time::timeout(Duration::from_millis(20), door.admit(who(), &h)).await;
         assert!(waited.is_err());
         assert!(asked.recv().await.unwrap().gone());
-        let (came, _) = tokio::join!(door.admit(who(), &h), async { asked.recv().await.unwrap().answer(true) });
+        let (came, _) = tokio::join!(door.admit(who(), &h), async {
+            asked.recv().await.unwrap().answer(true)
+        });
         assert_eq!(came, Ok(()));
     }
 

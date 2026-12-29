@@ -73,6 +73,36 @@ pub struct Queue {
     pub tracks: Vec<Track>,
 }
 
+/// Someone who listens along.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Person {
+    /// Stays the same while they are together. 0 is the one who invited.
+    pub n: u8,
+    pub name: String,
+    /// `false` while the connection is broken.
+    pub here: bool,
+}
+
+/// Who listens together, and what is agreed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Room {
+    pub people: Vec<Person>,
+    /// The number of the one who is told this.
+    pub you: u8,
+    /// What those who came may do: steer the playback, add songs, move and remove them.
+    pub play: bool,
+    pub add: bool,
+    pub arrange: bool,
+    /// The songs go round between those who added them.
+    #[serde(default)]
+    pub turns: bool,
+    /// Who added each song of this edition of the queue.
+    #[serde(default)]
+    pub by: Vec<u8>,
+    #[serde(default)]
+    pub edition: u64,
+}
+
 /// Something the other one asks for. The one who plays does it and tells the new state.
 ///
 /// Where a command names a place in the queue it also says which edition it saw. For another
@@ -139,4 +169,5 @@ pub enum Word {
     Meet {
         id: String,
     },
+    Room(Room),
 }

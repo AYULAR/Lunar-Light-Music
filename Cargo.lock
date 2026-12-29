@@ -4416,6 +4416,7 @@ dependencies = [
  "llm-ytm",
  "lunar-link",
  "lunar-pair",
+ "lunar-together",
  "minisign-verify",
  "open",
  "parley",

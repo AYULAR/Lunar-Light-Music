@@ -183,14 +183,14 @@ fn left_words(left: Duration) -> String {
 }
 
 /// Whether the phone has to be told: something changed, or the song is not where it reckons.
-fn news(told: Option<&PlayState>, now: &PlayState) -> bool {
+pub fn news(told: Option<&PlayState>, now: &PlayState, drift: f64) -> bool {
     told.is_none_or(|t| {
         let same = PlayState {
             position: t.position,
             at: t.at,
             ..now.clone()
         } == *t;
-        !same || (t.position_at(now.at) - now.position).abs() > DRIFT
+        !same || (t.position_at(now.at) - now.position).abs() > drift
     })
 }
 
@@ -387,6 +387,9 @@ impl App {
     fn phone_word(self: &Rc<Self>, w: Word) {
         match w {
             Word::Ask(c) => self.phone_asks(c),
+            Word::Give { .. } if self.in_lounge() => {
+                self.say(Word::Taken { ok: false });
+            }
             Word::Give { queue, state } => self.take(queue, state),
             Word::Taken { ok } => {
                 if self.phone.borrow_mut().asked.take().is_none() {
@@ -425,6 +428,19 @@ impl App {
             let p = self.phone.borrow();
             (p.queue == self.queue.borrow().items).then_some(p.edition)
         };
+        if c == Command::Fetch {
+            self.give();
+        } else if !self.carry_out(c, now) {
+            // It goes by an old list, and gets the new one.
+            self.phone.borrow_mut().queue.clear();
+        }
+        self.phone.borrow_mut().told = None;
+        self.settle();
+    }
+
+    /// Does what someone else asked for. `now` is the edition of the queue as it is. `false` when
+    /// it was meant for another one.
+    pub fn carry_out(self: &Rc<Self>, c: Command, now: Option<u64>) -> bool {
         let s = self.s();
         match c {
             Command::Play => self.set_playing(true),
@@ -435,16 +451,28 @@ impl App {
                 self.seek_to(position.max(0.) / 1e3)
             }
             Command::Volume { to } if to.is_finite() => self.set_volume(to.clamp(0., 1.)),
+            Command::Speed { to } if self.is_guest() => {
+                self.asks_host(Command::Speed { to });
+            }
+            Command::Speed { to } if to.is_finite() => {
+                self.change(|s| s.playback_speed = to.clamp(0.5, 2.))
+            }
             Command::Shuffle { on } if on != self.queue.borrow().shuffle => {
                 s.invoke_toggle_shuffle()
             }
             Command::Repeat { mode } => {
+                if self.asks_host(Command::Repeat { mode }) {
+                    return true;
+                }
                 self.queue.borrow_mut().repeat = mode;
                 self.show_repeat(mode);
                 self.queue_changed(None);
             }
             Command::PlayAt { index, edition } if Some(edition) == now => self.play_at(index),
             Command::Add { tracks, next } => {
+                if self.is_guest() {
+                    return self.asks_host(Command::Add { tracks, next });
+                }
                 {
                     let mut q = self.queue.borrow_mut();
                     if next {
@@ -463,14 +491,9 @@ impl App {
                 self.queue_move(from, to)
             }
             Command::Remove { index, edition } if Some(edition) == now => self.queue_remove(index),
-            Command::Fetch => self.give(),
-            // It goes by an old list, and gets the new one.
-            _ => {
-                self.phone.borrow_mut().queue.clear();
-            }
+            _ => return false,
         }
-        self.phone.borrow_mut().told = None;
-        self.settle();
+        true
     }
 
     // ---- telling ----
@@ -485,6 +508,37 @@ impl App {
                 me.phone.borrow_mut().quiet = None;
                 me.publish();
             });
+    }
+
+    /// What plays, as others are told.
+    pub fn play_state(&self, snap: &PlaybackSnapshot, edition: u64, playing: bool) -> PlayState {
+        let q = self.queue.borrow();
+        let mut track = snap.current_track.clone().or_else(|| q.current().cloned());
+        if let Some(t) = track
+            .as_mut()
+            .filter(|t| t.duration_secs.is_none() && snap.duration_secs > 0.)
+        {
+            t.duration_secs = Some(snap.duration_secs.round() as _);
+        }
+        // At a change of songs the queue is a moment ahead of the player.
+        let id = track.as_ref().map(|t| t.id.as_str());
+        let at = |i: &usize| q.items.get(*i).map(|t| t.id.as_str()) == id;
+        let index = q
+            .current_index
+            .filter(at)
+            .or_else(|| (0..q.items.len()).find(at));
+        PlayState {
+            index: index.or(q.current_index),
+            track,
+            playing,
+            position: snap.position_secs.max(0.) * 1e3,
+            at: lunar_link::now(),
+            speed: self.set.borrow().playback_speed,
+            volume: self.s().get_volume(),
+            shuffle: q.shuffle,
+            repeat: q.repeat,
+            edition,
+        }
     }
 
     /// Called with everything that is published.
@@ -503,33 +557,9 @@ impl App {
                 tracks: q.items.clone(),
             }));
         }
-        let mut track = snap.current_track.clone().or_else(|| q.current().cloned());
-        if let Some(t) = track
-            .as_mut()
-            .filter(|t| t.duration_secs.is_none() && snap.duration_secs > 0.)
-        {
-            t.duration_secs = Some(snap.duration_secs.round() as _);
-        }
-        // At a change of songs the queue is a moment ahead of the player.
-        let id = track.as_ref().map(|t| t.id.as_str());
-        let at = |i: &usize| q.items.get(*i).map(|t| t.id.as_str()) == id;
-        let index = q
-            .current_index
-            .filter(at)
-            .or_else(|| (0..q.items.len()).find(at));
-        let now = PlayState {
-            index: index.or(q.current_index),
-            track,
-            playing: self.s().get_playing(),
-            position: snap.position_secs.max(0.) * 1e3,
-            at: lunar_link::now(),
-            speed: self.set.borrow().playback_speed,
-            volume: self.s().get_volume(),
-            shuffle: q.shuffle,
-            repeat: q.repeat,
-            edition: p.edition,
-        };
-        if news(p.told.as_ref(), &now) && peer.say(&Word::State(now.clone())) {
+        drop(q);
+        let now = self.play_state(snap, p.edition, self.s().get_playing());
+        if news(p.told.as_ref(), &now, DRIFT) && peer.say(&Word::State(now.clone())) {
             p.told = Some(now);
         }
     }
@@ -575,6 +605,9 @@ impl App {
 
     /// Goes on with the music at the phone, or here.
     pub fn where_to(self: &Rc<Self>, phone: bool) {
+        if self.in_lounge() {
+            return self.toast("Lunar Loungeの間は切り替えられません", "", "");
+        }
         {
             let p = self.phone.borrow();
             if p.peer.is_none() || p.asked.is_some() || p.taking.is_some() || p.away == phone {
@@ -918,6 +951,7 @@ mod tests {
     #[test]
     fn the_phone_is_only_told_what_it_cannot_reckon() {
         let told = state(1000., 0.);
+        let news = |told: Option<&PlayState>, now: &PlayState| news(told, now, DRIFT);
         assert!(news(None, &told));
         assert!(!news(Some(&told), &state(6000., 5000.)));
         assert!(!news(Some(&told), &state(6300., 5000.)));

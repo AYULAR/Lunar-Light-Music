@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use llm_core::LyricsData;
+use lunar_link::Command;
 use serde_json::{json, Value};
 use slint::{Model, ModelRc, Timer, TimerMode, VecModel};
 
@@ -157,6 +158,12 @@ impl App {
     }
 
     pub fn play_at(self: &Rc<Self>, i: usize) {
+        if self.asks_host(Command::PlayAt {
+            index: i,
+            edition: self.shown_edition(),
+        }) {
+            return;
+        }
         self.fresh_start();
         let t = self.queue.borrow_mut().jump_to(i).cloned();
         if let Some(t) = t {
@@ -165,12 +172,25 @@ impl App {
     }
 
     pub fn queue_move(self: &Rc<Self>, from: usize, to: usize) {
+        if self.asks_host(Command::Move {
+            from,
+            to,
+            edition: self.shown_edition(),
+        }) {
+            return;
+        }
         if self.queue.borrow_mut().move_item(from, to) {
             self.queue_changed(Some(to));
         }
     }
 
     pub fn queue_remove(self: &Rc<Self>, i: usize) {
+        if self.asks_host(Command::Remove {
+            index: i,
+            edition: self.shown_edition(),
+        }) {
+            return;
+        }
         if self.queue.borrow().current_index != Some(i) {
             self.queue.borrow_mut().remove(i);
             self.queue_changed(None);
@@ -178,6 +198,9 @@ impl App {
     }
 
     pub fn queue_clear(self: &Rc<Self>) {
+        if self.is_guest() {
+            return self.toast("すべて削除は、招待した人だけができます", "", "");
+        }
         let gone = self.queue.borrow_mut().clear_upcoming();
         self.queue_changed(None);
         if gone.is_empty() {
@@ -191,7 +214,7 @@ impl App {
     /// Puts back what was cleared last. False when nothing was.
     pub fn undo_clear(self: &Rc<Self>) -> bool {
         let gone = std::mem::take(&mut *self.cleared.borrow_mut());
-        if gone.is_empty() {
+        if gone.is_empty() || self.is_guest() {
             return false;
         }
         self.queue.borrow_mut().put_back(gone);

@@ -16,7 +16,9 @@ pub fn fair_order<T: PartialEq>(by: &[T], last: Option<&T>) -> Vec<usize> {
         people.push(me);
     }
     let rounds = people.iter().map(|(_, s)| s.len()).max().unwrap_or(0);
-    (0..rounds).flat_map(|r| people.iter().filter_map(move |(_, s)| s.get(r).copied())).collect()
+    (0..rounds)
+        .flat_map(|r| people.iter().filter_map(move |(_, s)| s.get(r).copied()))
+        .collect()
 }
 
 #[cfg(test)]

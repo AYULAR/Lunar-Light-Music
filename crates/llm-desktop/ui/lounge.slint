@@ -1,0 +1,196 @@
+// Lunar Lounge: who listens along, how one invites and comes, and what the others may do.
+import { S, Guest, Enter, TextButton } from "parts.slint";
+import { Sheet, Button, Entry, Label } from "lists.slint";
+
+// The letter of someone on their colour. Without a connection only the outline is left.
+export component Badge inherits Rectangle {
+    in property <Guest> who;
+    in property <length> size: 32px;
+    width: size; height: size; border-radius: size * 0.31;
+    background: who.here ? who.paint : transparent;
+    border-width: who.here ? 0px : 1.5px; border-color: S.sub;
+    animate background { duration: 300ms; easing: ease; }
+    Text { text: root.who.letter; color: root.who.here ? #14101d : S.sub; font-family: S.font-jp; font-size: root.size * 0.47; font-weight: 700; }
+}
+
+component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked <=> t.clicked;
+    width: 38px; height: 22px; border-radius: 11px;
+    background: on ? S.accent : S.light ? #221e2e33 : #ffffff2e;
+    opacity: enabled ? 1 : 0.5;
+    animate background { duration: 220ms; easing: ease; }
+    accessible-role: switch; accessible-checkable: true; accessible-checked: on; accessible-label: label; accessible-action-default => { t.clicked(); }
+    Rectangle { x: root.on ? 19px : 3px; y: 3px; width: 16px; height: 16px; border-radius: 8px; background: white; animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); } }
+    t := TouchArea { mouse-cursor: pointer; enabled: root.enabled; }
+}
+
+component SwitchRow inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback clicked <=> sw.clicked;
+    height: note == "" ? 34px : 44px;
+    Text { x: 0; y: root.note == "" ? 7px : 4px; width: parent.width - 52px; height: 20px; vertical-alignment: center; text: root.title; color: S.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+    if root.note != "": Text { x: 0; y: 24px; width: parent.width - 52px; height: 16px; vertical-alignment: center; text: root.note; color: S.sub; font-size: 11.5px; overflow: elide; }
+    sw := Switch { x: parent.width - self.width; on: root.on; label: root.title; enabled: root.enabled; }
+}
+
+// The people, small, and whether there is a connection. Opens the lounge.
+export component LoungeChip inherits Rectangle {
+    in property <bool> bare;
+    /// The most room there is.
+    in property <length> most: 1000px;
+    in property <bool> up;
+    property <int> n: min(S.lounge-people.length, most < 230px ? 3 : 8);
+    out property <length> want: 9px + n * 25px + (bare ? 6px : 5px + said.preferred-width + 14px);
+    width: min(want, most); height: 34px; border-radius: 17px; border-width: 1px; clip: true;
+    border-color: S.lounge-open ? S.accent.with-alpha(0.7) : S.line;
+    background: S.lounge-open ? S.accent.with-alpha(0.24) : t.has-hover ? (S.light ? S.mark : #ffffff24) : S.glass;
+    animate background, border-color { duration: 220ms; easing: ease; }
+    accessible-role: button; accessible-label: "Lunar Lounge、" + said.text; accessible-action-default => { t.clicked(); }
+    for i in root.n: Badge { x: 7px + i * 25px; y: 6px; size: 22px; who: S.lounge-people[i]; }
+    said := Text {
+        visible: !root.bare; x: 14px + root.n * 25px; height: 100%; vertical-alignment: center;
+        text: S.lounge-here ? "接続中" : S.lounge-host && S.lounge-people.length < 2 ? "参加待ち" : "切断";
+        color: S.lounge-here || (S.lounge-host && S.lounge-people.length < 2) ? S.text : S.light ? #b91c1c : #f3b0a8; font-size: 12px; font-weight: 600;
+    }
+    t := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { S.show-lounge(root.absolute-position.x, root.absolute-position.y + (root.up ? -10px : 44px), root.up); }
+    }
+}
+
+component PersonRow inherits Rectangle {
+    in property <Guest> who;
+    height: 42px;
+    Badge { x: 0; y: 5px; who: root.who; }
+    Text { x: 44px; width: parent.width - 124px; height: 100%; vertical-alignment: center; text: root.who.name; color: S.text; font-size: 14px; font-weight: 600; overflow: elide; }
+    property <bool> can: S.lounge-host && !who.you;
+    property <bool> over: can && (t.has-hover || out.over);
+    if !root.over: Text { x: parent.width - self.width; height: 100%; vertical-alignment: center; text: root.who.you ? "自分" : root.who.here ? "接続中" : "切断"; color: root.who.here || root.who.you ? S.sub : S.light ? #b91c1c : #f3b0a8; font-size: 12px; }
+    t := TouchArea { enabled: root.can; }
+    out := Rectangle {
+        out property <bool> over: ot.has-hover;
+        visible: root.over; x: parent.width - self.width; width: ol.preferred-width + 20px; height: 26px; border-radius: 13px;
+        background: ot.has-hover ? #f8717133 : (S.light ? S.mark : #ffffff14);
+        accessible-role: button; accessible-label: root.who.name + "を退出させる"; accessible-action-default => { ot.clicked(); }
+        ol := Text { text: "退出させる"; color: ot.has-hover ? #f87171 : S.sub; font-size: 11.5px; }
+        ot := TouchArea { enabled: root.over; mouse-cursor: pointer; clicked => { S.lounge-send-away(root.who.n); } }
+    }
+}
+
+component Wide inherits Rectangle {
+    in property <string> text;
+    in property <bool> main;
+    in property <bool> warn;
+    in property <image> icon;
+    callback clicked <=> t.clicked;
+    height: 40px; border-radius: 20px; border-width: main ? 0px : 1px; border-color: S.line;
+    background: main ? (t.has-hover ? S.accent.brighter(12%) : S.accent) : t.has-hover ? (S.light ? S.mark : #ffffff24) : S.glass;
+    animate background { duration: 220ms; easing: ease; }
+    accessible-role: button; accessible-label: text; accessible-action-default => { t.clicked(); }
+    if root.main: Image { x: (parent.width - words.preferred-width) / 2 - 24px; width: 16px; height: 16px; source: root.icon; colorize: #14101d; }
+    words := Text { text: root.text; color: root.main ? #14101d : root.warn ? (S.light ? #b91c1c : #f3b0a8) : S.text; font-size: 13.5px; font-weight: 700; }
+    t := TouchArea { mouse-cursor: pointer; }
+}
+
+// The window that opens from the chip.
+export component LoungePanel inherits Enter {
+    rise: 6px; time: 200ms;
+    property <length> people: S.lounge-people.length * 42px;
+    property <length> want: 56px + people + 10px + (S.lounge-host ? 50px + 11px + 28px + 44px + 34px + 34px + 11px + 44px + 8px : S.lounge-turns ? 28px : 0px) + 40px + 16px;
+    width: 340px; height: min(want, S.win-h - 16px);
+    x: clamp(S.lounge-x, 8px, S.win-w - self.width - 8px);
+    y: clamp(S.lounge-y - (S.lounge-up ? self.height : 0px), 8px, max(8px, S.win-h - self.height - 8px)) + self.dy;
+    border-radius: 18px; background: S.flat ? (S.light ? #ffffff : #1a1929) : S.light ? #fefeff : #12101c;
+    drop-shadow-color: S.light ? #221e2e38 : #00000099; drop-shadow-offset-y: 24px; drop-shadow-blur: 60px;
+    TouchArea { }
+    Flickable {
+        x: 0; y: 0; width: parent.width; height: parent.height; content-height: root.want; interactive: root.want > root.height;
+        Text { x: 18px; y: 18px; height: 22px; vertical-alignment: center; text: "Lunar Lounge"; color: S.text; font-size: 15px; font-weight: 700; }
+        Text { x: parent.width - 18px - self.width; y: 18px; height: 22px; vertical-alignment: center; text: S.lounge-people.length + "人 / 8人まで"; color: S.sub; font-size: 12px; }
+        for p[i] in S.lounge-people: PersonRow { x: 18px; y: 50px + i * 42px; width: root.width - 36px; who: p; }
+        if S.lounge-host: Rectangle {
+            x: 18px; y: 60px + root.people; width: root.width - 36px; height: 264px;
+            Wide { y: 0; main: true; icon: @image-url("icons/share.svg"); text: "招待をコピー"; clicked => { S.lounge-copy(false); } }
+            Rectangle { y: 50px; height: 1px; background: S.line; }
+            Text { x: 0; y: 60px; height: 18px; vertical-alignment: center; text: "参加者ができること"; color: S.sub; font-size: 12px; font-weight: 600; }
+            SwitchRow { y: 82px; title: "再生の操作"; note: "再生、停止、曲送り、位置"; on: S.lounge-play; clicked => { S.lounge-switch(0); } }
+            SwitchRow { y: 126px; title: "曲を足す"; on: S.lounge-add; clicked => { S.lounge-switch(1); } }
+            SwitchRow { y: 160px; title: "並べ替えと削除"; on: S.lounge-arrange; clicked => { S.lounge-switch(2); } }
+            Rectangle { y: 199px; height: 1px; background: S.line; }
+            SwitchRow { y: 206px; title: "足した人の順番に回す"; note: "1人の曲が続かないように並べます"; on: S.lounge-turns; clicked => { S.lounge-switch(3); } }
+        }
+        if !S.lounge-host && S.lounge-turns: Text { x: 18px; y: 56px + root.people; width: root.width - 36px; height: 20px; vertical-alignment: center; text: "曲は、足した人の順番に回ります"; color: S.sub; font-size: 12px; }
+        Wide { x: 18px; y: root.want - 56px; width: root.width - 36px; warn: true; text: S.lounge-host ? "Lunar Loungeを終わる" : "退出する"; clicked => { S.lounge-open = false; S.lounge-leave(); } }
+    }
+    Rectangle { border-radius: 18px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px; }
+}
+
+// Someone wants to come in.
+export component LoungeAsk inherits Enter {
+    rise: -10px; time: 260ms;
+    width: 336px; height: 146px;
+    x: (S.win-w - self.width) / 2; y: 60px + self.dy;
+    border-radius: 20px; background: S.flat ? (S.light ? #ffffff : #1a1929) : S.light ? #fefeff : #14121f;
+    drop-shadow-color: S.light ? #221e2e38 : #000000a6; drop-shadow-offset-y: 20px; drop-shadow-blur: 50px;
+    TouchArea { }
+    Rectangle { border-radius: 20px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px; }
+    Text { x: 18px; y: 17px; width: parent.width - 36px; height: 22px; horizontal-alignment: center; vertical-alignment: center; text: S.lounge-asks + "が参加を待っています"; color: S.text; font-size: 15px; font-weight: 700; overflow: elide; }
+    Text { x: 18px; y: 43px; width: parent.width - 36px; height: 36px; horizontal-alignment: center; text: "心当たりがなければ断ってください。\n断ると、この招待ではもう入れません。"; color: S.sub; font-size: 12px; }
+    Wide { x: 18px; y: 90px; width: 142px; text: "断る"; clicked => { S.lounge-answer(false); } }
+    Wide { x: 168px; y: 90px; width: 150px; text: "参加を許す"; main: true; clicked => { S.lounge-answer(true); } }
+}
+
+export component LoungeModal inherits Sheet {
+    property <bool> busy: S.lounge-step != "";
+    title: "Lunar Lounge";
+    widest: 480px;
+    tall: busy ? 226px : S.lounge-note != "" ? 462px : 416px;
+    if !root.busy: Rectangle {
+        Text { x: 23px; y: 68px; width: root.inner; height: 40px; text: "離れた友人と、同じ曲を同じ場所で聴けます。\n音はそれぞれのLunarから鳴ります。"; color: S.sub; font-size: 13px; wrap: word-wrap; }
+        Label { x: 23px; y: 120px; text: "ほかの人に見せる名前"; }
+        Entry { x: 23px; y: 141px; width: root.inner; label: "ほかの人に見せる名前"; hint: "ニックネーム"; first: S.lounge-name == ""; text <=> S.lounge-name; }
+        SwitchRow { x: 23px; y: 194px; width: root.inner; title: "IPアドレスを相手に見せない"; note: "中継だけを通ります。つながらない日もあります"; on: S.lounge-hidden; clicked => { S.lounge-hidden = !S.lounge-hidden; } }
+        Wide { x: 23px; y: 252px; width: root.inner; main: S.lounge-paste == ""; icon: @image-url("icons/share.svg"); text: "始めて、招待をコピー"; clicked => { S.lounge-invite(); } }
+        Rectangle { x: 23px; y: 310px; width: root.inner; height: 1px; background: S.line; }
+        Label { x: 23px; y: 326px; text: "招待を受け取ったとき"; }
+        Entry { x: 23px; y: 347px; width: root.inner - 104px; label: "受け取った招待"; hint: "届いた招待を貼り付ける"; text <=> S.lounge-paste; done => { S.lounge-join(); } }
+        Button { x: root.box-w - 23px - self.width; y: 348px; look: S.lounge-paste != "" ? 1 : 0; text: "参加する"; enabled: S.lounge-paste != ""; clicked => { S.lounge-join(); } }
+        Text { x: 23px; y: 402px; width: root.inner; height: 40px; text: S.lounge-note; color: S.light ? #b91c1c : #ff9a9a; font-size: 12.5px; wrap: word-wrap; }
+    }
+    if root.busy: Rectangle {
+        Text { x: 23px; y: 84px; width: root.inner; height: 24px; horizontal-alignment: center; vertical-alignment: center; text: S.lounge-step == "opening" ? "準備しています…" : "相手が参加を許すのを待っています…"; color: S.text; font-size: 15px; font-weight: 600; }
+        Text { x: 23px; y: 112px; width: root.inner; height: 20px; horizontal-alignment: center; vertical-alignment: center; text: S.lounge-step == "opening" ? "" : "参加すると、今の曲は止まり、相手と同じ曲に切り替わります"; color: S.sub; font-size: 12.5px; overflow: elide; }
+        Button { x: (root.box-w - self.width) / 2; y: 156px; text: "やめる"; clicked => { S.modal = ""; } }
+    }
+}
+
+// Whole playlists for the queue of everyone.
+export component LoungeLists inherits Sheet {
+    property <length> list-h: S.lists.length > 0 ? S.lists.length * 54px : 43px;
+    property <bool> busy: S.lounge-step != "";
+    title: "プレイリストを足す";
+    tall: 100px + list-h + 128px;
+    Text { x: 23px; y: 66px; width: root.inner; height: 20px; vertical-alignment: center; text: "選んだ曲が、みんなのキューに入ります。"; color: S.sub; font-size: 12.5px; }
+    if S.lists.length == 0: Text { x: 23px; y: 104px; width: root.inner; height: 20px; text: "プレイリストがありません"; color: S.sub; font-size: 13px; }
+    for it[i] in S.lists: Rectangle {
+        property <bool> on: S.lounge-picks[i];
+        x: 23px; y: 96px + i * 54px; width: root.inner; height: 50px; border-radius: 12px; border-width: 1px;
+        border-color: on ? S.accent.with-alpha(0.5) : transparent;
+        background: on ? S.accent.with-alpha(0.16) : pt.has-hover ? (S.light ? S.mark : #ffffff17) : transparent;
+        animate background, border-color { duration: 200ms; easing: ease; }
+        accessible-role: checkbox; accessible-checkable: true; accessible-checked: on; accessible-label: it.title; accessible-action-default => { S.lounge-pick(i); }
+        Rectangle { x: 7px; y: 7px; width: 36px; height: 36px; border-radius: 8px; background: it.thumb ? #ffffff12 : S.accent.with-alpha(0.22); if it.ready: Image { width: 100%; height: 100%; source: it.img; } if !it.thumb: Text { text: "♪"; color: S.accent; font-size: 15px; } }
+        Text { x: 55px; width: parent.width - 100px; height: 100%; vertical-alignment: center; text: it.title; color: S.text; font-size: 14px; font-weight: 600; overflow: elide; }
+        Rectangle { x: parent.width - 34px; width: 20px; height: 20px; border-radius: 6px; border-width: 1.5px; border-color: parent.on ? S.accent : S.sub; background: parent.on ? S.accent : transparent; if S.lounge-picks[i]: Text { text: "✓"; color: #14101d; font-size: 12px; font-weight: 800; } }
+        pt := TouchArea { mouse-cursor: pointer; enabled: !root.busy; clicked => { S.lounge-pick(i); } }
+    }
+    SwitchRow { x: 23px; y: 104px + root.list-h; width: root.inner; title: "もう入っている曲は飛ばす"; on: S.lounge-skip; clicked => { S.lounge-skip = !S.lounge-skip; } }
+    Text { x: 23px; y: 154px + root.list-h; width: root.inner - 150px; height: 38px; vertical-alignment: center; text: root.busy ? "読み込み中…" : S.lounge-note; color: root.busy ? S.sub : S.light ? #b91c1c : #ff9a9a; font-size: 12.5px; wrap: word-wrap; overflow: elide; }
+    Button { x: root.box-w - 23px - self.width; y: 154px + root.list-h; look: 1; enabled: S.lounge-picked > 0 && !root.busy; text: S.lounge-picked > 0 ? S.lounge-picked + "件を足す" : "足す"; clicked => { S.lounge-add-lists(); } }
+}

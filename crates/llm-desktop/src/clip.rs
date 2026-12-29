@@ -32,7 +32,8 @@ impl App {
     }
 
     fn songs_only(&self) -> bool {
-        self.set.borrow().songs_only
+        // In a lounge everyone hears the song itself.
+        self.set.borrow().songs_only || self.in_lounge()
     }
 
     fn as_video(&self, id: &str) -> bool {
@@ -177,6 +178,13 @@ impl App {
         let on = !self.s().get_video_on();
         *self.chosen.borrow_mut() = Some((id, on));
         self.show_as(on);
+    }
+
+    /// Back from the video to the song.
+    pub fn leave_video(self: &Rc<Self>) {
+        self.show_as(false);
+        *self.clip.borrow_mut() = None;
+        self.s().set_video_there(false);
     }
 
     /// From the song to its video or back, at the same place.

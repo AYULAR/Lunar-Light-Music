@@ -22,7 +22,7 @@ pub use iroh::EndpointAddr as Address;
 /// The public key of a Lunar. Only the holder of its secret key can answer to it or call with it.
 pub use iroh::EndpointId as PeerId;
 use words::Answer;
-pub use words::{Command, Hello, PlayState, Queue, Word};
+pub use words::{Command, Hello, Person, PlayState, Queue, Room, Word};
 
 /// Changes when the two sides could no longer understand each other at all.
 const ALPN: &[u8] = b"lunar/link/1";

@@ -376,6 +376,17 @@ pub fn place_key(id: &str, place: &str) -> String {
     format!("{id} {place}")
 }
 
+/// Every song of a page that was read.
+pub fn songs_of(page: &Value) -> Vec<Value> {
+    page["sections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|s| s["items"].as_array().cloned().unwrap_or_default())
+        .filter(is_song)
+        .collect()
+}
+
 impl App {
     /// A list entry; `known` keeps what a click on it needs.
     pub fn make_item(v: &Value) -> Item {
@@ -701,7 +712,7 @@ impl App {
     }
 
     /// Asks for a page and keeps it, unless something about it was changed meanwhile.
-    fn fetched(
+    pub fn fetched(
         self: &Rc<Self>,
         kind: String,
         id: String,
@@ -1148,13 +1159,7 @@ impl App {
             Ok(v) => v,
             Err(e) => return self.toast("再生できませんでした", e, ""),
         };
-        let songs: Vec<Value> = page["sections"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|s| s["items"].as_array().cloned().unwrap_or_default())
-            .filter(is_song)
-            .collect();
+        let songs = songs_of(page);
         let Some(first) = songs.first() else {
             return self.toast("再生できる曲がありません", text(page, "title"), "");
         };
@@ -1174,8 +1179,11 @@ impl App {
             if !songs.is_empty() {
                 at = self.start.elapsed().subsec_nanos() as usize / 7 % songs.len();
             }
-            self.queue.borrow_mut().set_shuffle(true);
-            self.s().set_shuffle(true);
+            // What the lounge plays is not thrown together for one list.
+            if !self.in_lounge() {
+                self.queue.borrow_mut().set_shuffle(true);
+                self.s().set_shuffle(true);
+            }
         }
         if songs.is_empty() {
             if self.sift.borrow().query.is_empty() {
@@ -1476,6 +1484,10 @@ impl App {
             self.pick_suggest(at as usize);
         } else {
             let query = self.s().get_query();
+            if self.found_invite(&query) {
+                self.s().set_query("".into());
+                return self.hide_suggest();
+            }
             self.start_search(&query);
         }
     }
@@ -1528,7 +1540,7 @@ impl App {
             if compares {
                 self.choose_backing(v);
             }
-            if compares && !self.queue.borrow().items.is_empty() {
+            if compares && !self.is_guest() && !self.queue.borrow().items.is_empty() {
                 // From one singer to the next, and then on with the queue as it was.
                 let i = self.queue.borrow_mut().play_next(js_item_to_track(v));
                 self.queue_changed(Some(i));
@@ -1716,14 +1728,31 @@ impl App {
             Act::PlayList(shuffle) => self.play_card(&v, shuffle),
             Act::Radio => self.start(track(), Some(format!("RDAMVM{}", text(&v, "id"))), None),
             Act::Next => {
+                if self.lounge_adds(vec![track()], true) {
+                    return;
+                }
                 let i = self.queue.borrow_mut().play_next(track());
                 self.queue_changed(Some(i));
                 self.toast("次に再生に追加しました", title, pic);
             }
             Act::Enqueue => {
+                if self.lounge_adds(vec![track()], false) {
+                    return;
+                }
                 let i = self.queue.borrow_mut().enqueue_end(track());
                 self.queue_changed(Some(i));
                 self.toast("キューに追加しました", title, pic);
+            }
+            Act::Front if self.is_guest() => {
+                let to = self.s().get_queue_now() + 1;
+                self.queue_move(
+                    at.unwrap_or(0),
+                    if at < Some(to as usize) {
+                        to as usize - 1
+                    } else {
+                        to as usize
+                    },
+                );
             }
             Act::Front => {
                 let to = self.queue.borrow_mut().move_next(at.unwrap_or(0));

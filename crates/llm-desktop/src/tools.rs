@@ -72,7 +72,13 @@ impl App {
             }
             "sleep" => self.open_modal("sleep"),
             "speed" => {
-                let to = next_speed(self.set.borrow().playback_speed);
+                let now = self
+                    .lounge_state_speed()
+                    .unwrap_or(self.set.borrow().playback_speed);
+                let to = next_speed(now);
+                if self.asks_host(lunar_link::Command::Speed { to }) {
+                    return;
+                }
                 self.change(|s| s.playback_speed = to);
             }
             "ab" => self.press_ab(),
@@ -236,6 +242,9 @@ impl App {
         if self.current().is_none() {
             return self.notice("曲を選んでください", false);
         }
+        if self.is_guest() {
+            return self.notice("Lunar Loungeに参加している間は使えません", true);
+        }
         let now = self.place().0;
         match press(now, self.ab.get()) {
             Press::Start => {
@@ -366,6 +375,10 @@ impl App {
     fn fall_asleep(self: &Rc<Self>) {
         self.sleep.set(Sleep::Off);
         self.show_sleep();
+        if self.is_guest() {
+            // The others go on.
+            self.end_lounge();
+        }
         self.hold();
     }
 

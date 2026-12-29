@@ -402,6 +402,16 @@ impl App {
         self.show_side(library);
     }
 
+    /// The playlists in the sidebar, in their order.
+    pub fn side_ids(&self) -> Vec<String> {
+        self.lists
+            .borrow()
+            .side
+            .iter()
+            .map(|v| text(v, "id").to_string())
+            .collect()
+    }
+
     pub fn show_side(&self, library: Vec<Value>) {
         let mut side = self.back.local_cards();
         side.extend(self.lists.borrow().sidebar(library.clone()));

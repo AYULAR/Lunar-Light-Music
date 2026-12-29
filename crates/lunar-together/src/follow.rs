@@ -34,12 +34,20 @@ pub struct Mine<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     /// Start this song at this place, in milliseconds.
-    Start { track: Track, position: f64, playing: bool },
+    Start {
+        track: Track,
+        position: f64,
+        playing: bool,
+    },
     Pause,
     Resume,
-    Seek { position: f64 },
+    Seek {
+        position: f64,
+    },
     /// Set the speed. Not the one the person chose, but that with the catching up in it.
-    Speed { to: f32 },
+    Speed {
+        to: f32,
+    },
 }
 
 /// What is shown about it.
@@ -73,13 +81,24 @@ impl Follow {
     pub fn look(&mut self, s: &PlayState, mine: Mine, now: f64, theirs: f64) -> Vec<Step> {
         let Some(track) = &s.track else {
             self.standing = Standing::Waiting;
-            return if mine.playing { vec![Step::Pause] } else { vec![] };
+            return if mine.playing {
+                vec![Step::Pause]
+            } else {
+                vec![]
+            };
         };
         let place = s.position_at(theirs).max(0.);
         if mine.id != Some(&track.id) {
-            let asked = self.began.as_ref().is_some_and(|(id, at)| *id == track.id && now - at < AGAIN);
+            let asked = self
+                .began
+                .as_ref()
+                .is_some_and(|(id, at)| *id == track.id && now - at < AGAIN);
             self.standing = Standing::Waiting;
-            return if asked { vec![] } else { self.start(track, place, s, now) };
+            return if asked {
+                vec![]
+            } else {
+                self.start(track, place, s, now)
+            };
         }
         if mine.failed {
             self.standing = Standing::Cannot;
@@ -98,10 +117,22 @@ impl Follow {
         }
         let off = mine.position - place;
         if now >= self.rest {
-            let end = track.duration_secs.map_or(f64::MAX, |d| d as f64 * 1e3 - END);
-            self.standing = if off.abs() <= FAR.min(NEAR * 3.) { Standing::Same } else { Standing::Off };
+            let end = track
+                .duration_secs
+                .map_or(f64::MAX, |d| d as f64 * 1e3 - END);
+            self.standing = if off.abs() <= FAR.min(NEAR * 3.) {
+                Standing::Same
+            } else {
+                Standing::Off
+            };
             // Paused, there is no catching up.
-            let far = if !s.playing { NEAR } else if self.fresh { LATE } else { FAR };
+            let far = if !s.playing {
+                NEAR
+            } else if self.fresh {
+                LATE
+            } else {
+                FAR
+            };
             self.fresh = false;
             if off.abs() > far && (place < end || !s.playing) {
                 self.catching = false;
@@ -113,9 +144,18 @@ impl Follow {
                 self.catching = false;
             }
         }
-        let want = if self.catching { s.speed * (1. - CATCH_UP * off.signum() as f32) } else { s.speed };
+        let want = if self.catching {
+            s.speed * (1. - CATCH_UP * off.signum() as f32)
+        } else {
+            s.speed
+        };
         steps.extend(self.at_speed(want));
         steps
+    }
+
+    /// The speed it should have now.
+    pub fn speed(&self) -> Option<f32> {
+        self.speed
     }
 
     /// Another song or a jump that was done by hand here and is on its way to the other one.
@@ -127,7 +167,11 @@ impl Follow {
         self.began = Some((track.id.clone(), now));
         self.rest = now + SETTLE;
         (self.catching, self.fresh) = (false, true);
-        let mut steps = vec![Step::Start { track: track.clone(), position: place, playing: s.playing }];
+        let mut steps = vec![Step::Start {
+            track: track.clone(),
+            position: place,
+            playing: s.playing,
+        }];
         steps.extend(self.at_speed(s.speed));
         steps
     }
@@ -148,10 +192,30 @@ mod tests {
     const THEIR_CLOCK: f64 = 777_000.; // ahead of ours by this
 
     fn song(id: &str) -> Track {
-        Track { id: id.into(), title: id.into(), artists: vec![], artist_id: None, album: None, album_id: None, duration_secs: Some(200), thumbnail_url: None }
+        Track {
+            id: id.into(),
+            title: id.into(),
+            artists: vec![],
+            artist_id: None,
+            album: None,
+            album_id: None,
+            duration_secs: Some(200),
+            thumbnail_url: None,
+        }
     }
     fn state(id: &str, position: f64, at: f64) -> PlayState {
-        PlayState { track: Some(song(id)), playing: true, position, at: at + THEIR_CLOCK, speed: 1., volume: 1., shuffle: false, repeat: Default::default(), index: None, edition: 0 }
+        PlayState {
+            track: Some(song(id)),
+            playing: true,
+            position,
+            at: at + THEIR_CLOCK,
+            speed: 1.,
+            volume: 1.,
+            shuffle: false,
+            repeat: Default::default(),
+            index: None,
+            edition: 0,
+        }
     }
 
     /// A player that takes a while to load, and does what it is told.
@@ -166,16 +230,35 @@ mod tests {
     }
     impl Player {
         fn new() -> Self {
-            Self { id: None, position: 0., playing: false, speed: 1., loads: 0., failed: false, steps: vec![] }
+            Self {
+                id: None,
+                position: 0.,
+                playing: false,
+                speed: 1.,
+                loads: 0.,
+                failed: false,
+                steps: vec![],
+            }
         }
         fn run(&mut self, f: &mut Follow, s: &PlayState, from: f64, to: f64) {
             let mut now = from;
             while now < to {
-                let mine = Mine { id: self.id.as_deref(), playing: self.playing, ready: self.loads <= 0., failed: self.failed, position: self.position };
+                let mine = Mine {
+                    id: self.id.as_deref(),
+                    playing: self.playing,
+                    ready: self.loads <= 0.,
+                    failed: self.failed,
+                    position: self.position,
+                };
                 for step in f.look(s, mine, now, now + THEIR_CLOCK) {
                     match &step {
-                        Step::Start { track, position, playing } => {
-                            (self.id, self.position, self.playing, self.loads) = (Some(track.id.clone()), *position, *playing, 1_200.);
+                        Step::Start {
+                            track,
+                            position,
+                            playing,
+                        } => {
+                            (self.id, self.position, self.playing, self.loads) =
+                                (Some(track.id.clone()), *position, *playing, 1_200.);
                         }
                         Step::Pause => self.playing = false,
                         Step::Resume => self.playing = true,
@@ -205,7 +288,11 @@ mod tests {
         let (mut f, mut p) = (Follow::default(), Player::new());
         let s = state("a", 30_000., 0.);
         p.run(&mut f, &s, 0., 90_000.);
-        assert!(off(&p, &s, 90_000.).abs() < NEAR, "{}", off(&p, &s, 90_000.));
+        assert!(
+            off(&p, &s, 90_000.).abs() < NEAR,
+            "{}",
+            off(&p, &s, 90_000.)
+        );
         assert_eq!(p.count(|s| matches!(s, Step::Start { .. })), 1);
         assert!(p.count(|s| matches!(s, Step::Seek { .. })) <= 1);
         assert_eq!((f.standing, p.speed), (Standing::Same, 1.));
@@ -226,7 +313,10 @@ mod tests {
     fn pause_and_resume_at_the_same_place() {
         let (mut f, mut p) = (Follow::default(), Player::new());
         p.run(&mut f, &state("a", 0., 0.), 0., 60_000.);
-        let still = PlayState { playing: false, ..state("a", 60_400., 60_000.) };
+        let still = PlayState {
+            playing: false,
+            ..state("a", 60_400., 60_000.)
+        };
         p.run(&mut f, &still, 60_000., 65_000.);
         assert!(!p.playing);
         assert!((p.position - 60_400.).abs() < 1., "{}", p.position);
@@ -238,7 +328,10 @@ mod tests {
     #[test]
     fn the_chosen_speed_is_kept() {
         let (mut f, mut p) = (Follow::default(), Player::new());
-        let s = PlayState { speed: 1.25, ..state("a", 0., 0.) };
+        let s = PlayState {
+            speed: 1.25,
+            ..state("a", 0., 0.)
+        };
         p.run(&mut f, &s, 0., 90_000.);
         assert_eq!(p.speed, 1.25);
         assert!(off(&p, &s, 90_000.).abs() < NEAR);
@@ -260,7 +353,15 @@ mod tests {
     fn nothing_on_is_nothing_here() {
         let (mut f, mut p) = (Follow::default(), Player::new());
         p.run(&mut f, &state("a", 0., 0.), 0., 5_000.);
-        p.run(&mut f, &PlayState { track: None, ..state("a", 0., 5_000.) }, 5_000., 8_000.);
+        p.run(
+            &mut f,
+            &PlayState {
+                track: None,
+                ..state("a", 0., 5_000.)
+            },
+            5_000.,
+            8_000.,
+        );
         assert!(!p.playing);
         assert_eq!(p.count(|s| *s == Step::Pause), 1);
     }

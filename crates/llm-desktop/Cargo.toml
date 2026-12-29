@@ -15,6 +15,8 @@ path = "src/main.rs"
 [features]
 # A step for `--script` that tries likes and playlists on the account that is signed in.
 account-test = []
+# Steering by a file, for tests of the lounge.
+probe = []
 
 [dependencies]
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "unstable-winit-030", "renderer-femtovg", "renderer-software"] }
@@ -25,6 +27,7 @@ llm-api = { path = "../llm-api" }
 llm-storage = { path = "../llm-storage" }
 lunar-link = { path = "../lunar-link" }
 lunar-pair = { path = "../lunar-pair" }
+lunar-together = { path = "../lunar-together" }
 serde.workspace = true
 qrcode = { version = "0.14", default-features = false }
 tokio = { workspace = true, features = ["io-util"] }

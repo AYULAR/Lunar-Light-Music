@@ -6,13 +6,17 @@
 mod door;
 mod follow;
 mod invite;
+mod party;
 mod rights;
+mod safe;
 mod turns;
 
 pub use door::{Asked, Door, MOST};
 pub use follow::{Follow, Mine, Standing, Step};
 pub use invite::Invite;
+pub use party::Party;
 pub use rights::Rights;
+pub use safe::{safe_track, LONGEST};
 pub use turns::fair_order;
 
 /// What such a call says it is for (`lunar_link::Hello::purpose`).
@@ -20,8 +24,15 @@ pub const PURPOSE: &str = "together";
 
 /// A name as it may be shown: the other one chose it.
 pub fn shown_name(name: &str) -> String {
-    let odd = |c: &char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let odd = |c: &char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
     let name: String = name.chars().filter(|c| !odd(c)).take(24).collect();
     let name = name.trim();
-    if name.is_empty() { "友人".into() } else { name.into() }
+    if name.is_empty() {
+        "友人".into()
+    } else {
+        name.into()
+    }
 }
