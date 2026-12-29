@@ -55,7 +55,7 @@ use llm_core::{
     Track, VizColorMode,
 };
 use llm_storage::{
-    AuthStore, DiskLruCache, HomeCacheStore, ImageDiskCache, PlaybackStateStore,
+    AuthStore, DiskLruCache, HomeCacheStore, ImageDiskCache, LocalLists, PlaybackStateStore,
     SavedPlaybackState, SettingsStore, SqliteStore,
 };
 use llm_ytm::cookies::fetch_up_next_public;
@@ -80,6 +80,8 @@ struct Back {
     engine: Option<AudioEngine>,
     ytm: Option<YtmClient>,
     db: Option<SqliteStore>,
+    /// The playlists that are only on this computer.
+    own_lists: Option<LocalLists>,
     home: Option<HomeCacheStore>,
     /// The lyrics chosen by hand, one file for each song.
     picked_lyrics: Option<PathBuf>,
@@ -2035,6 +2037,7 @@ impl App {
             !s.sidebar_playlists_collapsed));
         on!(on_open_list, |me, i| me.open_list(i as usize));
         on!(on_new_list, |me, with| me.ask_new(with));
+        on!(on_form_place, |me, here| me.set_form_place(here));
         on!(on_manage_list, |me| me.ask_manage());
         on!(on_save_list, |me| me.save_shown());
         on!(on_share_by, |me, way| me.share_by(&way));
@@ -2430,6 +2433,7 @@ fn main() {
             engine: None,
             ytm: None,
             db: None,
+            own_lists: LocalLists::in_memory().ok(),
             home: None,
             searches_file: None,
             picked_lyrics: None,
@@ -2478,6 +2482,9 @@ fn main() {
             engine: Some(engine),
             ytm,
             db: SqliteStore::with_path(dir.join("lunar.db")).ok(),
+            own_lists: LocalLists::open(&dir.join("playlists.db"))
+                .inspect_err(|e| eprintln!("playlists: {e}"))
+                .ok(),
             home: Some(HomeCacheStore::with_path(cached.join("home.json"))),
             picked_lyrics: Some(cached.join("lyrics").join("picked")),
             update: Default::default(),
@@ -2793,6 +2800,8 @@ async fn up_next(
     id: &str,
     list: Option<&str>,
 ) -> Result<Vec<Track>, String> {
+    // YouTube Music does not know the playlists of this computer, and is not told of them.
+    let list = list.filter(|l| !llm_storage::is_local_list(l));
     if let Some(c) = client {
         if let Ok(t) = c.fetch_up_next(id, list).await {
             if !t.is_empty() {
@@ -2977,6 +2986,34 @@ fn demo_page(app: &Rc<App>, dir: &str, page: &str) {
         if !matches!(page, "picker" | "manage") {
             return;
         }
+    }
+    // The same with playlists that are only on this computer.
+    if let (Some(page), Ok(l)) = (page.strip_prefix("here"), app.back.own_lists()) {
+        let some = [&many[1..2], &many[3..4], &many[6..14]].concat();
+        let _ = l.create("作業用", "", &many[2..9]);
+        let id = l.create(
+            "夜にひとりで聴く",
+            "ログインしなくても使えるリストです。",
+            &some,
+        );
+        let id = id.unwrap_or_default();
+        app.demo_lists(cards("playlist", "P", ""));
+        match page {
+            "new" => {
+                app.ask_new(false);
+                app.s().set_form_name("朝の支度".into());
+                app.set_form_place(true);
+            }
+            "pick" => app.ask_pick(vec![many[3].clone()]),
+            "library" => app.go_name("library"),
+            _ => app.go(pages::Nav::Page {
+                kind: "playlist".into(),
+                id,
+                title: String::new(),
+                thumbnail: String::new(),
+            }),
+        }
+        return;
     }
     match page {
         "newpl" => app.ask_new(false),

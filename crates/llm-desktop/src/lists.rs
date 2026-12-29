@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use llm_core::is_valid_video_id;
+use llm_storage::{is_local_list, LocalLists, LOCAL_LABEL};
 use llm_ytm::cookies::bare_playlist_id;
 use serde_json::{json, Value};
 use slint::{Model, TimerMode};
@@ -43,9 +44,13 @@ pub struct Lists {
     /// Whether the open page belongs to the account, when the page says so.
     owned: Option<bool>,
     side: Vec<Value>,
+    /// The part of `side` that YouTube Music knows.
+    library: Vec<Value>,
     /// The songs a playlist is being chosen or made for.
     songs: Vec<Value>,
     pub privacy: usize,
+    /// Where the next new playlist goes, once that was chosen: only here, or not.
+    here: Option<bool>,
     /// The playlists on offer for `songs`, and whether each has them all.
     offer: Vec<(Value, bool)>,
     /// The songs in the own playlists, as they were read a short while ago.
@@ -97,6 +102,13 @@ fn offer(mine: &[Value], server: Vec<Value>) -> Vec<(Value, bool)> {
 
 fn bare(id: &str) -> String {
     bare_playlist_id(id).to_string()
+}
+
+/// The line under a playlist's name where songs are put into it.
+fn pick_note(here: bool, has: bool) -> String {
+    let parts = [(here, LOCAL_LABEL), (has, "追加済み")];
+    let parts: Vec<&str> = parts.iter().filter(|p| p.0).map(|p| p.1).collect();
+    parts.join(" • ")
 }
 
 impl Lists {
@@ -154,10 +166,11 @@ enum Edit {
     New {
         title: String,
         about: String,
-        privacy: &'static str,
-        songs: Vec<String>,
+        /// None: only on this computer.
+        privacy: Option<&'static str>,
+        songs: Vec<Value>,
     },
-    Add(Vec<String>),
+    Add(Vec<Value>),
     /// The songs, and their places in the playlist when those are known.
     Drop(Vec<(String, String)>),
     Move(String, Option<String>),
@@ -182,8 +195,43 @@ fn dropping(songs: &[Value]) -> Edit {
     Edit::Drop(songs.iter().map(with_place).collect())
 }
 
-/// Changes a playlist of the account; a new one's id comes back.
+impl Back {
+    pub fn own_lists(&self) -> Result<&LocalLists, String> {
+        let l = self.own_lists.as_ref();
+        l.ok_or("この端末のプレイリストを開けませんでした".into())
+    }
+
+    /// The playlists that are only here, the one changed last first.
+    pub fn local_cards(&self) -> Vec<Value> {
+        let l = self.own_lists.as_ref().and_then(|l| l.all().ok());
+        l.unwrap_or_default()
+    }
+}
+
+/// The same changes to a playlist that is only here.
+fn edit_here(l: &LocalLists, id: &str, what: Edit) -> Result<String, String> {
+    match what {
+        Edit::New {
+            title,
+            about,
+            songs,
+            ..
+        } => return l.create(&title, &about, &songs),
+        Edit::Add(songs) => l.add(id, &songs).map(|_| ())?,
+        Edit::Drop(songs) => l.remove(id, &songs)?,
+        Edit::Move(place, before) => l.arrange(id, &place, before.as_deref())?,
+        Edit::Keep(_) => return Err("対象が不正です".into()),
+        Edit::Change { name, about } => l.describe(id, name.as_deref(), about.as_deref())?,
+        Edit::Delete => l.delete(id)?,
+    }
+    Ok(String::new())
+}
+
+/// Changes an own playlist, here or in the account; a new one's id comes back.
 async fn edit(back: &Back, id: &str, what: Edit) -> Result<String, String> {
+    if is_local_list(id) || matches!(what, Edit::New { privacy: None, .. }) {
+        return edit_here(back.own_lists()?, id, what);
+    }
     if back.auth.is_none() {
         // Fixed contents only: nothing leaves this machine.
         return Ok("PLdemo-new".into());
@@ -203,12 +251,15 @@ async fn edit(back: &Back, id: &str, what: Edit) -> Result<String, String> {
             privacy,
             songs,
         } => {
-            let songs: Vec<String> = songs.into_iter().filter(|s| is_valid_video_id(s)).collect();
+            let songs: Vec<String> = ids(&songs)
+                .into_iter()
+                .filter(|s| is_valid_video_id(s))
+                .collect();
             return c
-                .create_playlist(&title, &songs, privacy, Some(&about))
+                .create_playlist(&title, &songs, privacy.unwrap_or("PRIVATE"), Some(&about))
                 .await;
         }
-        Edit::Add(v) => c.add_videos_to_playlist(id, &sound(v)?).await?,
+        Edit::Add(v) => c.add_videos_to_playlist(id, &sound(ids(&v))?).await?,
         Edit::Drop(v) if v.iter().any(|(_, place)| place.is_empty()) => {
             let songs = v.into_iter().map(|(song, _)| song).collect();
             c.remove_videos_from_playlist(id, &sound(songs)?).await?
@@ -256,7 +307,7 @@ impl App {
     pub fn list_is_own(&self) -> bool {
         let l = self.lists.borrow();
         self.open_list_id()
-            .is_some_and(|id| l.owned.unwrap_or_else(|| l.has(&id)))
+            .is_some_and(|id| is_local_list(&id) || l.owned.unwrap_or_else(|| l.has(&id)))
     }
 
     /// Which buttons the head of a playlist has.
@@ -266,7 +317,7 @@ impl App {
             let l = self.lists.borrow();
             (
                 id.as_ref().is_some_and(|id| l.has(id)),
-                l.owned != Some(true),
+                l.owned != Some(true) && !id.as_deref().is_some_and(is_local_list),
             )
         };
         let s = self.s();
@@ -327,6 +378,7 @@ impl App {
             self.show_side(vec![]);
             return;
         };
+        self.show_side_again();
         let turn = self.login_turn.get();
         self.back.rt.spawn(async move {
             let Ok((items, _)) = client.fetch_library_landing().await else {
@@ -344,8 +396,16 @@ impl App {
         });
     }
 
+    /// With what is only here as it is now.
+    fn show_side_again(&self) {
+        let library = std::mem::take(&mut self.lists.borrow_mut().library);
+        self.show_side(library);
+    }
+
     pub fn show_side(&self, library: Vec<Value>) {
-        let side = self.lists.borrow().sidebar(library);
+        let mut side = self.back.local_cards();
+        side.extend(self.lists.borrow().sidebar(library.clone()));
+        self.lists.borrow_mut().library = library;
         self.side_lists
             .set_vec(side.iter().map(Self::make_item).collect::<Vec<Item>>());
         self.list_art(&side, ModelKey::Side, 36.);
@@ -372,15 +432,33 @@ impl App {
     fn lists_changed(self: &Rc<Self>) {
         self.pages.borrow_mut().drop_cached("library:");
         if self.back.client().is_none() {
-            let side = std::mem::take(&mut self.lists.borrow_mut().side);
-            return self.show_side(side);
+            return self.local_changed();
         }
         self.fetch_mine(|app, _| {
             app.refresh_lists();
-            if app.s().get_view() == "page" && app.s().get_page_kind() == "library" {
-                app.reload();
-            }
+            app.renew_library();
         });
+    }
+
+    /// The same when only a playlist of this computer was changed: nobody has to be asked.
+    fn local_changed(self: &Rc<Self>) {
+        self.pages.borrow_mut().drop_cached("library:");
+        self.show_side_again();
+        self.renew_library();
+    }
+
+    fn renew_library(self: &Rc<Self>) {
+        if self.s().get_view() == "page" && self.s().get_page_kind() == "library" {
+            self.reload();
+        }
+    }
+
+    fn changed_in(self: &Rc<Self>, id: &str) {
+        if is_local_list(id) {
+            self.local_changed();
+        } else {
+            self.lists_changed();
+        }
     }
 
     fn forget_list(&self, id: &str) {
@@ -576,6 +654,9 @@ impl App {
         self.edit(&m.list, what, move |app, done| {
             app.lists.borrow_mut().moves.pop_front();
             app.forget_list(&list);
+            if is_local_list(&list) {
+                app.local_changed();
+            }
             if let Err(e) = done {
                 {
                     // The later ones counted on this one.
@@ -603,6 +684,9 @@ impl App {
         let (id, songs) = (d.list.clone(), d.songs);
         self.edit(&d.list, dropping(&songs), move |app, done| {
             app.forget_list(&id);
+            if is_local_list(&id) {
+                app.local_changed();
+            }
             if let Err(e) = done {
                 app.toast("削除できませんでした", &e, text(&songs[0], "thumbnail"));
                 app.list_filled(&id);
@@ -681,7 +765,19 @@ impl App {
             self.lists.borrow_mut().songs.clear();
         }
         self.set_privacy(0);
+        let signed_in = self.back.client().is_some() || self.back.auth.is_none();
+        self.s().set_form_online(signed_in);
+        let here = self.lists.borrow().here.unwrap_or(false);
+        self.s().set_form_here(here || !signed_in);
         self.open_form("new", "", "");
+    }
+
+    /// Whether the new playlist is to be only on this computer. The next one starts with that.
+    pub fn set_form_place(&self, here: bool) {
+        if here || self.s().get_form_online() {
+            self.lists.borrow_mut().here = Some(here);
+            self.s().set_form_here(here);
+        }
     }
 
     pub fn ask_manage(self: &Rc<Self>) {
@@ -702,6 +798,9 @@ impl App {
         self.s().set_form_loading(true);
         self.open_form("pick", "", "");
         let turn = self.form_turn.get();
+        if self.back.client().is_none() {
+            return self.show_picks(vec![], None);
+        }
         self.fetch_mine(move |app, error| {
             if app.form_turn.get() != turn {
                 return;
@@ -727,7 +826,17 @@ impl App {
     fn show_picks(&self, server: Vec<Value>, error: Option<String>) {
         let list = {
             let mut l = self.lists.borrow_mut();
-            l.offer = offer(&l.mine, server);
+            let having = self
+                .back
+                .own_lists()
+                .and_then(|o| o.having(&ids(&l.songs)))
+                .unwrap_or_default();
+            let here = self.back.local_cards().into_iter().map(|mut v| {
+                let has = having.contains(text(&v, "id"));
+                v["has"] = has.into();
+                (v, has)
+            });
+            l.offer = here.chain(offer(&l.mine, server)).collect();
             l.offer.iter().map(|o| o.0.clone()).collect::<Vec<_>>()
         };
         self.s().set_form_loading(false);
@@ -737,7 +846,7 @@ impl App {
         }
         let has: Vec<bool> = self.lists.borrow().offer.iter().map(|o| o.1).collect();
         let items = list.iter().zip(&has).map(|(v, has)| Item {
-            badge: if *has { "追加済み" } else { "" }.into(),
+            badge: pick_note(is_local_list(text(v, "id")), *has).into(),
             ..Self::make_item(v)
         });
         self.picks.set_vec(items.collect::<Vec<Item>>());
@@ -807,7 +916,7 @@ impl App {
         drop(l);
         self.picks_on.set_row_data(i, true);
         if let Some(mut item) = self.picks.row_data(i) {
-            item.badge = "追加済み".into();
+            item.badge = pick_note(is_local_list(id), true).into();
             self.picks.set_row_data(i, item);
         }
         self.s().set_picks_changed(!self.picked().is_empty());
@@ -849,7 +958,7 @@ impl App {
             let ids = ids(&songs);
             for (list, on) in changes {
                 let what = if on {
-                    Edit::Add(ids.clone())
+                    Edit::Add(songs.clone())
                 } else {
                     Edit::Drop(ids.iter().map(|id| (id.clone(), String::new())).collect())
                 };
@@ -889,8 +998,13 @@ impl App {
                         pic,
                     ),
                 }
+                let mut here = false;
                 for list in into.iter().chain(&out) {
                     app.list_filled(text(list, "id"));
+                    here |= is_local_list(text(list, "id"));
+                }
+                if here {
+                    app.local_changed();
                 }
             });
         });
@@ -917,9 +1031,10 @@ impl App {
             self.say_form("作成中…", false, true);
             let (into, privacy) = {
                 let l = self.lists.borrow();
-                (l.songs.clone(), PRIVACY[l.privacy].0)
+                let online = (!s.get_form_here()).then_some(PRIVACY[l.privacy].0);
+                (l.songs.clone(), online)
             };
-            let songs = ids(&into);
+            let songs = into.clone();
             self.edit(
                 "",
                 Edit::New {
@@ -930,9 +1045,11 @@ impl App {
                 },
                 move |app, done| match done {
                     Ok(id) => {
-                        app.lists.borrow_mut().made.push(
-                            json!({ "kind": "playlist", "id": id, "title": name, "thumbnail": "" }),
-                        );
+                        if !is_local_list(&id) {
+                            app.lists.borrow_mut().made.push(
+                                json!({ "kind": "playlist", "id": id, "title": name, "thumbnail": "" }),
+                            );
+                        }
                         app.close_form(turn);
                         if !into.is_empty() {
                             app.choose_none();
@@ -942,7 +1059,7 @@ impl App {
                             &name,
                             into.first().map_or("", |v| text(v, "thumbnail")),
                         );
-                        app.lists_changed();
+                        app.changed_in(&id);
                     }
                     Err(e) if app.form_turn.get() == turn => {
                         app.say_form(&format!("作成できませんでした: {e}"), true, false)
@@ -993,7 +1110,7 @@ impl App {
                     app.close_form(turn);
                     app.toast("保存しました", &title, "");
                     app.forget_list(&key);
-                    app.lists_changed();
+                    app.changed_in(&key);
                 }
                 Err(e) if app.form_turn.get() == turn => {
                     app.say_form(&format!("保存できませんでした: {e}"), true, false)
@@ -1024,7 +1141,7 @@ impl App {
                 {
                     let mut l = app.lists.borrow_mut();
                     l.made.retain(|v| bare(text(v, "id")) != bare(&key));
-                    l.side.retain(|v| bare(text(v, "id")) != bare(&key));
+                    l.library.retain(|v| bare(text(v, "id")) != bare(&key));
                 }
                 app.close_form(turn);
                 app.toast("プレイリストを削除しました", &name, "");
@@ -1032,7 +1149,7 @@ impl App {
                 if app.open_list_id().as_ref() == Some(&key) {
                     app.go_back();
                 }
-                app.lists_changed();
+                app.changed_in(&key);
             }
             Err(e) => {
                 app.s().set_form_armed(false);
@@ -1162,7 +1279,7 @@ impl App {
             if song == "-" {
                 return;
             }
-            let new = Edit::New { title: "Lunarテスト".into(), about: "動作確認用".into(), privacy: "PRIVATE", songs: vec![] };
+            let new = Edit::New { title: "Lunarテスト".into(), about: "動作確認用".into(), privacy: Some("PRIVATE"), songs: vec![] };
             let id = match edit(&back, "", new).await {
                 Ok(id) if !id.is_empty() => id,
                 other => return eprintln!("test: not made {other:?}"),
@@ -1180,7 +1297,7 @@ impl App {
                 }
             };
             look("made").await;
-            eprintln!("test: add {:?}", edit(&back, &id, Edit::Add(vec![song.clone()])).await);
+            eprintln!("test: add {:?}", edit(&back, &id, Edit::Add(vec![json!({ "id": song })])).await);
             look("filled").await;
             let change = Edit::Change { name: Some("Lunarテスト2".into()), about: Some("変更後".into()) };
             eprintln!("test: change {:?}", edit(&back, &id, change).await);
@@ -1213,7 +1330,7 @@ impl App {
             let new = Edit::New {
                 title: "Lunarテスト".into(),
                 about: "動作確認用".into(),
-                privacy: "PRIVATE",
+                privacy: Some("PRIVATE"),
                 songs: vec![],
             };
             let id = match edit(&back, "", new).await {
@@ -1383,8 +1500,8 @@ impl App {
             let new = Edit::New {
                 title: "Lunarテスト".into(),
                 about: "動作確認用".into(),
-                privacy: "PRIVATE",
-                songs: SONGS.iter().map(|s| s.to_string()).collect(),
+                privacy: Some("PRIVATE"),
+                songs: SONGS.iter().map(|s| json!({ "id": s })).collect(),
             };
             let id = match edit(&back, "", new).await {
                 Ok(id) if id.len() > 10 => id,

@@ -21,6 +21,8 @@ export struct Item {
     ready: bool,
     // One of several songs something is to be done with.
     chosen: bool,
+    // A playlist that is only on this computer.
+    here: bool,
 }
 
 export struct Section {
@@ -224,6 +226,10 @@ export global S {
     in-out property <string> form-name;
     in-out property <string> form-desc;
     in property <string> form-privacy;
+    // The new playlist is only to be on this computer; and whether there is an account for others
+    in property <bool> form-here;
+    in property <bool> form-online;
+    callback form-place(bool);
     in property <string> form-note;
     in property <bool> form-bad;
     in property <bool> form-busy;

@@ -59,6 +59,26 @@ component Entry inherits Rectangle {
     }
 }
 
+// One of the two places a new playlist can be in.
+component Place inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <string> about;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback clicked <=> t.clicked;
+    height: 58px; border-radius: 13px; border-width: 1px; opacity: enabled ? 1 : 0.45;
+    border-color: on ? S.accent : t.has-hover ? S.accent.with-alpha(0.45) : S.line;
+    background: on ? S.accent.with-alpha(0.28) : S.light ? (t.has-hover ? #221e2e17 : #221e2e0d) : t.has-hover ? #ffffff21 : #ffffff14;
+    animate background, border-color { duration: 180ms; easing: ease; }
+    accessible-role: radio-button; accessible-checkable: true; accessible-checked: on; accessible-label: text; accessible-description: about;
+    accessible-action-default => { if (root.enabled) { t.clicked(); } }
+    Image { x: 13px; width: 21px; height: 21px; source: root.icon; colorize: root.on ? S.accent : S.sub; }
+    Text { x: 45px; y: 11px; width: parent.width - 53px; height: 18px; vertical-alignment: center; text: root.text; color: S.text; font-size: 13.5px; font-weight: 600; overflow: elide; }
+    Text { x: 45px; y: 31px; width: parent.width - 53px; height: 16px; vertical-alignment: center; text: root.about; color: S.sub; font-size: 11.5px; overflow: elide; }
+    t := TouchArea { mouse-cursor: pointer; enabled: root.enabled; }
+}
+
 // A window in the middle, over everything else.
 export component Sheet inherits Rectangle {
     in property <string> title;
@@ -105,17 +125,21 @@ export component ListModal inherits Sheet {
     property <length> list-h: S.picks.length > 0 ? S.picks.length * 60px : 43px;
     title: new ? "新しいプレイリスト" : pick ? (S.picks-for > 1 ? S.picks-for + "曲をプレイリストに追加" : "プレイリストに追加") : "プレイリストを管理";
     // Everything in it, from the top edge of the window.
-    tall: pick ? (S.form-loading ? 147px : 73px + list-h + 16px + 38px + 21px) : new ? 427px : 416px;
+    tall: pick ? (S.form-loading ? 147px : 73px + list-h + 16px + 38px + 21px) : new ? 506px : 416px;
 
     if !root.pick: Rectangle {
         Label { x: 23px; y: 73px; text: "名前"; }
         Entry { x: 23px; y: 94px; width: root.inner; label: "名前"; hint: root.new ? "プレイリスト名" : ""; first: root.new; text <=> S.form-name; done => { if (!S.form-busy) { S.form-go(); } } }
         Label { x: 23px; y: 145px; text: "説明"; }
         Entry { x: 23px; y: 166px; width: root.inner; label: "説明"; hint: "説明（任意・プレイリストページに表示されます）"; lines: true; text <=> S.form-desc; }
-        if root.new: Label { x: 23px; y: 244px; text: "公開設定"; }
-        if root.new: Select { x: 23px; y: 265px; cell: { id: "privacy", text: S.form-privacy, w: 320px }; }
-        Text { x: 23px; y: root.new ? 321px : 256px; width: root.inner; height: root.new ? 40px : 40px; text: S.form-note; color: S.form-bad ? (S.light ? #b91c1c : #ff9a9a) : S.sub; font-size: 12.5px; wrap: word-wrap; overflow: elide; }
-        go := Button { x: root.box-w - 23px - self.width; y: root.new ? 368px : 303px; text: root.new ? "作成" : "保存"; look: 1; enabled: !S.form-busy; clicked => { S.form-go(); } }
+        if root.new: Label { x: 23px; y: 244px; text: "保存先"; }
+        if root.new: Place { x: 23px; y: 265px; width: (root.inner - 8px) / 2; icon: @image-url("icons/cloud.svg"); text: "YouTube Music"; about: S.form-online ? "どの端末でも聴けます" : "ログインが必要です"; enabled: S.form-online; on: !S.form-here; clicked => { S.form-place(false); } }
+        if root.new: Place { x: 23px + (root.inner + 8px) / 2; y: 265px; width: (root.inner - 8px) / 2; icon: @image-url("icons/device.svg"); text: "この端末だけ"; about: "ログインなしで使えます"; on: S.form-here; clicked => { S.form-place(true); } }
+        if root.new && S.form-here: Text { x: 23px; y: 337px; width: root.inner; height: 54px; text: "YouTube Musicには何も送りません。ほかの端末には出ず、このアプリのデータを消すと一緒に消えます。"; color: S.sub; font-size: 12.5px; line-height-factor: 1.2; wrap: word-wrap; }
+        if root.new && !S.form-here: Label { x: 23px; y: 337px; text: "公開設定"; }
+        if root.new && !S.form-here: Select { x: 23px; y: 358px; cell: { id: "privacy", text: S.form-privacy, w: 320px }; }
+        Text { x: 23px; y: root.new ? 400px : 256px; width: root.inner; height: 40px; text: S.form-note; color: S.form-bad ? (S.light ? #b91c1c : #ff9a9a) : S.sub; font-size: 12.5px; wrap: word-wrap; overflow: elide; }
+        go := Button { x: root.box-w - 23px - self.width; y: root.new ? 447px : 303px; text: root.new ? "作成" : "保存"; look: 1; enabled: !S.form-busy; clicked => { S.form-go(); } }
         Button { x: go.x - 8px - self.width; y: go.y; text: root.new ? "キャンセル" : "閉じる"; clicked => { S.modal = ""; } }
         if !root.new: Button { x: root.box-w - 23px - self.width; y: 357px; look: 2; enabled: !S.form-busy; text: S.form-armed ? "本当に削除しますか？（もう一度クリック）" : "このプレイリストを削除"; clicked => { S.form-delete(); } }
     }
@@ -173,7 +197,8 @@ export component SideLists inherits Rectangle {
                 if it.ready: Image { width: 100%; height: 100%; source: it.img; }
                 if !it.thumb: Text { text: "♪"; color: S.accent; font-size: 15px; }
             }
-            if !root.narrow: Text { x: 55px; width: parent.width - 63px; height: 100%; vertical-alignment: center; text: it.title; color: S.text; font-size: 13px; overflow: elide; }
+            if !root.narrow: Text { x: 55px; width: parent.width - (it.here ? 86px : 63px); height: 100%; vertical-alignment: center; text: it.title; color: S.text; font-size: 13px; overflow: elide; }
+            if !root.narrow && it.here: Image { x: parent.width - 25px; width: 15px; height: 15px; source: @image-url("icons/device.svg"); colorize: S.sub; }
             t := TouchArea { mouse-cursor: pointer; clicked => { S.open-list(i); } }
         }
     }

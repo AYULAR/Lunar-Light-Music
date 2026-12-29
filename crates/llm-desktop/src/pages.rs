@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use llm_core::{is_valid_video_id, SearchFilter, SearchGroups, SearchResultItem, Track};
+use llm_storage::is_local_list;
 use llm_ytm::cookies::{bare_playlist_id, fetch_up_next_public, HISTORY_PAGES};
 use serde_json::{json, Value};
 use slint::{Image, Model, ModelRc, Timer, TimerMode, VecModel};
@@ -241,7 +242,37 @@ async fn with_length(mut t: Track) -> Result<Track, String> {
     Ok(t)
 }
 
+/// What is only here comes first, and is there without a login or a network, too.
+async fn library(back: &Back) -> Result<Value, String> {
+    let mut items = back.local_cards();
+    let mut head = "";
+    let name = match back.client() {
+        Some(client) => match client.fetch_library_landing().await {
+            Ok((theirs, name)) => {
+                items.extend(theirs);
+                name.unwrap_or("認証済み".into())
+            }
+            Err(e) if items.is_empty() => return Err(e),
+            Err(_) => {
+                head = "この端末だけ（YouTube Musicは読み込めませんでした）";
+                String::new()
+            }
+        },
+        None if items.is_empty() => return Err("ログインが必要です".into()),
+        None => String::new(),
+    };
+    Ok(
+        json!({ "kind": "library", "title": "ライブラリ", "subtitle": name, "sections": [{ "title": head, "items": items }] }),
+    )
+}
+
 async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
+    if kind == "library" {
+        return library(back).await;
+    }
+    if kind == "playlist" && is_local_list(id) {
+        return back.own_lists()?.page(id);
+    }
     let ytm = back.ytm.as_ref().ok_or("ネットワークを使えません")?;
     match kind {
         "album" => {
@@ -268,13 +299,6 @@ async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
                 { "title": "原曲", "items": if duo.is_null() { list(found.original.as_slice()) } else { vec![] } },
                 { "title": "ほかの歌ってみた", "items": list(&found.covers) },
             ] }),
-            )
-        }
-        "library" => {
-            let client = back.client().ok_or("ログインが必要です")?;
-            let (items, name) = client.fetch_library_landing().await?;
-            Ok(
-                json!({ "kind": kind, "title": "ライブラリ", "subtitle": name.unwrap_or("認証済み".into()), "sections": [{ "title": "", "items": items }] }),
             )
         }
         "history" => {
@@ -407,6 +431,7 @@ impl App {
         Item {
             id: text(v, "id").into(),
             place: text(v, "setVideoId").into(),
+            here: kind == "playlist" && is_local_list(text(v, "id")),
             kind: kind.into(),
             title: text(v, "title").into(),
             sub: sub.into(),
@@ -655,7 +680,7 @@ impl App {
                 self.jump_soon(scroll);
             }
             Nav::Page { kind, .. } if kind == "stats" => self.show_stats(scroll),
-            Nav::Page { kind, .. } if kind == "library" && self.back.client().is_none() => self.need_login("YouTube Music にログインしていません", "ライブラリや個人用プレイリストを表示するには、設定の一番上からログインしてください。"),
+            Nav::Page { kind, .. } if kind == "library" && self.back.client().is_none() && self.back.local_cards().is_empty() => self.need_login("YouTube Music にログインしていません", "ライブラリや個人用プレイリストを表示するには、設定の一番上からログインしてください。"),
             Nav::Page { kind, .. } if kind == "history" && self.back.client().is_none() => self.show_history(scroll),
             // It is on its way already, and is shown when it comes.
             Nav::Page { .. } if self.pages.borrow().ahead.contains(&to.key()) => {}
@@ -936,6 +961,12 @@ impl App {
             if list.is_empty() && kind == COMPARE && self.duo.row_count() == 0 {
                 s.set_empty_title("ほかの歌ってみたが見つかりませんでした".into());
                 s.set_empty_text("同じ曲だと確かめられたものだけを、ここに並べます。".into());
+            }
+            if list.is_empty() && v["local"] == true {
+                s.set_empty_title("まだ曲がありません".into());
+                s.set_empty_text(
+                    "曲を右クリックして「プレイリストに追加」を選ぶと、ここに並びます。".into(),
+                );
             }
             if list.is_empty() && kind == "library" {
                 s.set_empty_title("アイテムがありません".into());
@@ -1621,6 +1652,12 @@ impl App {
         }
         if kind == "playlist" {
             list.push(("プレイリストを開く", page("playlist", &id)));
+        }
+        // Nobody else could open one that is only here.
+        if is_local_list(&id) {
+            return self.show_menu(v, index, list, x, y);
+        }
+        if kind == "playlist" {
             list.push((
                 if self.lists.borrow().has(&id) {
                     "ライブラリから削除"
