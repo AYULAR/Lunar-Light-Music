@@ -10,7 +10,9 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use llm_core::{PlaybackSnapshot, PlaybackStatus, Track};
-use lunar_link::{Command, Event, Gate, Hello, Link, Options, Peer, PlayState, Queue, Verdict, Word};
+use lunar_link::{
+    Command, Event, Gate, Hello, Link, Options, Peer, PlayState, Queue, Verdict, Word,
+};
 use lunar_pair::{Code, Keys, GOOD_FOR};
 use serde::{Deserialize, Serialize};
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer, Timer, TimerMode};
@@ -76,10 +78,17 @@ impl Store {
     /// A phone that was met before gets its new name.
     fn meet(&mut self, id: &str, name: &str) {
         let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
-        let name = if name.trim().is_empty() { "スマホ".into() } else { name };
+        let name = if name.trim().is_empty() {
+            "スマホ".into()
+        } else {
+            name
+        };
         match self.phones.iter_mut().find(|p| p.id == id) {
             Some(p) => p.name = name,
-            None => self.phones.push(Known { id: id.into(), name }),
+            None => self.phones.push(Known {
+                id: id.into(),
+                name,
+            }),
         }
     }
 }
@@ -176,7 +185,11 @@ fn left_words(left: Duration) -> String {
 /// Whether the phone has to be told: something changed, or the song is not where it reckons.
 fn news(told: Option<&PlayState>, now: &PlayState) -> bool {
     told.is_none_or(|t| {
-        let same = PlayState { position: t.position, at: t.at, ..now.clone() } == *t;
+        let same = PlayState {
+            position: t.position,
+            at: t.at,
+            ..now.clone()
+        } == *t;
         !same || (t.position_at(now.at) - now.position).abs() > DRIFT
     })
 }
@@ -218,7 +231,12 @@ impl App {
             }
             let mut a = self.around.borrow_mut();
             a.phone_on = p.store.on;
-            a.phones = p.store.phones.iter().map(|k| (k.name.clone(), Some(&k.id) == here.as_ref())).collect();
+            a.phones = p
+                .store
+                .phones
+                .iter()
+                .map(|k| (k.name.clone(), Some(&k.id) == here.as_ref()))
+                .collect();
         }
         if !s.get_phone_there() {
             s.set_where_open(false);
@@ -256,7 +274,12 @@ impl App {
         };
         self.keep_phones();
         self.back.rt.spawn(async move {
-            let how = || Options { key: Some(key), name: computer_name(), listen: true, ..Default::default() };
+            let how = || Options {
+                key: Some(key),
+                name: computer_name(),
+                listen: true,
+                ..Default::default()
+            };
             let (link, mut heard) = loop {
                 match Link::open(how(), Arc::new(Met(met.clone()))).await {
                     Ok(l) => break l,
@@ -298,7 +321,9 @@ impl App {
     pub fn leave_phone(&self) {
         let link = self.phone.borrow_mut().link.take();
         if let Some(l) = link {
-            let _ = self.back.rt.block_on(async { tokio::time::timeout(Duration::from_millis(400), l.close()).await });
+            let _ = self.back.rt.block_on(async {
+                tokio::time::timeout(Duration::from_millis(400), l.close()).await
+            });
         }
     }
 
@@ -312,13 +337,20 @@ impl App {
                         old.leave();
                     }
                     p.store.meet(&peer.id.to_string(), &name);
-                    (p.told, p.queue, p.away, p.asked, p.taking) = (None, vec![], false, None, None);
+                    (p.told, p.queue, p.away, p.asked, p.taking) =
+                        (None, vec![], false, None, None);
                 }
                 self.keep_phones();
                 self.publish();
             }
             Event::Said { who, word } => {
-                if self.phone.borrow().peer.as_ref().is_some_and(|p| p.id == who) {
+                if self
+                    .phone
+                    .borrow()
+                    .peer
+                    .as_ref()
+                    .is_some_and(|p| p.id == who)
+                {
                     self.phone_word(word);
                 }
             }
@@ -342,7 +374,10 @@ impl App {
     }
 
     fn playing_here(&self) -> bool {
-        self.back.engine.as_ref().is_some_and(|e| e.snapshot().status == PlaybackStatus::Playing)
+        self.back
+            .engine
+            .as_ref()
+            .is_some_and(|e| e.snapshot().status == PlaybackStatus::Playing)
     }
 
     fn say(&self, w: Word) -> bool {
@@ -363,14 +398,19 @@ impl App {
                     self.hold();
                     self.phone.borrow_mut().away = true;
                 } else {
-                    self.toast("スマホに切り替えられませんでした", "このPCで再生を続けます", "");
+                    self.toast(
+                        "スマホに切り替えられませんでした",
+                        "このPCで再生を続けます",
+                        "",
+                    );
                 }
             }
             Word::State(st) => {
                 let here = self.playing_here();
                 let mut p = self.phone.borrow_mut();
                 // Joined again while it goes on there.
-                p.away = st.track.is_some() && (p.away || st.playing) && !here && p.taking.is_none();
+                p.away =
+                    st.track.is_some() && (p.away || st.playing) && !here && p.taking.is_none();
                 drop(p);
                 self.watch(1);
             }
@@ -391,9 +431,13 @@ impl App {
             Command::Pause => self.set_playing(false),
             Command::Next => self.step_queue(true),
             Command::Previous => s.invoke_prev(),
-            Command::Seek { position } if position.is_finite() => self.seek_to(position.max(0.) / 1e3),
+            Command::Seek { position } if position.is_finite() => {
+                self.seek_to(position.max(0.) / 1e3)
+            }
             Command::Volume { to } if to.is_finite() => self.set_volume(to.clamp(0., 1.)),
-            Command::Shuffle { on } if on != self.queue.borrow().shuffle => s.invoke_toggle_shuffle(),
+            Command::Shuffle { on } if on != self.queue.borrow().shuffle => {
+                s.invoke_toggle_shuffle()
+            }
             Command::Repeat { mode } => {
                 self.queue.borrow_mut().repeat = mode;
                 self.show_repeat(mode);
@@ -415,7 +459,9 @@ impl App {
                 }
                 self.queue_changed(None);
             }
-            Command::Move { from, to, edition } if Some(edition) == now => self.queue_move(from, to),
+            Command::Move { from, to, edition } if Some(edition) == now => {
+                self.queue_move(from, to)
+            }
             Command::Remove { index, edition } if Some(edition) == now => self.queue_remove(index),
             Command::Fetch => self.give(),
             // It goes by an old list, and gets the new one.
@@ -434,10 +480,11 @@ impl App {
         let me = self.clone();
         let mut p = self.phone.borrow_mut();
         p.quiet = Some(Instant::now() + SETTLED);
-        p.quiet_timer.start(TimerMode::SingleShot, SETTLED, move || {
-            me.phone.borrow_mut().quiet = None;
-            me.publish();
-        });
+        p.quiet_timer
+            .start(TimerMode::SingleShot, SETTLED, move || {
+                me.phone.borrow_mut().quiet = None;
+                me.publish();
+            });
     }
 
     /// Called with everything that is published.
@@ -451,16 +498,25 @@ impl App {
         if p.queue != q.items || p.edition == 0 {
             p.edition += 1;
             p.queue = q.items.clone();
-            peer.say(&Word::Queue(Queue { edition: p.edition, tracks: q.items.clone() }));
+            peer.say(&Word::Queue(Queue {
+                edition: p.edition,
+                tracks: q.items.clone(),
+            }));
         }
         let mut track = snap.current_track.clone().or_else(|| q.current().cloned());
-        if let Some(t) = track.as_mut().filter(|t| t.duration_secs.is_none() && snap.duration_secs > 0.) {
+        if let Some(t) = track
+            .as_mut()
+            .filter(|t| t.duration_secs.is_none() && snap.duration_secs > 0.)
+        {
             t.duration_secs = Some(snap.duration_secs.round() as _);
         }
         // At a change of songs the queue is a moment ahead of the player.
         let id = track.as_ref().map(|t| t.id.as_str());
         let at = |i: &usize| q.items.get(*i).map(|t| t.id.as_str()) == id;
-        let index = q.current_index.filter(at).or_else(|| (0..q.items.len()).find(at));
+        let index = q
+            .current_index
+            .filter(at)
+            .or_else(|| (0..q.items.len()).find(at));
         let now = PlayState {
             index: index.or(q.current_index),
             track,
@@ -484,7 +540,8 @@ impl App {
         let mut p = self.phone.borrow_mut();
         if let Some((id, since)) = &p.taking {
             let mine = snap.current_track.as_ref().is_some_and(|t| t.id == *id);
-            let failed = matches!(snap.status, PlaybackStatus::Error(_)) || since.elapsed() > HANDED;
+            let failed =
+                matches!(snap.status, PlaybackStatus::Error(_)) || since.elapsed() > HANDED;
             if playing && mine || failed {
                 p.taking = None;
                 p.asked = None;
@@ -535,16 +592,23 @@ impl App {
         self.phone.borrow_mut().asked = Some(Instant::now());
         self.show_phone();
         let me = self.clone();
-        self.phone.borrow().wait_timer.start(TimerMode::SingleShot, HANDED, move || {
-            let late = {
-                let mut p = me.phone.borrow_mut();
-                p.taking.is_none() && p.asked.take().is_some()
-            };
-            if late {
-                me.toast("切り替えられませんでした", "スマホの画面を開いて、もう一度お試しください", "");
-                me.show_phone();
-            }
-        });
+        self.phone
+            .borrow()
+            .wait_timer
+            .start(TimerMode::SingleShot, HANDED, move || {
+                let late = {
+                    let mut p = me.phone.borrow_mut();
+                    p.taking.is_none() && p.asked.take().is_some()
+                };
+                if late {
+                    me.toast(
+                        "切り替えられませんでした",
+                        "スマホの画面を開いて、もう一度お試しください",
+                        "",
+                    );
+                    me.show_phone();
+                }
+            });
     }
 
     /// Sends the whole queue. It goes on here until the phone says that it is heard there.
@@ -556,7 +620,13 @@ impl App {
         self.publish();
         let word = {
             let p = self.phone.borrow();
-            p.told.clone().map(|state| Word::Give { queue: Queue { edition: p.edition, tracks: p.queue.clone() }, state })
+            p.told.clone().map(|state| Word::Give {
+                queue: Queue {
+                    edition: p.edition,
+                    tracks: p.queue.clone(),
+                },
+                state,
+            })
         };
         if word.is_some_and(|w| self.say(w)) {
             // The phone may have asked for it itself.
@@ -565,18 +635,31 @@ impl App {
     }
 
     fn take(self: &Rc<Self>, queue: Queue, st: PlayState) {
-        let Some(track) = st.index.and_then(|i| queue.tracks.get(i)).cloned().or(st.track.clone()) else {
+        let Some(track) = st
+            .index
+            .and_then(|i| queue.tracks.get(i))
+            .cloned()
+            .or(st.track.clone())
+        else {
             self.say(Word::Taken { ok: false });
             return;
         };
-        let their = self.phone.borrow().peer.as_ref().and_then(|p| p.their_now());
+        let their = self
+            .phone
+            .borrow()
+            .peer
+            .as_ref()
+            .and_then(|p| p.their_now());
         let at = their.map_or(st.position, |t| st.position_at(t)) / 1e3;
         // The same song goes on without a break: only what is around it changes.
         let same = !self.phone.borrow().away
             && self.playing_here() == st.playing
             && self.back.engine.as_ref().is_some_and(|e| {
                 let snap = e.snapshot();
-                snap.current_track.as_ref().is_some_and(|t| t.id == track.id) && (snap.position_secs - at).abs() < 4.
+                snap.current_track
+                    .as_ref()
+                    .is_some_and(|t| t.id == track.id)
+                    && (snap.position_secs - at).abs() < 4.
             });
         if !same {
             self.fresh_start();
@@ -587,7 +670,11 @@ impl App {
         {
             let mut q = self.queue.borrow_mut();
             q.current_index = st.index.filter(|i| *i < queue.tracks.len()).or(Some(0));
-            q.items = if queue.tracks.is_empty() { vec![track.clone()] } else { queue.tracks };
+            q.items = if queue.tracks.is_empty() {
+                vec![track.clone()]
+            } else {
+                queue.tracks
+            };
             q.set_shuffle(st.shuffle);
             q.repeat = st.repeat;
         }
@@ -646,8 +733,21 @@ impl App {
             else {
                 return;
             };
-            let how = Options { key: Some(keys.key), name: computer_name(), listen: true, ..Default::default() };
-            let (link, mut heard) = match Link::open(how, Arc::new(Holder { keys, used: AtomicBool::new(false) })).await {
+            let how = Options {
+                key: Some(keys.key),
+                name: computer_name(),
+                listen: true,
+                ..Default::default()
+            };
+            let (link, mut heard) = match Link::open(
+                how,
+                Arc::new(Holder {
+                    keys,
+                    used: AtomicBool::new(false),
+                }),
+            )
+            .await
+            {
                 Ok(l) => l,
                 Err(e) => {
                     eprintln!("phone: {e}");
@@ -681,12 +781,14 @@ impl App {
         let (me, since) = (self.clone(), Instant::now());
         let mut p = self.phone.borrow_mut();
         p.pairing = Some(link);
-        p.pair_timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
-            match GOOD_FOR.checked_sub(since.elapsed()) {
+        p.pair_timer.start(
+            TimerMode::Repeated,
+            Duration::from_secs(1),
+            move || match GOOD_FOR.checked_sub(since.elapsed()) {
                 Some(left) => me.s().set_pair_left(left_words(left).into()),
                 None => me.pair_failed(turn, "コードの時間が切れました"),
-            }
-        });
+            },
+        );
     }
 
     fn pair_failed(self: &Rc<Self>, turn: u64, why: &str) {
@@ -699,11 +801,19 @@ impl App {
     }
 
     fn pair_done(self: &Rc<Self>, turn: u64, peer: Peer, name: &str) {
-        let mine = self.phone.borrow().link.as_ref().map(|l| l.id().to_string());
+        let mine = self
+            .phone
+            .borrow()
+            .link
+            .as_ref()
+            .map(|l| l.id().to_string());
         let Some(id) = mine.filter(|_| self.phone.borrow().pair_turn == turn) else {
             return peer.leave();
         };
-        self.phone.borrow_mut().store.meet(&peer.id.to_string(), name);
+        self.phone
+            .borrow_mut()
+            .store
+            .meet(&peer.id.to_string(), name);
         self.keep_phones();
         peer.say(&Word::Meet { id });
         self.s().set_phone_name(name.into());
@@ -790,7 +900,18 @@ mod tests {
     use super::*;
 
     fn state(position: f64, at: f64) -> PlayState {
-        PlayState { track: None, playing: true, position, at, speed: 1., volume: 0.5, shuffle: false, repeat: Default::default(), index: Some(0), edition: 1 }
+        PlayState {
+            track: None,
+            playing: true,
+            position,
+            at,
+            speed: 1.,
+            volume: 0.5,
+            shuffle: false,
+            repeat: Default::default(),
+            index: Some(0),
+            edition: 1,
+        }
     }
 
     #[test]
@@ -800,27 +921,48 @@ mod tests {
         assert!(!news(Some(&told), &state(6000., 5000.)));
         assert!(!news(Some(&told), &state(6300., 5000.)));
         assert!(news(Some(&told), &state(9000., 5000.)), "moved");
-        assert!(news(Some(&told), &PlayState { volume: 0.6, ..state(6000., 5000.) }));
-        assert!(news(Some(&told), &PlayState { playing: false, ..state(6000., 5000.) }));
+        assert!(news(
+            Some(&told),
+            &PlayState {
+                volume: 0.6,
+                ..state(6000., 5000.)
+            }
+        ));
+        assert!(news(
+            Some(&told),
+            &PlayState {
+                playing: false,
+                ..state(6000., 5000.)
+            }
+        ));
     }
 
     #[test]
     fn phones_and_the_key_are_kept() {
         let file = std::env::temp_dir().join(format!("lunar-phones-{}.json", std::process::id()));
-        let mut s = Store { on: true, ..Default::default() };
+        let mut s = Store {
+            on: true,
+            ..Default::default()
+        };
         let key = s.key();
         assert_eq!(key, s.key(), "the key stays");
         s.meet("a", "Xperia\n");
         s.meet("b", "  ");
         s.meet("a", "Xperia 10 IV");
-        assert_eq!(s.phones.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Xperia 10 IV", "スマホ"]);
+        assert_eq!(
+            s.phones.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["Xperia 10 IV", "スマホ"]
+        );
         s.save(&file).unwrap();
         s.save(&file).unwrap();
         assert_eq!(Store::load(&file), s);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         std::fs::write(&file, "broken").unwrap();
         assert_eq!(Store::load(&file), Store::default());
@@ -829,9 +971,23 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_phone_that_was_met_comes_in() {
-        let who = Link::open(Options { ways: lunar_link::Ways::Near, ..Default::default() }, Arc::new(lunar_link::Shut)).await.unwrap().0.id();
+        let who = Link::open(
+            Options {
+                ways: lunar_link::Ways::Near,
+                ..Default::default()
+            },
+            Arc::new(lunar_link::Shut),
+        )
+        .await
+        .unwrap()
+        .0
+        .id();
         let gate = Met(Arc::new(RwLock::new(vec![])));
-        let hello = |purpose: &str| Hello { name: "x".into(), purpose: purpose.into(), proof: String::new() };
+        let hello = |purpose: &str| Hello {
+            name: "x".into(),
+            purpose: purpose.into(),
+            proof: String::new(),
+        };
         assert!(gate.admit(who, &hello("remote")).await.is_err());
         gate.0.write().unwrap().push(who.to_string());
         assert!(gate.admit(who, &hello("remote")).await.is_ok());
@@ -840,10 +996,27 @@ mod tests {
 
     #[tokio::test]
     async fn a_code_lets_in_one_phone_once() {
-        let who = Link::open(Options { ways: lunar_link::Ways::Near, ..Default::default() }, Arc::new(lunar_link::Shut)).await.unwrap().0.id();
+        let who = Link::open(
+            Options {
+                ways: lunar_link::Ways::Near,
+                ..Default::default()
+            },
+            Arc::new(lunar_link::Shut),
+        )
+        .await
+        .unwrap()
+        .0
+        .id();
         let keys = Code::new().keys();
-        let gate = Holder { keys: keys.clone(), used: AtomicBool::new(false) };
-        let hello = |proof: &str| Hello { name: "x".into(), purpose: "pair".into(), proof: proof.into() };
+        let gate = Holder {
+            keys: keys.clone(),
+            used: AtomicBool::new(false),
+        };
+        let hello = |proof: &str| Hello {
+            name: "x".into(),
+            purpose: "pair".into(),
+            proof: proof.into(),
+        };
         assert!(gate.admit(who, &hello("wrong")).await.is_err());
         assert!(gate.admit(who, &hello(&keys.proof)).await.is_ok());
         assert!(gate.admit(who, &hello(&keys.proof)).await.is_err());

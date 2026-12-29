@@ -116,7 +116,9 @@ mod tests {
             c.link(),
             c.0.to_lowercase(),
             format!(" {}-{} ", &c.0[..4], &c.0[4..]),
-            c.0.chars().map(|c| char::from_u32(c as u32 + 0xfee0).unwrap()).collect(),
+            c.0.chars()
+                .map(|c| char::from_u32(c as u32 + 0xfee0).unwrap())
+                .collect(),
         ] {
             assert!(Code::read(&text) == Some(c.clone()), "{text}");
         }
@@ -124,7 +126,14 @@ mod tests {
 
     #[test]
     fn what_is_no_code_is_refused() {
-        for text in ["", "ABCD", "ABCD EFG0", "ABCD EFGHJ", "https://example.com/ABCDEFGH", "あいうえおかきく"] {
+        for text in [
+            "",
+            "ABCD",
+            "ABCD EFG0",
+            "ABCD EFGHJ",
+            "https://example.com/ABCDEFGH",
+            "あいうえおかきく",
+        ] {
             assert!(Code::read(text).is_none(), "{text}");
         }
     }

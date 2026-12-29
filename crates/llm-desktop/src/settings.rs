@@ -975,12 +975,24 @@ fn phone_lines(a: &Around) -> Vec<Line> {
         lines.extend(a.phones.iter().enumerate().map(|(i, (name, here))| {
             let state = if *here { "接続中" } else { "登録済み" };
             let forget = format!("phone-forget:{i}");
-            line(name, vec![cell("value", "", state), chip(&forget, "登録を外す", false)])
+            line(
+                name,
+                vec![cell("value", "", state), chip(&forget, "登録を外す", false)],
+            )
         }));
     }
-    let label = if a.phones.is_empty() { "スマホとつなぐ" } else { "別のスマホ" };
-    lines.push(line(label, vec![cell("button", "phone-meet", "QRコードを表示")]));
-    lines.push(note("受け取るのは再生の操作だけです。ファイルやログイン情報は渡しません。"));
+    let label = if a.phones.is_empty() {
+        "スマホとつなぐ"
+    } else {
+        "別のスマホ"
+    };
+    lines.push(line(
+        label,
+        vec![cell("button", "phone-meet", "QRコードを表示")],
+    ));
+    lines.push(note(
+        "受け取るのは再生の操作だけです。ファイルやログイン情報は渡しません。",
+    ));
     lines
 }
 
