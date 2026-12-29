@@ -1,4 +1,5 @@
 import { S, Enter, GhostButton, PlayButton, PillButton, Slider, Extra } from "parts.slint";
+import { PlaceChip } from "phone.slint";
 
 // One layer of the wave.
 component Layer inherits Path {
@@ -209,10 +210,17 @@ export component Player inherits Rectangle {
 
         // Its words move up to where the button was.
         property <length> led: -49px * (1 - root.tools);
-        property <length> lx: root.mid ? max(0px, (self.width - 65px - state.preferred-width) / 2) : 0px;
+        property <length> lx: root.mid ? max(0px, (self.width - (S.phone-there ? 49px + place.want : 65px + state.preferred-width)) / 2) : 0px;
         GhostButton { opacity: root.tools; x: details.lx; y: 0; width: 38px; height: 38px; icon-size: 19px; icon: @image-url("icons/down.svg"); fill: S.glass; edge: S.line; label: "閉じる"; clicked => { S.hide-player(); } }
-        Rectangle { x: details.lx + 49px + details.led * (root.mid ? 0.5 : 1); y: 15.5px; width: 7px; height: 7px; border-radius: 3.5px; background: S.playing ? S.accent : #6f6a80; drop-shadow-blur: S.playing ? 12px : 0px; drop-shadow-color: S.playing ? S.accent.with-alpha(0.9) : transparent; animate background { duration: 400ms; easing: ease; } }
-        state := Text { x: details.lx + 65px + details.led * (root.mid ? 0.5 : 1); y: 11.5px; height: 15px; vertical-alignment: center; text: S.status; color: S.sub; font-size: 11px; letter-spacing: 1.98px; width: parent.width - 65px - details.lx; overflow: elide; }
+        Rectangle { visible: !S.phone-there; x: details.lx + 49px + details.led * (root.mid ? 0.5 : 1); y: 15.5px; width: 7px; height: 7px; border-radius: 3.5px; background: S.playing ? S.accent : #6f6a80; drop-shadow-blur: S.playing ? 12px : 0px; drop-shadow-color: S.playing ? S.accent.with-alpha(0.9) : transparent; animate background { duration: 400ms; easing: ease; } }
+        state := Text { visible: !S.phone-there; x: details.lx + 65px + details.led * (root.mid ? 0.5 : 1); y: 11.5px; height: 15px; vertical-alignment: center; text: S.status; color: S.sub; font-size: 11px; letter-spacing: 1.98px; width: parent.width - 65px - details.lx; overflow: elide; }
+        // With a phone the same line says where, and opens the choice.
+        place := PlaceChip {
+            x: details.lx + 49px + details.led * (root.mid ? 0.5 : 1); y: 3px; visible: S.phone-there; most: details.width - self.x;
+            words: S.at-phone ? "スマホで再生中" : S.status == "再生中" ? "このPCで再生中" : S.status;
+            icon: S.at-phone ? @image-url("icons/phone.svg") : @image-url("icons/pc.svg"); beats: S.at-phone || S.playing;
+            clicked => { S.show-where(self.absolute-position.x, self.absolute-position.y + 42px, false); }
+        }
 
         title := Rectangle {
             x: 0; y: root.mid ? 48px : 47px; width: parent.width; height: root.h1 * (root.mid ? 1.3 : 1.2); clip: root.mid;

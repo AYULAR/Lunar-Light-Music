@@ -72,6 +72,9 @@ pub struct Around {
     pub diagnosis: Vec<String>,
     pub discord: String,
     pub update: Option<llm_api::UpdateState>,
+    pub phone_on: bool,
+    /// The phones that were met, and whether they are here now.
+    pub phones: Vec<(String, bool)>,
     /// What went wrong with Last.fm, and whether the browser was asked.
     pub lastfm: String,
     pub lastfm_waits: bool,
@@ -965,6 +968,22 @@ fn outside_lines(st: &AppSettings, a: &Around) -> Vec<Line> {
     ]
 }
 
+/// The phones that may steer this computer.
+fn phone_lines(a: &Around) -> Vec<Line> {
+    let mut lines = vec![toggle("phone", "スマホからこのPCの再生を操作", a.phone_on)];
+    if a.phone_on {
+        lines.extend(a.phones.iter().enumerate().map(|(i, (name, here))| {
+            let state = if *here { "接続中" } else { "登録済み" };
+            let forget = format!("phone-forget:{i}");
+            line(name, vec![cell("value", "", state), chip(&forget, "登録を外す", false)])
+        }));
+    }
+    let label = if a.phones.is_empty() { "スマホとつなぐ" } else { "別のスマホ" };
+    lines.push(line(label, vec![cell("button", "phone-meet", "QRコードを表示")]));
+    lines.push(note("受け取るのは再生の操作だけです。ファイルやログイン情報は渡しません。"));
+    lines
+}
+
 fn about_lines(st: &AppSettings, a: &Around) -> Vec<Line> {
     let (words, fetch) = crate::outside::update_words(&a.update);
     let mut update_line = vec![
@@ -1083,6 +1102,7 @@ fn page(st: &AppSettings, a: &Around) -> Vec<Group> {
             "SponsorBlock、Last.fm、Discord、APIサーバー",
             outside_lines(st, a),
         ),
+        group("スマホとPC", "スマホから再生を操作", phone_lines(a)),
         group(
             "このアプリについて",
             "バージョン、更新、設定のバックアップ、ライセンス",
@@ -1495,6 +1515,9 @@ impl App {
                 self.show_moon();
                 self.change(|s| s.show_moon_phase ^= true);
             }
+            "phone" => self.switch_phone(),
+            "phone-meet" => self.meet_phone(),
+            "phone-forget" => self.forget_phone(n),
             "api" => self.change(|s| s.api_enabled ^= true),
             "export" => self.export_settings(),
             "import" => self.import_settings(),

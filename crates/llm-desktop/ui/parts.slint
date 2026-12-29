@@ -342,6 +342,26 @@ export global S {
     in property <bool> toast-undo;
     callback undo();
 
+    // The phone that is joined: whether it is there, and whether the music goes on there
+    in property <bool> phone-there;
+    in property <string> phone-name;
+    in property <bool> at-phone;
+    // The music is on its way to the other one.
+    in property <bool> where-waits;
+    in-out property <bool> where-open;
+    in-out property <length> where-x;
+    in-out property <length> where-y;
+    in-out property <bool> where-up;
+    callback where-to(bool);
+    public function show-where(x: length, y: length, up: bool) { where-x = x; where-y = y; where-up = up; where-open = !where-open; }
+    // Meeting a phone for the first time: "wait", "show", "done" or "fail"
+    in property <string> pair-step;
+    in property <string> pair-code;
+    in property <string> pair-left;
+    in property <string> pair-note;
+    in property <image> pair-picture;
+    callback pair-again();
+
     // Queue and lyrics at the right
     in property <string> panel;
     in property <bool> panel-closing;
@@ -424,7 +444,7 @@ export global S {
     callback toggle-video();
     // The buttons of the player leave with a pointer at rest, but not from under something open.
     in property <bool> awake: true;
-    out property <float> tools: awake || menu-open || more-open || modal != "" || choice-for != "" ? 1 : 0;
+    out property <float> tools: awake || menu-open || more-open || where-open || modal != "" || choice-for != "" ? 1 : 0;
     in property <bool> shuffle;
     in property <int> repeat;
     in-out property <bool> liked;

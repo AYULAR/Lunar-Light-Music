@@ -1,0 +1,116 @@
+// The phone that is joined with this computer: where the music goes on, and how the two meet.
+import { S, Enter } from "parts.slint";
+import { Sheet, Button } from "lists.slint";
+
+// Three small bars that move while something is heard.
+component Beat inherits Rectangle {
+    in property <color> ink: S.accent;
+    width: 13px; height: 13px;
+    for h[i] in S.eq: Rectangle { x: i * 5px; y: parent.height - self.height; width: 3px; height: max(3px, 13px * h); border-radius: 1.5px; background: root.ink; }
+}
+
+// Says where the music is, and opens the choice. Without `words` it is only the picture.
+export component PlaceChip inherits Rectangle {
+    in property <string> words;
+    in property <image> icon;
+    in property <bool> beats;
+    /// The most room there is.
+    in property <length> most: 1000px;
+    out property <length> want: words == "" ? 32px : 12px + 17px + 8px + said.preferred-width + (beats ? 22px : 0px) + 14px;
+    callback clicked <=> t.clicked;
+    width: min(want, most); height: 32px; border-radius: 16px; border-width: 1px;
+    border-color: S.where-open ? S.accent.with-alpha(0.7) : S.line;
+    background: S.where-open ? S.accent.with-alpha(0.24) : t.has-hover ? (S.light ? S.mark : #ffffff24) : S.glass;
+    animate background, border-color { duration: 220ms; easing: ease; }
+    accessible-role: button; accessible-label: words != "" ? words : S.phone-name + "とつながっています"; accessible-action-default => { t.clicked(); }
+    Image { x: root.words == "" ? 7px : 12px; width: 17px; height: 17px; source: root.icon; colorize: S.text; }
+    said := Text { visible: root.words != ""; x: 37px; height: 100%; width: parent.width - 51px - (root.beats ? 22px : 0px); vertical-alignment: center; text: root.words; color: S.text; font-size: 12px; overflow: elide; }
+    if root.beats && root.words != "": Beat { x: parent.width - 27px; y: 9.5px; }
+    t := TouchArea { mouse-cursor: pointer; }
+}
+
+component Place inherits Rectangle {
+    in property <image> icon;
+    in property <string> name;
+    in property <string> note;
+    in property <bool> on;
+    in property <bool> waits;
+    callback clicked <=> t.clicked;
+    height: 62px; border-radius: 14px; border-width: 1px;
+    border-color: on ? S.accent.with-alpha(0.5) : transparent;
+    background: on ? S.accent.with-alpha(0.18) : t.has-hover ? (S.light ? S.mark : #ffffff17) : transparent;
+    animate background, border-color { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    accessible-role: button; accessible-label: name + "、" + note; accessible-action-default => { t.clicked(); }
+    Image { x: 14px; width: 24px; height: 24px; source: root.icon; colorize: S.text; }
+    Text { x: 52px; y: 12px; width: parent.width - 92px; height: 20px; vertical-alignment: center; text: root.name; color: S.text; font-size: 14px; font-weight: 600; overflow: elide; }
+    Text { x: 52px; y: 33px; width: parent.width - 92px; height: 16px; vertical-alignment: center; text: root.note; color: S.sub; font-size: 12px; overflow: elide; }
+    if root.on: Beat { x: parent.width - 29px; }
+    t := TouchArea { mouse-cursor: root.on ? default : pointer; }
+}
+
+export component WherePanel inherits Enter {
+    rise: 6px; time: 200ms;
+    width: 318px; height: 192px;
+    x: clamp(S.where-x, 8px, S.win-w - self.width - 8px);
+    y: clamp(S.where-y - (S.where-up ? self.height : 0px), 8px, S.win-h - self.height - 8px) + self.dy;
+    border-radius: 18px; background: S.flat ? (S.light ? #ffffff : #1a1929) : S.light ? #fefeff : #12101c;
+    drop-shadow-color: S.light ? #221e2e38 : #00000099; drop-shadow-offset-y: 24px; drop-shadow-blur: 60px;
+    Rectangle { border-radius: 18px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px; }
+    TouchArea { }
+    Text { x: 20px; y: 16px; height: 20px; vertical-alignment: center; text: "どこで聴く？"; color: S.text; font-size: 14.5px; font-weight: 700; }
+    Place {
+        x: 9px; y: 48px; width: parent.width - 18px; icon: @image-url("icons/pc.svg"); name: "このPC"; on: !S.at-phone;
+        note: S.where-waits && S.at-phone ? "切り替えています…" : S.at-phone ? "クリックすると、ここで続きを再生" : S.playing ? "再生中" : "一時停止中";
+        clicked => { S.where-to(false); }
+    }
+    Place {
+        x: 9px; y: 118px; width: parent.width - 18px; icon: @image-url("icons/phone.svg"); name: S.phone-name; on: S.at-phone;
+        note: S.where-waits && !S.at-phone ? "切り替えています…" : S.at-phone ? "再生中" : S.id == "" ? "つながっています" : "クリックすると、スマホで続きを再生";
+        clicked => { S.where-to(true); }
+    }
+}
+
+component Step inherits Rectangle {
+    in property <string> n;
+    in property <string> words;
+    height: 38px;
+    Rectangle { x: 0; y: 0; width: 22px; height: 22px; border-radius: 11px; background: S.accent.with-alpha(0.2); Text { text: root.n; color: S.accent; font-size: 11.5px; font-weight: 700; } }
+    Text { x: 32px; y: 2px; width: parent.width - 32px; height: 36px; text: root.words; color: S.text; font-size: 13px; wrap: word-wrap; }
+}
+
+export component PairModal inherits Sheet {
+    property <bool> done: S.pair-step == "done";
+    property <bool> show: S.pair-step == "show" || S.pair-step == "wait";
+    title: S.pair-step == "done" ? "つながりました" : "スマホとつなぐ";
+    widest: 560px;
+    tall: show ? 366px : 318px;
+    if root.show: Rectangle {
+        Rectangle {
+            x: 23px; y: 79px; width: 206px; height: 206px; border-radius: 18px; background: white;
+            if S.pair-step == "show": Image { width: 178px; height: 178px; source: S.pair-picture; image-rendering: pixelated; accessible-role: image; accessible-label: "スマホで読み取るQRコード"; }
+            if S.pair-step == "wait": Text { text: "準備しています…"; color: #221e2e9e; font-size: 12.5px; }
+        }
+        Step { x: 253px; y: 82px; width: root.box-w - 276px; n: "1"; words: "スマホのカメラでQRコードを写し、出たリンクを開きます。"; }
+        Step { x: 253px; y: 126px; width: root.box-w - 276px; n: "2"; words: "または、スマホのLunarの設定「PCとつなぐ」で、この文字を入れます。"; }
+        Rectangle {
+            x: 253px; y: 184px; width: root.box-w - 276px; height: 62px; border-radius: 14px; background: S.light ? S.mark : #ffffff0f; border-width: 1px; border-color: S.line;
+            Text { text: S.pair-code; color: S.text; font-size: 25px; font-weight: 700; letter-spacing: 3px; font-family: S.font-mono; accessible-label: S.pair-code; }
+        }
+        Text { x: 253px; y: 258px; width: root.box-w - 276px; height: 18px; vertical-alignment: center; text: S.pair-left; color: S.sub; font-size: 12.5px; }
+        Text { x: 23px; y: 306px; width: root.inner - 100px; height: 38px; vertical-alignment: center; text: "つなぐのは最初の一度だけです。"; color: S.sub; font-size: 12.5px; }
+        Button { x: root.box-w - 23px - self.width; y: 306px; text: "やめる"; clicked => { S.modal = ""; } }
+    }
+    if !root.show: Rectangle {
+        Enter {
+            time: 600ms; x: (root.box-w - self.width) / 2; y: 88px + self.dy; width: 190px; height: 58px;
+            Image { x: 0; width: 52px; height: 52px; source: @image-url("icons/pc.svg"); colorize: S.text; }
+            Rectangle { x: 66px; width: 58px; height: 2px; border-radius: 1px; background: root.done ? S.accent : S.line; }
+            if root.done: Rectangle { x: 83px; width: 24px; height: 24px; border-radius: 12px; background: S.accent; Text { text: "✓"; color: #14101d; font-size: 14px; font-weight: 800; } }
+            Image { x: 138px; width: 52px; height: 52px; source: @image-url("icons/phone.svg"); colorize: S.text; }
+        }
+        Text { x: 23px; y: 166px; width: root.inner; height: 22px; horizontal-alignment: center; vertical-alignment: center; text: root.done ? S.phone-name : S.pair-note; color: S.text; font-size: 15.5px; font-weight: 600; overflow: elide; }
+        Text { x: 23px; y: 194px; width: root.inner; height: 40px; horizontal-alignment: center; text: root.done ? "次からは、スマホでLunarを開くと自動でつながります。" : "もう一度、新しいコードで試せます。"; color: S.sub; font-size: 13px; wrap: word-wrap; }
+        shut := Button { x: root.box-w - 23px - self.width; y: 257px; look: 1; text: root.done ? "閉じる" : "新しいコードを出す"; clicked => { if (root.done) { S.modal = ""; } else { S.pair-again(); } } }
+        if !root.done: Button { x: shut.x - 8px - self.width; y: 257px; text: "閉じる"; clicked => { S.modal = ""; } }
+    }
+}

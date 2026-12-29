@@ -320,6 +320,7 @@ impl App {
     pub fn publish(&self) {
         let Some(e) = &self.back.engine else { return };
         let snap = e.snapshot();
+        self.tell_phone(&snap);
         {
             let q = self.queue.borrow();
             let mut w = self.back.say.write().unwrap();

@@ -21,6 +21,7 @@ mod outside;
 mod pages;
 mod panel;
 mod pass;
+mod phone;
 mod settings;
 mod sift;
 mod single;
@@ -216,6 +217,7 @@ struct App {
     sleep_timer: Timer,
     notice_timer: Timer,
     outside: RefCell<outside::Outside>,
+    phone: RefCell<phone::Phone>,
     tell_timer: Timer,
     states_timer: Timer,
     splash: Timer,
@@ -1076,6 +1078,10 @@ impl App {
         if self.s().get_id().is_empty() {
             return;
         }
+        // What goes on at the phone comes back here.
+        if self.at_phone() {
+            return self.where_to(false);
+        }
         let Some(e) = &self.back.engine else { return };
         let snap = e.snapshot();
         self.wanted.set(None);
@@ -1223,6 +1229,7 @@ impl App {
             _ if playing => "再生中".into(),
             _ if snap.waiting_for_network => "ネットワークの復帰を待っています".into(),
             _ if loading => "読み込み中".into(),
+            _ if self.at_phone() => "スマホで再生中".into(),
             _ => "一時停止中".into(),
         };
         s.set_status(status.into());
@@ -1257,6 +1264,7 @@ impl App {
         } else if paused {
             self.listen.borrow_mut().paused(Instant::now());
         }
+        self.look_for_phone(&snap);
         self.picture_due();
         self.tell(&snap);
         self.animate();
@@ -2031,7 +2039,10 @@ impl App {
             me.s().set_modal_back(Image::default());
             me.close_choice();
             me.ui.invoke_blur();
+            me.end_pairing();
         });
+        on!(on_where_to, |me, phone| me.where_to(phone));
+        on!(on_pair_again, |me| me.meet_phone());
         on!(on_fold_lists, |me| me.change(|s| s
             .sidebar_playlists_collapsed =
             !s.sidebar_playlists_collapsed));
@@ -2600,6 +2611,7 @@ fn main() {
         sleep_timer: Timer::default(),
         notice_timer: Timer::default(),
         outside: RefCell::default(),
+        phone: RefCell::default(),
         tell_timer: Timer::default(),
         states_timer: Timer::default(),
         splash: Timer::default(),
@@ -2715,6 +2727,7 @@ fn main() {
             demo_page(&app, &dir, &page);
         }
     } else {
+        app.start_phone(&dir);
         app.show_last_home();
         app.fetch_home();
         app.refresh_lists();
@@ -2783,6 +2796,7 @@ fn main() {
     // Goes on without a window, which may be put away in the tray.
     slint::run_event_loop_until_quit().expect("event loop");
 
+    app.leave_phone();
     app.finish_drop_at_end();
     app.finish_listening();
     app.keep_playback();
@@ -3062,6 +3076,7 @@ fn demo_page(app: &Rc<App>, dir: &str, page: &str) {
             app.open_panel(page);
         }
         "settings" => app.go_name(page),
+        p if p.starts_with("phone") || p.starts_with("pair") => app.demo_phone(p),
         "keys" => {
             app.go_name("settings");
             app.show_keys();
