@@ -6,3 +6,5 @@ license.workspace = true
 
 [dependencies]
 serde.workspace = true
+reqwest.workspace = true
+native-tls.workspace = true

@@ -77,6 +77,7 @@ jobs:
             libxkbcommon-x11-0 \
             pkg-config \
             nasm \
+            squashfs-tools \
             zlib1g-dev
 
       - name: Install macOS dependencies
@@ -180,6 +181,16 @@ jobs:
             MORE="{\"bundle\":{\"linux\":{\"appimage\":{\"files\":{\"/usr/lib/$NAME\":\"/usr/lib/x86_64-linux-gnu/$NAME\"}}}}}"
           fi
           cargo tauri bundle --bundles ${{ matrix.target }} --config "$MORE"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            # Packed again smaller, and so signed again.
+            for APP in ../../target/release/bundle/appimage/*.AppImage; do
+              ../../packaging/appimage.sh "$APP"
+              if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+                rm -f "$APP.sig"
+                cargo tauri signer sign "$APP"
+              fi
+            done
+          fi
 
       - name: Collect release artifacts
         shell: bash

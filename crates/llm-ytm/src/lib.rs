@@ -516,9 +516,9 @@ impl YtmClient {
         let rp = RustyPipe::builder()
             .no_botguard()
             .storage_dir(&storage_dir)
-            .build()
+            .build_with_client(llm_core::web())
             .map_err(|e| format!("Failed to build RustyPipe client: {}", e))?;
-        let http = reqwest::Client::builder()
+        let http = llm_core::web()
             .timeout(Duration::from_secs(6))
             .user_agent("LunarLightMusic/0.1 (unofficial desktop client)")
             .build()

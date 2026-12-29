@@ -25,7 +25,7 @@ const AGAIN: [u64; 14] = [1, 3, 10, 30, 30, 30, 30, 30, 60, 60, 60, 60, 60, 60];
 
 impl Art {
     pub fn new(cache: Option<Arc<ImageDiskCache>>) -> Self {
-        let http = reqwest::Client::builder()
+        let http = llm_core::web()
             .connect_timeout(Duration::from_secs(8))
             .read_timeout(Duration::from_secs(12))
             .build()

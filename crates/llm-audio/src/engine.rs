@@ -944,7 +944,7 @@ impl AudioEngine {
         let client = match shared.stream_client.get() {
             Some(client) => client.clone(),
             None => {
-                let client = reqwest::Client::builder()
+                let client = llm_core::web()
                     // A connection that died without a word is given up soon; what is there
                     // already stays, so a slow one loses little.
                     .connect_timeout(Duration::from_secs(8))

@@ -97,7 +97,7 @@ impl Default for LastfmController {
 impl LastfmController {
     pub fn new() -> Self {
         Self {
-            http: reqwest::Client::builder()
+            http: llm_core::web()
                 .timeout(std::time::Duration::from_secs(8))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),

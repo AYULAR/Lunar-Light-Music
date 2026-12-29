@@ -539,7 +539,7 @@ pub struct AuthenticatedYtmClient {
 impl AuthenticatedYtmClient {
     pub fn new(jar: CookieJar) -> Self {
         Self {
-            http: reqwest::Client::builder()
+            http: llm_core::web()
                 .timeout(Duration::from_secs(12))
                 .pool_idle_timeout(POOL_IDLE_TIMEOUT)
                 .tcp_keepalive(Duration::from_secs(30))
@@ -2018,7 +2018,7 @@ pub async fn fetch_up_next_public(
 ) -> Result<Vec<Track>, String> {
     static PUBLIC_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     let client = PUBLIC_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        llm_core::web()
             .timeout(Duration::from_secs(12))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())

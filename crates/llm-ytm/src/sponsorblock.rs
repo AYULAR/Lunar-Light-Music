@@ -148,7 +148,7 @@ impl Default for SponsorBlockClient {
 impl SponsorBlockClient {
     pub fn new() -> Self {
         Self {
-            http: reqwest::Client::builder()
+            http: llm_core::web()
                 .timeout(Duration::from_secs(4))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),

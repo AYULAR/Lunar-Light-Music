@@ -1370,6 +1370,18 @@ pub fn reset_key_binding(custom: &mut BTreeMap<String, Vec<String>>, action_id: 
     custom.remove(action_id);
 }
 
+/// Starts a web client. All of them share what is needed for safe connections: getting the
+/// certificates of the system ready takes time and memory for each client otherwise.
+pub fn web() -> reqwest::ClientBuilder {
+    static SAFE: std::sync::OnceLock<Option<native_tls::TlsConnector>> = std::sync::OnceLock::new();
+    let safe = SAFE.get_or_init(|| native_tls::TlsConnector::new().ok());
+    let new = reqwest::Client::builder();
+    match safe {
+        Some(t) => new.use_preconfigured_tls(t.clone()),
+        None => new,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

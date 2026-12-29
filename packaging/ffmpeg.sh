@@ -12,7 +12,7 @@ FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
 LAME=4.1
 LAME_SHA256=9e429838b6f7d222c1c8b13aba22adf51a3dbb5e85ef835a1a9dc3d17967bb11
 
-DECODERS=aac,aac_latm,ac3,alac,av1,eac3,flac,h264,hevc,mjpeg,mp3,mp3float,mpeg4,opus,pcm_f32le,pcm_s16le,png,rawvideo,vorbis,vp8,vp9,webp
+DECODERS=aac,aac_latm,ac3,alac,av1,eac3,flac,h264,hevc,mjpeg,mp3,mp3float,mpeg4,opus,pcm_f32le,pcm_s16le,png,rawvideo,vorbis,vp8,vp9,webp,wrapped_avframe
 ENCODERS=aac,flac,libmp3lame,mjpeg,opus,pcm_s16le,png,rawvideo,wrapped_avframe
 DEMUXERS=aac,concat,ffmetadata,flac,hls,image2,image2pipe,image_jpeg_pipe,image_png_pipe,image_webp_pipe,lavfi,matroska,mov,mp3,mpegts,ogg,rawvideo,wav
 MUXERS=adts,ffmetadata,flac,image2,image2pipe,ipod,matroska,mjpeg,mov,mp3,mp4,null,ogg,opus,rawvideo,wav,webm

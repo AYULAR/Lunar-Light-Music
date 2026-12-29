@@ -61,7 +61,7 @@ impl DirectResolver {
     pub fn new(rt: tokio::runtime::Handle, slow: YtDlpResolver) -> Self {
         Self {
             rt,
-            http: reqwest::Client::new(),
+            http: llm_core::web().build().unwrap_or_default(),
             visitor: Mutex::new(None),
             kept: None,
             given: Mutex::default(),

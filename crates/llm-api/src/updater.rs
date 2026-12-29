@@ -93,7 +93,7 @@ pub struct UpdateController {
 
 impl UpdateController {
     pub fn new(current_version: String) -> Self {
-        let client = Client::builder()
+        let client = llm_core::web()
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap_or_else(|_| Client::new());

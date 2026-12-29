@@ -53,7 +53,7 @@ impl Feed {
         // Only who was told the name gets the file.
         let name = format!("/{:032x}", secret());
         let url = format!("http://127.0.0.1:{port}{name}");
-        let web = reqwest::Client::builder()
+        let web = llm_core::web()
             .connect_timeout(Duration::from_secs(8))
             .read_timeout(Duration::from_secs(10))
             .build()

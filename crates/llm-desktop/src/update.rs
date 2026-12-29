@@ -110,7 +110,7 @@ async fn fetch(
     way: &Way,
     mut progress: impl FnMut(u8),
 ) -> Result<(String, Option<PathBuf>), String> {
-    let http = reqwest::Client::builder()
+    let http = llm_core::web()
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60))
         .build()
