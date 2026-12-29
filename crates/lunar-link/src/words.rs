@@ -52,8 +52,16 @@ pub struct PlayState {
 impl PlayState {
     /// Where the song is once the sender's clock shows `then` (`Peer::their_now`).
     pub fn position_at(&self, then: f64) -> f64 {
-        let gone = if self.playing { (then - self.at).max(0.) * self.speed as f64 } else { 0. };
-        let end = self.track.as_ref().and_then(|t| t.duration_secs).map_or(f64::MAX, |s| (s + 1) as f64 * 1e3);
+        let gone = if self.playing {
+            (then - self.at).max(0.) * self.speed as f64
+        } else {
+            0.
+        };
+        let end = self
+            .track
+            .as_ref()
+            .and_then(|t| t.duration_secs)
+            .map_or(f64::MAX, |s| (s + 1) as f64 * 1e3);
         (self.position + gone).min(end)
     }
 }
@@ -76,15 +84,38 @@ pub enum Command {
     Pause,
     Next,
     Previous,
-    Seek { position: f64 },
-    Volume { to: f32 },
-    Speed { to: f32 },
-    Shuffle { on: bool },
-    Repeat { mode: RepeatMode },
-    PlayAt { index: usize, edition: u64 },
-    Add { tracks: Vec<Track>, next: bool },
-    Move { from: usize, to: usize, edition: u64 },
-    Remove { index: usize, edition: u64 },
+    Seek {
+        position: f64,
+    },
+    Volume {
+        to: f32,
+    },
+    Speed {
+        to: f32,
+    },
+    Shuffle {
+        on: bool,
+    },
+    Repeat {
+        mode: RepeatMode,
+    },
+    PlayAt {
+        index: usize,
+        edition: u64,
+    },
+    Add {
+        tracks: Vec<Track>,
+        next: bool,
+    },
+    Move {
+        from: usize,
+        to: usize,
+        edition: u64,
+    },
+    Remove {
+        index: usize,
+        edition: u64,
+    },
     /// Asks for the playback itself; `Word::Give` is the answer.
     Fetch,
 }
@@ -97,8 +128,15 @@ pub enum Word {
     Ask(Command),
     /// Hands the playback over: the other one plays on from here. The giver goes on playing until
     /// `Taken` comes, so that a song never stops because something went wrong on the way.
-    Give { queue: Queue, state: PlayState },
-    Taken { ok: bool },
+    Give {
+        queue: Queue,
+        state: PlayState,
+    },
+    Taken {
+        ok: bool,
+    },
     /// The id to call from now on, for a first meeting that ran under a key made only for it.
-    Meet { id: String },
+    Meet {
+        id: String,
+    },
 }
