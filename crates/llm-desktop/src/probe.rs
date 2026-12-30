@@ -61,6 +61,7 @@ impl App {
             "invite" => {
                 let _ = std::fs::write(dir.join("invite"), self.probe_invite());
             }
+            "hidden" => s.set_lounge_hidden(true),
             "name" => s.set_lounge_name(rest.into()),
             "join" => {
                 s.set_lounge_paste(rest.into());
