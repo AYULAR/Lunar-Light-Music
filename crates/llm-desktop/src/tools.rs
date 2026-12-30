@@ -437,13 +437,25 @@ impl App {
                         let at = d.file_path.unwrap_or(d.dir);
                         app.notice(&format!("保存しました: {}", at.display()), true);
                         if told {
-                            app.toast("ダウンロード完了", &title, &pic);
+                            app.toast_with(
+                                "ダウンロード完了",
+                                &title,
+                                &pic,
+                                crate::pages::ToastAction::Settings("ダウンロード・キャッシュ"),
+                                4500,
+                            );
                         }
                     }
                     Err(e) => {
                         app.notice(&format!("ダウンロード失敗: {e}"), false);
                         if told {
-                            app.toast("ダウンロード失敗", &e, &pic);
+                            app.toast_with(
+                                "ダウンロード失敗",
+                                &e,
+                                &pic,
+                                crate::pages::ToastAction::Settings("ダウンロード・キャッシュ"),
+                                4500,
+                            );
                         }
                     }
                 }

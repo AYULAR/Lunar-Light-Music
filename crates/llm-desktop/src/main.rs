@@ -185,6 +185,7 @@ struct App {
     searching: Cell<bool>,
     toast_turn: Cell<u64>,
     toast_timer: Timer,
+    toast_action: RefCell<pages::ToastAction>,
     queue_list: RefCell<Option<String>>,
     /// Taken out of the queue at once, as long as that can be undone.
     cleared: RefCell<Vec<Track>>,
@@ -927,10 +928,12 @@ impl App {
             && !s.get_id().is_empty()
             && s.get_id() != track.id.as_str()
         {
-            self.toast(
+            self.toast_with(
                 &track.title,
                 &track.artists.join(", "),
                 track.thumbnail_url.as_deref().unwrap_or(""),
+                pages::ToastAction::Player,
+                4500,
             );
         }
         s.set_id(track.id.as_str().into());
@@ -2287,8 +2290,14 @@ impl App {
             &json!({ "kind": p.kind.as_str(), "id": p.id.as_str(), "title": p.text.as_str() })
         ));
         on!(on_toast_clicked, |me| {
+            let action = std::mem::take(&mut *me.toast_action.borrow_mut());
             me.s().set_toast_open(false);
-            me.s().invoke_show_player();
+            match action {
+                pages::ToastAction::Dismiss => {}
+                pages::ToastAction::Player => me.s().invoke_show_player(),
+                pages::ToastAction::Settings(group) => me.open_settings_group(group),
+                pages::ToastAction::RestartUpdate => me.update_restart(),
+            }
         });
         on!(on_open_panel, |me, k| me.open_panel(&k));
         on!(on_close_panel, |me| me.close_panel());
@@ -2723,6 +2732,7 @@ fn main() {
         searching: Cell::new(false),
         toast_turn: Cell::new(0),
         toast_timer: Timer::default(),
+        toast_action: RefCell::default(),
         queue_list: RefCell::new(None),
         cleared: RefCell::default(),
         queue_items: Rc::new(VecModel::default()),

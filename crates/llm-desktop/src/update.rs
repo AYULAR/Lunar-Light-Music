@@ -294,10 +294,12 @@ impl App {
                     *back.update.lock().unwrap() = Some((way, setup));
                     u.finish_download(&version);
                     crate::on_ui(move |app| {
-                        app.toast(
+                        app.toast_with(
                             &format!("v{version} のダウンロードが完了しました"),
-                            "設定の「このアプリについて」から再起動すると切り替わります",
+                            "クリックして再起動し、更新を適用します",
                             "",
+                            crate::pages::ToastAction::RestartUpdate,
+                            10_000,
                         )
                     });
                 }
@@ -312,7 +314,13 @@ impl App {
         match follow(&way, setup.as_ref()) {
             Ok(()) => drop(slint::quit_event_loop()),
             Err(e) => {
-                self.toast("再起動できませんでした", &e.to_string(), "");
+                self.toast_with(
+                    "再起動できませんでした",
+                    &e.to_string(),
+                    "",
+                    crate::pages::ToastAction::Settings("このアプリについて"),
+                    6000,
+                );
                 *self.back.update.lock().unwrap() = Some((way, setup));
             }
         }
@@ -324,14 +332,12 @@ impl App {
         slint::Timer::single_shot(Duration::from_secs(1), move || {
             let state = me.outside.borrow().updates.as_ref().map(|u| u.state());
             match state {
-                Some(s) if s.status == UpdateStatus::Available => me.toast(
+                Some(s) if s.status == UpdateStatus::Available => me.toast_with(
                     &format!("新しいバージョン v{} が利用可能です", s.available_version),
-                    if possible() {
-                        "設定の「このアプリについて」から更新できます"
-                    } else {
-                        "更新の手順は設定の「このアプリについて」にあります"
-                    },
+                    "クリックして設定の「このアプリについて」を開く",
                     "",
+                    crate::pages::ToastAction::Settings("このアプリについて"),
+                    8000,
                 ),
                 Some(s) if s.status == UpdateStatus::Checking && tries > 0 => {
                     me.say_update(tries - 1)

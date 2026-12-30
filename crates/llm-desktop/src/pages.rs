@@ -32,6 +32,16 @@ const GROUPS: [(&str, &str); 5] = [
     ("playlists", "プレイリスト"),
 ];
 
+/// What clicking a toast notification does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ToastAction {
+    #[default]
+    Dismiss,
+    Player,
+    Settings(&'static str),
+    RestartUpdate,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Nav {
     Home,
@@ -1786,7 +1796,19 @@ impl App {
     }
 
     pub fn toast(self: &Rc<Self>, title: &str, sub: &str, pic: &str) {
+        self.toast_with(title, sub, pic, ToastAction::Dismiss, 4500);
+    }
+
+    pub fn toast_with(
+        self: &Rc<Self>,
+        title: &str,
+        sub: &str,
+        pic: &str,
+        action: ToastAction,
+        ms: u64,
+    ) {
         let s = self.s();
+        *self.toast_action.borrow_mut() = action;
         s.set_toast_title(title.into());
         s.set_toast_sub(sub.into());
         s.set_toast_has_art(false);
@@ -1798,11 +1820,12 @@ impl App {
         let me = self.clone();
         self.toast_timer.start(
             TimerMode::SingleShot,
-            Duration::from_millis(4500),
+            Duration::from_millis(ms),
             move || {
                 // With a way back it stays until that is gone.
                 if !me.s().get_toast_undo() {
-                    me.s().set_toast_open(false)
+                    me.s().set_toast_open(false);
+                    *me.toast_action.borrow_mut() = ToastAction::Dismiss;
                 }
             },
         );
@@ -1830,6 +1853,24 @@ impl App {
                     app.s().set_toast_has_art(true);
                 }
             });
+        });
+    }
+
+    /// Opens the settings page and scrolls to the named group.
+    pub fn open_settings_group(self: &Rc<Self>, group_title: &str) {
+        self.go(Nav::own("settings", "設定"));
+        let idx = (0..self.set_groups.row_count()).find(|&i| {
+            self.set_groups
+                .row_data(i)
+                .is_some_and(|g| g.title == group_title)
+        });
+        let Some(idx) = idx else { return };
+        self.s().set_settings_jump(-1);
+        let me = self.clone();
+        Timer::single_shot(Duration::from_millis(20), move || {
+            if me.s().get_page_kind() == "settings" {
+                me.s().set_settings_jump(idx as i32);
+            }
         });
     }
 

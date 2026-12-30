@@ -803,11 +803,19 @@ impl App {
             let done = std::fs::write(f.path(), bytes);
             let at = f.path().to_string_lossy().to_string();
             on_ui(move |app| match done {
-                Ok(()) => app.toast("設定をエクスポートしました", &at, ""),
-                Err(e) => app.toast(
+                Ok(()) => app.toast_with(
+                    "設定をエクスポートしました",
+                    &at,
+                    "",
+                    crate::pages::ToastAction::Settings("このアプリについて"),
+                    4500,
+                ),
+                Err(e) => app.toast_with(
                     "エクスポートに失敗しました",
                     &format!("ファイルの書き込みに失敗しました: {e}"),
                     "",
+                    crate::pages::ToastAction::Settings("このアプリについて"),
+                    4500,
                 ),
             });
         });
@@ -830,8 +838,20 @@ impl App {
                     .map_err(|e| format!("ファイルの読み込みに失敗しました: {e}")),
             };
             on_ui(move |app| match raw.and_then(|r| app.take_settings(&r)) {
-                Ok(()) => app.toast("設定をインポートしました", &path.to_string_lossy(), ""),
-                Err(e) => app.toast("インポートに失敗しました", &e, ""),
+                Ok(()) => app.toast_with(
+                    "設定をインポートしました",
+                    &path.to_string_lossy(),
+                    "",
+                    crate::pages::ToastAction::Settings("このアプリについて"),
+                    4500,
+                ),
+                Err(e) => app.toast_with(
+                    "インポートに失敗しました",
+                    &e,
+                    "",
+                    crate::pages::ToastAction::Settings("このアプリについて"),
+                    4500,
+                ),
             });
         });
     }

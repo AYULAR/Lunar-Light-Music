@@ -1498,8 +1498,20 @@ impl App {
                 let done = self.back.cache.as_ref().map_or(Ok(()), |c| c.clear());
                 self.count_cache();
                 match done {
-                    Ok(()) => self.toast("音声キャッシュをクリアしました", "", ""),
-                    Err(e) => self.toast("キャッシュのクリアに失敗しました", &e, ""),
+                    Ok(()) => self.toast_with(
+                        "音声キャッシュをクリアしました",
+                        "",
+                        "",
+                        crate::pages::ToastAction::Settings("ダウンロード・キャッシュ"),
+                        4500,
+                    ),
+                    Err(e) => self.toast_with(
+                        "キャッシュのクリアに失敗しました",
+                        &e,
+                        "",
+                        crate::pages::ToastAction::Settings("ダウンロード・キャッシュ"),
+                        4500,
+                    ),
                 }
             }
             "resume" => {

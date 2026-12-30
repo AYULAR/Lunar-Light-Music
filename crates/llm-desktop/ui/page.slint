@@ -229,7 +229,7 @@ export component Page inherits Rectangle {
             background-clicked => { root.background-clicked(); }
             body := VerticalLayout {
                 x: 0; y: 0; width: root.width - 4px; alignment: start;
-                if S.page-kind == "settings" && !root.search: Settings { }
+                if S.page-kind == "settings" && !root.search: Settings { jump-to: S.settings-jump; jumped(y) => { scroll.jump(-y); S.settings-jump = -1; } }
                 if S.page-kind == "stats" && !root.search: Stats { wide: root.width - 4px; }
                 if S.duo.length > 0 && !root.search: DuoBlock { wide: root.width - 4px; }
                 for sec[i] in S.page-sections: SectionBlock {

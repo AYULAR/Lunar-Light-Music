@@ -154,9 +154,13 @@ component Row inherits VerticalLayout {
 }
 
 export component Settings inherits VerticalLayout {
+    in property <int> jump-to: -1;
+    callback jumped(length);
     alignment: start;
-    for g in S.set-groups: VerticalLayout {
+    for g[i] in S.set-groups: VerticalLayout {
         padding-bottom: 16px;
+        property <bool> hit: root.jump-to == i;
+        changed hit => { if (self.hit) { root.jumped(self.y); } }
         Rectangle {
             border-radius: 20px; border-width: 1px; border-color: S.line; background: S.light ? #ffffffd1 : #181524c2;
             inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px;
