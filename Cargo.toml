@@ -76,6 +76,8 @@ swash.opt-level = 3
 zeno.opt-level = 3
 skrifa.opt-level = 3
 memchr.opt-level = 3
+# The codes to pair and to invite are slow on purpose, but not slower.
+argon2.opt-level = 3
 
 # For trying things out: only the workspace is built with less care.
 [profile.quick]
