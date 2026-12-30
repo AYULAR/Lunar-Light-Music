@@ -792,8 +792,8 @@ impl App {
                 on_ui(move |app| app.pair_failed(turn, "インターネットにつながっていません"));
                 return link.close().await;
             }
-            let l = link.clone();
-            on_ui(move |app| app.pair_ready(turn, l, code));
+            // Not kept here: the events only end once nobody holds the link.
+            on_ui(move |app| app.pair_ready(turn, link, code));
             while let Some(e) = heard.recv().await {
                 if let Event::Joined { peer, name, .. } = e {
                     on_ui(move |app| app.pair_done(turn, peer, &name));
