@@ -163,8 +163,17 @@ fn run(
     let trace = std::env::var_os("LUNAR_TRACE").is_some();
     let size = (v.width * v.height + v.width.div_ceil(2) * v.height.div_ceil(2) * 2) as usize;
     let fps = v.fps.clamp(1., most.max(1) as f64);
+    let threads = if v.height >= 1000 && fps > 35. {
+        "2"
+    } else {
+        "1"
+    };
     // How long ffmpeg takes to its first frame; it starts so much ahead of the sound.
-    let mut lead = 1.;
+    let mut lead = if v.height >= 1000 && fps > 35. {
+        1.3
+    } else {
+        1.
+    };
     'again: while !shared.stop.load(Relaxed) {
         let (here, now, plays) = clock();
         let from = if plays { now + lead } else { now }.max(0.);
@@ -174,7 +183,7 @@ fn run(
             continue;
         }
         let mut cmd = Command::new(llm_ytm::resolve_bundled_tool("ffmpeg"));
-        cmd.args(["-v", "error", "-nostdin", "-threads", "1"]);
+        cmd.args(["-v", "error", "-nostdin", "-threads", threads]);
         if let Ok(how) = std::env::var("LUNAR_HWACCEL") {
             cmd.args(["-hwaccel", &how]);
         }
@@ -229,7 +238,8 @@ fn run(
                 }
             }
             if n == 0 {
-                lead = begun.elapsed().as_secs_f64().min(4.);
+                // Keep a small margin so the next seek's first frames arrive ahead of the clock.
+                lead = (begun.elapsed().as_secs_f64() + 0.15).min(4.);
             }
             if n == 0 && trace {
                 eprintln!(

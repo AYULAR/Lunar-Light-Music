@@ -87,6 +87,17 @@ impl App {
         self.pass.borrow_mut().auto.remove(id);
     }
 
+    /// The ids among `tracks` that came into the queue by themselves.
+    pub fn auto_in(&self, tracks: &[Track]) -> Vec<String> {
+        let p = self.pass.borrow();
+        let mut seen = HashSet::new();
+        tracks
+            .iter()
+            .filter(|t| p.auto.contains(&t.id) && seen.insert(t.id.as_str()))
+            .map(|t| t.id.clone())
+            .collect()
+    }
+
     /// What is worth lining up behind the queue.
     pub fn worth_playing(&self, tracks: Vec<Track>) -> Vec<Track> {
         tracks

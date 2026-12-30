@@ -552,9 +552,11 @@ impl App {
         if p.queue != q.items || p.edition == 0 {
             p.edition += 1;
             p.queue = q.items.clone();
+            let auto = self.auto_in(&q.items);
             peer.say(&Word::Queue(Queue {
                 edition: p.edition,
                 tracks: q.items.clone(),
+                auto,
             }));
         }
         drop(q);
@@ -653,10 +655,12 @@ impl App {
         self.publish();
         let word = {
             let p = self.phone.borrow();
+            let auto = self.auto_in(&p.queue);
             p.told.clone().map(|state| Word::Give {
                 queue: Queue {
                     edition: p.edition,
                     tracks: p.queue.clone(),
+                    auto,
                 },
                 state,
             })
@@ -702,6 +706,11 @@ impl App {
         self.radio.set(self.radio.get() + 1);
         *self.queue_list.borrow_mut() = None;
         {
+            let mut pass = self.pass.borrow_mut();
+            pass.auto.clear();
+            pass.auto.extend(queue.auto);
+        }
+        {
             let mut q = self.queue.borrow_mut();
             q.current_index = st.index.filter(|i| *i < queue.tracks.len()).or(Some(0));
             q.items = if queue.tracks.is_empty() {
@@ -712,6 +721,7 @@ impl App {
             q.set_shuffle(st.shuffle);
             q.repeat = st.repeat;
         }
+        self.settle_queue();
         self.s().set_shuffle(st.shuffle);
         self.show_repeat(st.repeat);
         if same {

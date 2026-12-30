@@ -93,7 +93,7 @@ component Film inherits Rectangle {
     if !S.has-video: Image { width: 100%; height: 100%; source: S.back; image-fit: fill; opacity: 0.45; }
     if !S.has-video && S.has-art: Image { x: (root.room - self.width) / 2; y: (parent.height - self.height) / 2 - 20px; height: min(parent.height * 0.4, 420px); width: self.height * S.art-aspect; source: S.art; image-fit: fill; image-rendering: smooth; opacity: 0.85; }
     if !S.has-video: Text { y: parent.height / 2 + min(parent.height * 0.2, 210px) + 4px; width: root.room; horizontal-alignment: center; text: "映像を読み込んでいます"; color: #ffffffb8; font-size: 13px; }
-    Image { x: 0; width: root.room; height: 100%; source: S.video; image-fit: contain; image-rendering: smooth; opacity: S.has-video ? 1 : 0; animate opacity { duration: 260ms; easing: ease; } init => { S.video-corner = 0; } }
+    Image { x: 0; width: root.room; height: 100%; source: S.video; image-fit: contain; image-rendering: smooth; opacity: S.has-video ? 1 : 0; animate opacity { duration: 260ms; easing: ease; } }
     TouchArea {
         mouse-cursor: root.t > 0 ? MouseCursor.default : MouseCursor.none;
         double-clicked => { S.toggle-theater(); }
@@ -166,7 +166,7 @@ export component Player inherits Rectangle {
         width: root.art-w;
         height: root.art-h;
         time: root.mid ? 550ms : 800ms;
-        turn: root.th ? 1 : root.stack ? 2 : 0;
+        turn: root.th && !S.has-video ? 1 : root.stack ? 2 : 0;
         opacity: self.t * (1 - root.out) * S.art-in;
         // The shadow leaves out the frame it was drawn for, at half the size, with 105px around it and 77px above.
         property <float> grown: S.art-shadow.width > 105 ? self.width / 1px / (S.art-shadow.width * 2 - 210) : 1;
@@ -206,7 +206,7 @@ export component Player inherits Rectangle {
         in-out property <length> tall: root.mid
             ? 38px + 10px + root.h1 * 1.3 + 8px + root.h2-line + 5px + 19px + root.seek-gap + 22px + root.row-gap + root.play + root.row-gap + actions.height + 8px + (S.notice == "" ? 0px : 17px)
             : 184px + root.play + root.h1 * 1.2 + root.h2-line + root.seek-gap + actions.height;
-        turn: root.th ? 1 : root.stack ? 2 : 0;
+        turn: root.th && !S.has-video ? 1 : root.stack ? 2 : 0;
         time: root.mid ? 550ms : 450ms;
         property <length> mid-x: self.width / 2;
         x: root.mid ? (root.room - self.width) / 2 : 36px + root.col-w + root.gap;

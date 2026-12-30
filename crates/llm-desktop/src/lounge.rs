@@ -590,6 +590,7 @@ impl App {
                 let word = Word::Queue(Queue {
                     edition: l.edition,
                     tracks: q.items.clone(),
+                    auto: Vec::new(),
                 });
                 l.peers.values().for_each(|p| {
                     p.say(&word);
