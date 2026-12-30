@@ -6,11 +6,14 @@ use lunar_link::PlayState;
 const NEAR: f64 = 100.;
 const THERE: f64 = 25.;
 /// Further off than this, it jumps instead of catching up.
-const FAR: f64 = 2_000.;
+const FAR: f64 = 1_200.;
 /// Right after a song began it may jump already from here: what loading cost is made up at once.
-const LATE: f64 = 400.;
-/// How much faster or slower it catches up. The pitch stays.
-const CATCH_UP: f32 = 0.03;
+const LATE: f64 = 250.;
+/// How much faster or slower it catches up. The pitch goes with it, but so little is not heard.
+const CATCH_UP: f32 = 0.005;
+/// The same when there is much to make up.
+const CATCH_UP_MORE: f32 = 0.01;
+const MUCH: f64 = 300.;
 /// Time for a song to begin or a jump to be heard, before it is measured again.
 const SETTLE: f64 = 1_500.;
 /// A song that will not start is asked for again after this.
@@ -44,8 +47,12 @@ pub enum Step {
     Seek {
         position: f64,
     },
-    /// Set the speed. Not the one the person chose, but that with the catching up in it.
+    /// Set the speed that was chosen.
     Speed {
+        to: f32,
+    },
+    /// On top of the speed: play a hair faster (above 1) or slower, to catch up.
+    Nudge {
         to: f32,
     },
 }
@@ -69,6 +76,7 @@ pub struct Follow {
     /// Not measured before this moment.
     rest: f64,
     speed: Option<f32>,
+    nudge: f32,
     catching: bool,
     /// The song has begun and was not measured yet.
     fresh: bool,
@@ -144,18 +152,26 @@ impl Follow {
                 self.catching = false;
             }
         }
-        let want = if self.catching {
-            s.speed * (1. - CATCH_UP * off.signum() as f32)
+        let by = if !self.catching {
+            0.
+        } else if off.abs() > MUCH {
+            CATCH_UP_MORE
         } else {
-            s.speed
+            CATCH_UP
         };
-        steps.extend(self.at_speed(want));
+        steps.extend(self.at_speed(s.speed));
+        steps.extend(self.nudged(1. - by * off.signum() as f32));
         steps
     }
 
-    /// The speed it should have now.
+    /// The speed that was chosen.
     pub fn speed(&self) -> Option<f32> {
         self.speed
+    }
+
+    /// The connection broke: the song goes on by itself, without catching up.
+    pub fn let_go(&mut self) {
+        (self.nudge, self.catching) = (1., false);
     }
 
     /// Another song or a jump that was done by hand here and is on its way to the other one.
@@ -173,7 +189,15 @@ impl Follow {
             playing: s.playing,
         }];
         steps.extend(self.at_speed(s.speed));
+        steps.extend(self.nudged(1.));
         steps
+    }
+
+    fn nudged(&mut self, to: f32) -> Option<Step> {
+        // At the beginning it is 0, which nothing is set to.
+        let new = self.nudge != to;
+        self.nudge = to;
+        new.then_some(Step::Nudge { to })
     }
 
     fn at_speed(&mut self, to: f32) -> Option<Step> {
@@ -224,6 +248,7 @@ mod tests {
         position: f64,
         playing: bool,
         speed: f64,
+        nudge: f64,
         loads: f64,
         failed: bool,
         steps: Vec<Step>,
@@ -235,6 +260,7 @@ mod tests {
                 position: 0.,
                 playing: false,
                 speed: 1.,
+                nudge: 1.,
                 loads: 0.,
                 failed: false,
                 steps: vec![],
@@ -264,13 +290,14 @@ mod tests {
                         Step::Resume => self.playing = true,
                         Step::Seek { position } => self.position = *position,
                         Step::Speed { to } => self.speed = *to as f64,
+                        Step::Nudge { to } => self.nudge = *to as f64,
                     }
                     self.steps.push(step);
                 }
                 if self.loads > 0. {
                     self.loads -= 500.;
                 } else if self.playing {
-                    self.position += 500. * self.speed;
+                    self.position += 500. * self.speed * self.nudge;
                 }
                 now += 500.;
             }
@@ -295,7 +322,7 @@ mod tests {
         );
         assert_eq!(p.count(|s| matches!(s, Step::Start { .. })), 1);
         assert!(p.count(|s| matches!(s, Step::Seek { .. })) <= 1);
-        assert_eq!((f.standing, p.speed), (Standing::Same, 1.));
+        assert_eq!((f.standing, p.speed, p.nudge), (Standing::Same, 1., 1.));
     }
 
     #[test]

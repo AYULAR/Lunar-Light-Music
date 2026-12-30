@@ -45,8 +45,11 @@ export component LoungeChip inherits Rectangle {
     /// The most room there is.
     in property <length> most: 1000px;
     in property <bool> up;
-    property <int> n: min(S.lounge-people.length, most < 230px ? 3 : 8);
-    out property <length> want: 9px + n * 25px + (bare ? 6px : 5px + said.preferred-width + 14px);
+    property <bool> alone: S.lounge-host && S.lounge-people.length < 2;
+    /// A broken connection is always said.
+    property <bool> slim: bare && (S.lounge-here || alone);
+    property <int> n: min(S.lounge-people.length, most < 230px ? (slim || !bare ? 3 : 1) : 8);
+    out property <length> want: 9px + n * 25px + (slim ? 6px : 5px + said.preferred-width + 14px);
     width: min(want, most); height: 34px; border-radius: 17px; border-width: 1px; clip: true;
     border-color: S.lounge-open ? S.accent.with-alpha(0.7) : S.line;
     background: S.lounge-open ? S.accent.with-alpha(0.24) : t.has-hover ? (S.light ? S.mark : #ffffff24) : S.glass;
@@ -54,9 +57,9 @@ export component LoungeChip inherits Rectangle {
     accessible-role: button; accessible-label: "Lunar Lounge、" + said.text; accessible-action-default => { t.clicked(); }
     for i in root.n: Badge { x: 7px + i * 25px; y: 6px; size: 22px; who: S.lounge-people[i]; }
     said := Text {
-        visible: !root.bare; x: 14px + root.n * 25px; height: 100%; vertical-alignment: center;
-        text: S.lounge-here ? "接続中" : S.lounge-host && S.lounge-people.length < 2 ? "参加待ち" : "切断";
-        color: S.lounge-here || (S.lounge-host && S.lounge-people.length < 2) ? S.text : S.light ? #b91c1c : #f3b0a8; font-size: 12px; font-weight: 600;
+        visible: !root.slim; x: 14px + root.n * 25px; height: 100%; vertical-alignment: center;
+        text: S.lounge-here ? "接続中" : root.alone ? "参加待ち" : "切断";
+        color: S.lounge-here || root.alone ? S.text : S.light ? #b91c1c : #f3b0a8; font-size: 12px; font-weight: 600;
     }
     t := TouchArea {
         mouse-cursor: pointer;

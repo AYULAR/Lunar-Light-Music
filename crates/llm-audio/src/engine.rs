@@ -107,6 +107,8 @@ struct SharedControl {
     dsp_gen: AtomicU64,
     pitch_tempo_gen: AtomicU64,
     dsp_settings: Mutex<DspSettings>,
+    /// Runs a hair faster or slower than the song, as `f32` bits: see `AudioEngine::set_nudge`.
+    nudge_bits: AtomicU32,
     ab_a_ms: AtomicU64,
     ab_b_ms: AtomicU64,
     preferred_codec: AtomicU8,
@@ -128,6 +130,7 @@ impl SharedControl {
             dsp_gen: AtomicU64::new(1),
             pitch_tempo_gen: AtomicU64::new(1),
             dsp_settings: Mutex::new(DspSettings::default()),
+            nudge_bits: AtomicU32::new(1f32.to_bits()),
             ab_a_ms: AtomicU64::new(NO_AB_MS),
             ab_b_ms: AtomicU64::new(NO_AB_MS),
             preferred_codec: AtomicU8::new(0),
@@ -158,6 +161,7 @@ struct MixerDeckSlot {
     metrics: Arc<DeckMetrics>,
     fade_in_frames: u64,
     faded_frames: u64,
+    glide: Glide,
 }
 
 impl MixerDeckSlot {
@@ -167,6 +171,7 @@ impl MixerDeckSlot {
             metrics,
             fade_in_frames,
             faded_frames: 0,
+            glide: Glide::default(),
         }
     }
 
@@ -177,6 +182,68 @@ impl MixerDeckSlot {
         }
         self.faded_frames += 1;
         equal_power_gains(self.faded_frames as f32 / self.fade_in_frames as f32).1
+    }
+}
+
+/// Reads a deck a hair faster or slower than it was made, between its frames. It follows the
+/// wish slowly, so that nothing is heard of it, and ends on a whole frame, from where on the
+/// frames go out untouched again.
+#[derive(Default)]
+struct Glide {
+    on: bool,
+    /// Frames already taken that still go out before it is off.
+    rest: usize,
+    /// How much more than one frame is taken each time.
+    extra: f64,
+    /// The place between the second and the third of the last four frames.
+    between: f64,
+    last: [(f32, f32); 4],
+}
+
+/// The change of `Glide::extra` from one frame to the next: half a percent takes half a second.
+const GLIDE_STEP: f64 = 0.01 / 48_000.;
+/// What is used to come back to a whole frame.
+const GLIDE_HOME: f64 = 0.001;
+
+impl Glide {
+    fn next(&mut self, nudge: f32, mut frame: impl FnMut() -> (f32, f32)) -> (f32, f32) {
+        let wish = (nudge as f64 - 1.).clamp(-0.02, 0.02);
+        if !self.on {
+            if wish == 0. {
+                return frame();
+            }
+            // It holds the first frame until it has the two that it is behind from now on.
+            let first = frame();
+            *self = Self {
+                on: true,
+                last: [first; 4],
+                ..Self::default()
+            };
+        }
+        if self.rest > 0 {
+            let out = self.last[4 - self.rest];
+            self.rest -= 1;
+            self.on = self.rest > 0;
+            return out;
+        }
+        let to = if wish == 0. { GLIDE_HOME } else { wish };
+        self.extra += (to - self.extra).clamp(-GLIDE_STEP, GLIDE_STEP);
+        self.between += 1. + self.extra;
+        while self.between >= 1. {
+            self.between -= 1.;
+            self.last.rotate_left(1);
+            self.last[3] = frame();
+        }
+        if wish == 0. && self.extra == GLIDE_HOME && self.between < GLIDE_HOME {
+            self.rest = 2;
+            return self.last[1];
+        }
+        let t = self.between as f32;
+        let at = |a: f32, b: f32, c: f32, d: f32| {
+            b + 0.5 * t * (c - a + t * (2. * a - 5. * b + 4. * c - d + t * (3. * (b - c) + d - a)))
+        };
+        let [a, b, c, d] = self.last;
+        (at(a.0, b.0, c.0, d.0), at(a.1, b.1, c.1, d.1))
     }
 }
 
@@ -461,6 +528,15 @@ impl AudioEngine {
                 Ordering::Relaxed,
             );
         }
+    }
+
+    /// Plays a hair faster (above 1) or slower than the song is, up to two percent, to come to
+    /// the same place as someone else. It is done right before the output, so it begins at once
+    /// and the position stays true; the pitch goes with it, which is not heard at half a percent.
+    pub fn set_nudge(&self, to: f32) {
+        self.shared
+            .nudge_bits
+            .store(to.to_bits(), Ordering::Relaxed);
     }
 
     pub fn set_preferred_codec(&self, pref: AudioCodecPreference) {
@@ -1512,7 +1588,14 @@ impl MixerCallbackState {
                 self.was_fully_paused = false;
             }
             self.pause_gain = (self.pause_gain + self.pause_fade_step).min(1.0);
-            let (l, r) = pop_deck_frame(self.active.as_mut(), self.channels);
+            let nudge = f32::from_bits(self.shared.nudge_bits.load(Ordering::Relaxed));
+            let channels = self.channels;
+            let (l, r) = self.active.as_mut().map_or((0.0, 0.0), |slot| {
+                let mut glide = std::mem::take(&mut slot.glide);
+                let out = glide.next(nudge, || pop_deck_frame(Some(slot), channels));
+                slot.glide = glide;
+                out
+            });
             let fade = self.active.as_mut().map_or(1.0, |a| a.fade_in_gain());
             let gain = self.pause_gain * fade;
             (l * gain, r * gain)
@@ -2386,6 +2469,44 @@ mod tests {
         ) -> Result<ResolvedAudioStream, String> {
             Err("unused in tests".to_string())
         }
+    }
+
+    #[test]
+    fn a_nudge_catches_up_without_a_click() {
+        let mut taken = 0u64;
+        let tone = |i: u64| (i as f64 * 0.05).sin() as f32 * 0.5;
+        let mut glide = Glide::default();
+        let mut run = |nudge: f32, frames: usize, taken: &mut u64| {
+            (0..frames)
+                .map(|_| {
+                    let out = glide.next(nudge, || {
+                        *taken += 1;
+                        (tone(*taken - 1), 0.)
+                    });
+                    out.0
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut heard = run(1., 100, &mut taken);
+        assert!(heard.iter().enumerate().all(|(i, v)| *v == tone(i as u64)));
+        heard.extend(run(1.005, 96_000, &mut taken));
+        // Two seconds at half a percent, less the slow beginning.
+        let gained = taken as i64 - 96_100;
+        assert!((330..=480).contains(&gained), "{gained}");
+        heard.extend(run(1., 96_000, &mut taken));
+        // Untouched again at the end.
+        let last = run(1., 100, &mut taken);
+        let from = taken - 100;
+        assert!(last
+            .iter()
+            .enumerate()
+            .all(|(i, v)| *v == tone(from + i as u64)));
+        heard.extend(last);
+        let most = heard
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0., f32::max);
+        assert!(most < 0.028, "{most}");
     }
 
     fn test_track(id: &str, artist_id: Option<&str>) -> Track {

@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::{presets, Connection, RecvStream, SendStream, VarInt};
+use iroh::endpoint::{presets, Connection, QuicTransportConfig, RecvStream, SendStream, VarInt};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::sync::{mpsc, watch, Semaphore};
@@ -192,6 +192,12 @@ impl Link {
             Ways::Hidden => Endpoint::builder(presets::N0).clear_ip_transports(),
             Ways::Near => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
         };
+        // Three signs of life that did not come, and the connection counts as broken.
+        let b = b.transport_config(
+            QuicTransportConfig::builder()
+                .max_idle_timeout(Some(VarInt::from_u32(15_000).into()))
+                .build(),
+        );
         let b = if o.listen {
             b.alpns(vec![ALPN.to_vec()])
         } else {

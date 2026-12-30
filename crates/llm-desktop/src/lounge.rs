@@ -628,8 +628,14 @@ impl App {
             }
             Event::Said { word, .. } => self.host_says(word),
             Event::Lost { .. } => {
-                self.lounge.borrow_mut().host = None;
+                {
+                    let mut l = self.lounge.borrow_mut();
+                    l.host = None;
+                    l.follow.let_go();
+                }
+                self.no_nudge();
                 self.show_lounge();
+                self.toast("切断されました", "つながり直しています。曲はそのまま流れます", "");
             }
             Event::Left { .. } => {
                 self.end_lounge();
@@ -788,12 +794,17 @@ impl App {
                 }
                 Step::Seek { position } => e.seek(position / 1e3),
                 Step::Speed { .. } => self.set_dsp(),
+                Step::Nudge { to } => {
+                    // Nothing to be drawn anew.
+                    e.set_nudge(to);
+                    continue;
+                }
             }
             self.watch(30);
         }
     }
 
-    /// The speed of the one who invited, with the catching up in it.
+    /// The speed of the one who invited.
     pub fn lounge_speed(&self) -> Option<f32> {
         let l = self.lounge.borrow();
         (l.role == Role::Guest).then(|| l.follow.speed()).flatten()
@@ -965,11 +976,18 @@ impl App {
         self.show_lounge();
         self.show_adders();
         self.apply_settings();
+        self.no_nudge();
         if old.role == Role::Guest {
             match old.before {
                 Some(b) => self.bring_back(b),
                 None => self.hold(),
             }
+        }
+    }
+
+    fn no_nudge(&self) {
+        if let Some(e) = &self.back.engine {
+            e.set_nudge(1.);
         }
     }
 
