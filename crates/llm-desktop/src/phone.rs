@@ -663,6 +663,7 @@ impl App {
             });
         if !same {
             self.fresh_start();
+            self.pass_anew();
         }
         // An answer still on its way is for another queue.
         self.radio.set(self.radio.get() + 1);
