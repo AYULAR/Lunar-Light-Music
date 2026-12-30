@@ -477,7 +477,7 @@ export global S {
     // It is heard instead of the song.
     in property <bool> video-on;
     // The picture covers everything else.
-    out property <bool> film: theater && has-video && expanded && !closing;
+    out property <bool> film: theater && (has-video || video-waits) && expanded && !closing;
     // It was asked for and has not begun.
     in property <bool> video-waits;
     in property <image> video;
@@ -485,6 +485,7 @@ export global S {
     // The round corners in parts of its width.
     in-out property <float> video-corner;
     callback toggle-video();
+    callback video-near();
     // The buttons of the player leave with a pointer at rest, but not from under something open.
     in property <bool> awake: true;
     out property <float> tools: awake || menu-open || more-open || where-open || lounge-open || modal != "" || choice-for != "" ? 1 : 0;

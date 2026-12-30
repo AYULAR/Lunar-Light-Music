@@ -239,6 +239,10 @@ pub struct AppSettings {
     pub songs_only: bool,
     /// A song that has a video starts as its video.
     pub video_first: bool,
+    /// Lines of the picture of a video; 0 takes what fits the place it has.
+    pub video_lines: u32,
+    /// Most frames a second of the picture.
+    pub video_fps: u32,
     pub viz_preset: String,
     pub viz_intensity: f32,
     pub pitch_preserve_formant: bool,
@@ -330,6 +334,8 @@ impl Default for AppSettings {
             show_recent_plays: true,
             songs_only: false,
             video_first: false,
+            video_lines: 0,
+            video_fps: 60,
             viz_preset: "standard".to_string(),
             viz_intensity: 0.8,
             pitch_preserve_formant: false,

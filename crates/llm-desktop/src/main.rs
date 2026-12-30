@@ -107,8 +107,8 @@ struct Back {
     speed_bits: std::sync::atomic::AtomicU32,
     /// Whether the desktop really shows the icon in the tray.
     tray_there: std::sync::atomic::AtomicBool,
-    /// The pictures there are of the last video: its song and when they were asked for.
-    videos: std::sync::Mutex<Option<(String, Instant, Vec<llm_ytm::VideoStream>)>>,
+    /// Knows the pictures of the videos whose sound it was asked for.
+    direct: Option<Arc<DirectResolver>>,
     art: Art,
 }
 
@@ -139,7 +139,11 @@ struct App {
     ui: Main,
     video: Rc<RefCell<Option<video::Video>>>,
     video_ready: Cell<bool>,
-    video_size: Cell<u32>,
+    /// What was asked of the picture: its lines and most frames a second.
+    video_size: Cell<(u32, u32)>,
+    /// The same video in another size, until it has a frame to go on with.
+    next_video: RefCell<Option<video::Video>>,
+    video_fit: Timer,
     /// The video of the song that plays, and those of songs before; `None` where there is none.
     clip: RefCell<Option<Track>>,
     clips: RefCell<HashMap<String, Option<Track>>>,
@@ -1024,8 +1028,14 @@ impl App {
         }
     }
 
-    /// As many lines as the place for the picture has.
-    fn video_lines(&self) -> u32 {
+    /// The lines and frames that were chosen, or as many lines as the place for the picture has.
+    fn video_want(&self) -> (u32, u32) {
+        let st = self.set.borrow();
+        let fps = st.video_fps.clamp(1, 60);
+        if st.video_lines > 0 {
+            return (st.video_lines, fps);
+        }
+        drop(st);
         let (w, h) = self.win();
         let wide = if self.s().get_theater() {
             w.min(h * 16. / 9.)
@@ -1035,10 +1045,12 @@ impl App {
         };
         let lines = wide * self.scale() * 9. / 16.;
         // A little more is not worth the next size.
-        [360, 480, 720]
+        let fits = [360, 480, 720]
             .into_iter()
             .find(|n| *n as f32 * 1.15 >= lines)
-            .unwrap_or(1080)
+            .unwrap_or(1080);
+        // A small picture does not show more frames.
+        (fits, if fits > 480 { fps } else { fps.min(30) })
     }
 
     /// The shadow of the cover's frame, for the shape of the picture.
@@ -1056,12 +1068,46 @@ impl App {
     }
 
     fn start_video(self: &Rc<Self>) {
-        let lines = self.video_lines();
-        self.video_size.set(lines);
+        let want = self.video_want();
+        self.video_size.set(want);
         // The last frame of the one before stays until the first of this one.
-        self.video.borrow_mut().take();
-        let v = video::Video::start(&self.back, &self.heard().0, lines);
+        self.stop_video();
+        let v = video::Video::start(&self.back, &self.heard().0, want);
         *self.video.borrow_mut() = Some(v);
+    }
+
+    fn stop_video(&self) {
+        self.video.borrow_mut().take();
+        self.next_video.borrow_mut().take();
+    }
+
+    /// The place for the picture has another size. The one that runs goes on until the fitting
+    /// one has a frame, and a size that is only passed through is left out.
+    pub fn fit_video(self: &Rc<Self>) {
+        if self.video.borrow().is_none() || self.video_size.get() == self.video_want() {
+            return;
+        }
+        // Fewer lines only save work, which can wait for whoever comes right back.
+        let ms = match self.video_want().0 > self.video_size.get().0 {
+            true => 250,
+            false => 2500,
+        };
+        let me = self.clone();
+        let wait = Duration::from_millis(ms);
+        self.video_fit.start(TimerMode::SingleShot, wait, move || {
+            let want = me.video_want();
+            if me.video.borrow().is_none() || me.video_size.replace(want) == want {
+                return;
+            }
+            // Before the first frame there is nothing to go on with.
+            if !me.s().get_has_video() {
+                me.start_video();
+                return;
+            }
+            me.next_video.borrow_mut().take();
+            let v = video::Video::start(&me.back, &me.heard().0, want);
+            *me.next_video.borrow_mut() = Some(v);
+        });
     }
 
     /// Lets the window take pictures drawn on the graphics card, from the first time there is one.
@@ -1077,8 +1123,10 @@ impl App {
 
     /// With a picture the bars move with its frames, so that the window is drawn once for both.
     fn picture_came(self: &Rc<Self>) {
-        if self.video_size.get() != self.video_lines() && self.video.borrow().is_some() {
-            self.start_video();
+        let ready = self.next_video.borrow().as_ref().is_some_and(|v| v.due());
+        if ready {
+            let next = self.next_video.borrow_mut().take();
+            *self.video.borrow_mut() = next;
         }
         if !self.frames.running() {
             self.anim.borrow_mut().last = Instant::now() - Duration::from_millis(40);
@@ -1689,7 +1737,11 @@ impl App {
                         *app.art_for.borrow_mut() = id;
                         let s = app.s();
                         s.set_art(Image::from_rgba8(big));
-                        s.set_art_shadow(Image::from_rgba8(shadow));
+                        // A video's frame has its own shape.
+                        match s.get_has_video() {
+                            true => app.video_shadow(),
+                            false => s.set_art_shadow(Image::from_rgba8(shadow)),
+                        }
                         s.set_mini_art(Image::from_rgba8(small));
                         s.set_art_aspect(aspect);
                         s.set_has_art(true);
@@ -1845,7 +1897,7 @@ impl App {
         let playing = s.get_playing() && s.get_status() == "再生中" || self.fixed_viz;
         let wanted = {
             let st = self.set.borrow();
-            st.visualizer_enabled && !st.lightweight_mode && !(s.get_theater() && s.get_has_video())
+            st.visualizer_enabled && !st.lightweight_mode && !s.get_film()
         };
         if wanted && s.get_expanded() && !s.get_closing() && (playing || self.viz_on.get()) {
             self.viz_on.set(true);
@@ -2055,6 +2107,7 @@ impl App {
             me.publish();
         });
         on!(on_toggle_video, |me| me.toggle_video());
+        on!(on_video_near, |me| me.video_near());
         on!(on_seek_start, |me| {
             let was = me.s().get_playing();
             me.seeking.set(Some(was));
@@ -2310,8 +2363,12 @@ impl App {
             me.picture_due();
         });
         on!(on_shape_changed, |me| {
+            if me.s().get_has_video() {
+                me.video_shadow();
+            }
             me.redo_art();
             me.picture_due();
+            me.fit_video();
         });
         on!(on_reload, |me| me.fetch_home());
         on!(on_drag_window, |me| {
@@ -2337,7 +2394,10 @@ impl App {
             me.resize.start(
                 TimerMode::SingleShot,
                 Duration::from_millis(120),
-                move || app.redo_art(),
+                move || {
+                    app.redo_art();
+                    app.fit_video();
+                },
             );
         });
     }
@@ -2537,6 +2597,7 @@ fn main() {
             playback: None,
             cache: None,
             resolver: None,
+            direct: None,
             login_profile: None,
             login: Default::default(),
             downloads: Default::default(),
@@ -2544,7 +2605,6 @@ fn main() {
             changed: Default::default(),
             speed_bits: Default::default(),
             tray_there: Default::default(),
-            videos: Default::default(),
             art: Art::new(None),
         }
     } else {
@@ -2556,7 +2616,7 @@ fn main() {
         );
         let first = direct.clone();
         rt.spawn(async move { first.warm_up().await });
-        let resolver: Arc<dyn AudioSourceResolver> = direct;
+        let resolver: Arc<dyn AudioSourceResolver> = direct.clone();
         let cache = DiskLruCache::with_dir(cached.join("audio"), set.audio_cache_max_mb << 20)
             .ok()
             .map(Arc::new);
@@ -2590,6 +2650,7 @@ fn main() {
             auth,
             cache,
             resolver: Some(own),
+            direct: Some(direct),
             login_profile: Some(dir.join("webview-auth-profile")),
             login: Default::default(),
             downloads: Default::default(),
@@ -2597,7 +2658,6 @@ fn main() {
             changed: Default::default(),
             speed_bits: Default::default(),
             tray_there: Default::default(),
-            videos: Default::default(),
             art: Art::new(thumbs),
         }
     });
@@ -2627,7 +2687,9 @@ fn main() {
         ui,
         video: Default::default(),
         video_ready: Cell::new(false),
-        video_size: Cell::new(0),
+        video_size: Cell::new((0, 0)),
+        next_video: Default::default(),
+        video_fit: Timer::default(),
         clip: RefCell::default(),
         clips: RefCell::default(),
         looking: RefCell::default(),

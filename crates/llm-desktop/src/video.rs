@@ -39,6 +39,8 @@ struct Shared {
 
 /// The picture of one song from one place on; another place starts another one.
 pub struct Video {
+    /// Tells it from the others.
+    pub turn: u64,
     shared: Arc<Shared>,
 }
 
@@ -61,36 +63,90 @@ impl Drop for Video {
     }
 }
 
+/// The place in the sound, evenly. The engine only knows it in steps, as long as what it hands
+/// to the speakers at a time; those are longer than a frame at sixty a second.
+struct Even {
+    raw: f64,
+    /// When that last moved on, and when it was last asked, in seconds.
+    moved: f64,
+    asked: f64,
+    at: f64,
+}
+
+impl Even {
+    fn new(raw: f64, now: f64) -> Self {
+        Self {
+            raw,
+            moved: now,
+            asked: now,
+            at: raw,
+        }
+    }
+
+    /// `rate` is the speed, and 0 while it is paused.
+    fn read(&mut self, raw: f64, now: f64, rate: f64) -> f64 {
+        let fresh = raw != self.raw;
+        if fresh {
+            (self.raw, self.moved) = (raw, now);
+        }
+        // Without news for long the sound has stopped for want of data.
+        if now - self.moved < 0.25 {
+            self.at += (now - self.asked) * rate;
+        }
+        self.asked = now;
+        let off = raw - self.at;
+        if rate == 0. || off.abs() > 0.3 {
+            self.at = raw;
+        } else if fresh {
+            // A step is seen late but never early, so the foremost ones are right.
+            self.at += off * if off > 0. { 0.5 } else { 0.05 };
+        }
+        self.at
+    }
+}
+
 impl Video {
-    pub fn start(back: &Arc<Back>, id: &str, tall: u32) -> Self {
+    /// `want` is the lines and the most frames a second.
+    pub fn start(back: &Arc<Back>, id: &str, want: (u32, u32)) -> Self {
+        static TURNS: AtomicU64 = AtomicU64::new(0);
+        let turn = TURNS.fetch_add(1, Relaxed);
         let shared = Arc::new(Shared::default());
         let (mine, back, song) = (shared.clone(), back.clone(), id.to_string());
         std::thread::Builder::new()
             .name("video".into())
             .spawn(move || {
-                if let Err(e) = run(&mine, &back, &song, tall) {
+                if let Err(e) = run(&mine, &back, &song, want) {
                     eprintln!("video: {e}");
                 }
                 if !mine.stop.load(Relaxed) {
-                    on_ui(|a| a.picture_failed());
+                    on_ui(move |a| a.picture_failed(turn));
                 }
             })
             .expect("thread");
-        Self { shared }
+        Self { turn, shared }
+    }
+
+    /// Whether there is a frame to show.
+    pub fn due(&self) -> bool {
+        self.shared.due.lock().unwrap().is_some()
     }
 }
 
-fn run(shared: &Arc<Shared>, back: &Arc<Back>, id: &str, tall: u32) -> Result<(), String> {
+fn run(
+    shared: &Arc<Shared>,
+    back: &Arc<Back>,
+    id: &str,
+    (tall, most): (u32, u32),
+) -> Result<(), String> {
+    let asked = Instant::now();
     let engine = back.engine.as_ref().ok_or("no sound")?;
-    let resolver = back.resolver.as_ref().ok_or("no resolver")?;
-    let v = choose(back, resolver, id, tall)?;
+    let resolver = back.direct.as_ref().ok_or("no resolver")?;
+    let v = choose(&resolver.videos(id)?, tall)?;
     let feed = {
         let (all_of, id, format) = (back.clone(), id.to_string(), v.format_id.clone());
         let again = move || {
-            let all = all_of.resolver.as_ref()?.resolve_videos(&id).ok()?;
-            let new = all.iter().find(|v| v.format_id == format)?.url.clone();
-            *all_of.videos.lock().unwrap() = Some((id.clone(), Instant::now(), all));
-            Some(new)
+            let all = all_of.direct.as_ref()?.videos_anew(&id).ok()?;
+            Some(all.iter().find(|v| v.format_id == format)?.url.clone())
         };
         let start = crate::feed::Feed::start(v.url.clone(), Arc::new(again));
         back.rt.block_on(start)?
@@ -106,7 +162,7 @@ fn run(shared: &Arc<Shared>, back: &Arc<Back>, id: &str, tall: u32) -> Result<()
     };
     let trace = std::env::var_os("LUNAR_TRACE").is_some();
     let size = (v.width * v.height + v.width.div_ceil(2) * v.height.div_ceil(2) * 2) as usize;
-    let fps = v.fps.clamp(1., if tall > 480 { 60. } else { 30. });
+    let fps = v.fps.clamp(1., most.max(1) as f64);
     // How long ffmpeg takes to its first frame; it starts so much ahead of the sound.
     let mut lead = 1.;
     'again: while !shared.stop.load(Relaxed) {
@@ -148,6 +204,7 @@ fn run(shared: &Arc<Shared>, back: &Arc<Back>, id: &str, tall: u32) -> Result<()
             break;
         }
         let (mut n, mut last) = (0u64, now);
+        let mut even = Even::new(now, begun.elapsed().as_secs_f64());
         loop {
             let mut data = shared.spare.lock().unwrap().pop().unwrap_or_default();
             data.resize(size, 0);
@@ -176,10 +233,11 @@ fn run(shared: &Arc<Shared>, back: &Arc<Back>, id: &str, tall: u32) -> Result<()
             }
             if n == 0 && trace {
                 eprintln!(
-                    "video: {}x{} {fps} {}, first frame after {lead:.2} s, sound {:.0} ms behind",
+                    "video: {}x{} {fps} {}, first frame after {:.2} s, {lead:.2} s of it ffmpeg, sound {:.0} ms behind",
                     v.width,
                     v.height,
                     v.vcodec,
+                    asked.elapsed().as_secs_f64(),
                     engine.output_delay() * 1000.
                 );
             }
@@ -191,10 +249,12 @@ fn run(shared: &Arc<Shared>, back: &Arc<Back>, id: &str, tall: u32) -> Result<()
                     return Ok(());
                 }
                 let (here, at, plays) = clock();
-                let gap = due - at;
-                let back = at < last - 0.2;
+                let rate = f32::from_bits(back.speed_bits.load(Relaxed)) as f64;
+                let rate = if plays { rate } else { 0. };
+                let gap = due - even.read(at, begun.elapsed().as_secs_f64(), rate);
+                let returned = at < last - 0.2;
                 last = at;
-                if !here || back || gap < -6. || gap > 6. {
+                if !here || returned || gap < -6. || gap > 6. {
                     // Moved to another place.
                     if let Some(mut c) = shared.child.lock().unwrap().take() {
                         let _ = c.kill();
@@ -205,7 +265,11 @@ fn run(shared: &Arc<Shared>, back: &Arc<Back>, id: &str, tall: u32) -> Result<()
                 if gap <= 0.004 {
                     break gap;
                 }
-                let wait = if plays { gap.min(0.05) } else { 0.1 };
+                let wait = if plays {
+                    (gap / rate.max(0.1)).min(0.02)
+                } else {
+                    0.1
+                };
                 std::thread::sleep(Duration::from_secs_f64(wait));
             };
             if gap < -1.5 / fps {
@@ -226,26 +290,12 @@ fn run(shared: &Arc<Shared>, back: &Arc<Back>, id: &str, tall: u32) -> Result<()
     Ok(())
 }
 
-/// The smallest picture that fills `tall` lines; what is there for a song is asked for once.
-fn choose(
-    back: &Back,
-    resolver: &llm_ytm::YtDlpResolver,
-    id: &str,
-    tall: u32,
-) -> Result<llm_ytm::VideoStream, String> {
-    let known = back.videos.lock().unwrap().clone();
-    let all = match known {
-        Some((of, at, all)) if of == id && at.elapsed().as_secs() < 3600 => all,
-        _ => {
-            let all = resolver.resolve_videos(id)?;
-            *back.videos.lock().unwrap() = Some((id.into(), Instant::now(), all.clone()));
-            all
-        }
-    };
+/// The smallest picture that fills `tall` lines, or else the largest.
+fn choose(all: &[llm_ytm::VideoStream], tall: u32) -> Result<llm_ytm::VideoStream, String> {
     // Wide films have fewer lines than their name says, so the width counts.
     let lines = |v: &llm_ytm::VideoStream| v.height.max(v.width * 9 / 16);
     let codec = |v: &llm_ytm::VideoStream| {
-        if v.vcodec.starts_with("vp9") || v.vcodec.starts_with("vp09.00") {
+        if v.vcodec == "vp9" || v.vcodec.starts_with("vp09.00") {
             0
         } else if v.vcodec.starts_with("avc1") {
             1
@@ -610,11 +660,76 @@ fn picture(
     let c = card.as_mut().unwrap();
     if unsafe { c.draw(Some(&f), corner) } || !s.get_has_video() {
         s.set_video(borrowed(c.out, (f.w, f.h)));
-        s.set_video_aspect(f.w as f32 / f.h as f32);
+        // The same picture in another size may be a line higher; its frame stays as it is.
+        let aspect = f.w as f32 / f.h as f32;
+        if !s.get_has_video() || (aspect / s.get_video_aspect() - 1.).abs() > 0.02 {
+            s.set_video_aspect(aspect);
+        }
         s.set_has_video(true);
         s.set_video_waits(false);
         on_ui(|a| a.video_shadow());
     }
     keep(&shared, f.data);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{choose, Even};
+    use llm_ytm::VideoStream;
+
+    fn v(width: u32, height: u32, vcodec: &str) -> VideoStream {
+        VideoStream {
+            format_id: String::new(),
+            url: String::new(),
+            width,
+            height,
+            fps: 24.,
+            vcodec: vcodec.into(),
+        }
+    }
+
+    #[test]
+    fn makes_steps_even() {
+        // Steps of 43 ms, looked at every 7 ms, from the third second on.
+        let mut even = Even::new(3., 0.);
+        let mut last = 3.;
+        for i in 1..1000 {
+            let now = i as f64 * 0.007;
+            let raw = 3. + (now / 0.043).floor() * 0.043;
+            let at = even.read(raw, now, 1.);
+            if i > 200 {
+                assert!((at - last - 0.007).abs() < 0.004, "{}", at - last);
+                assert!((at - 3. - now).abs() < 0.02, "{}", at - 3. - now);
+            }
+            last = at;
+        }
+        // Another place, a pause, and sound that does not come.
+        assert_eq!(even.read(60., 7.1, 1.), 60.);
+        assert_eq!(even.read(60.02, 7.2, 0.), 60.02);
+        let stuck = (1..100).map(|i| even.read(60.02, 7.2 + i as f64 * 0.02, 1.));
+        assert!(stuck.last().unwrap() < 60.35);
+    }
+
+    #[test]
+    fn takes_the_size_that_was_wanted() {
+        let all = [
+            v(1920, 1080, "avc1.640028"),
+            v(1920, 1080, "vp9"),
+            v(1280, 720, "vp9.2"),
+            v(1280, 720, "avc1.4d401f"),
+            v(640, 360, "vp9"),
+            v(3840, 2160, "vp9"),
+        ];
+        let got = |tall| choose(&all, tall).map(|v| (v.height, v.vcodec)).unwrap();
+        assert_eq!(got(360), (360, "vp9".into()));
+        // The one with more colours would need others than the shader knows.
+        assert_eq!(got(480), (720, "avc1.4d401f".into()));
+        assert_eq!(got(1080), (1080, "vp9".into()));
+        // A wide film has fewer lines than its name says.
+        assert_eq!(choose(&[v(1920, 800, "vp9")], 1080).unwrap().height, 800);
+        // The largest where there are not so many.
+        assert_eq!(choose(&all[4..], 1080).unwrap().height, 360);
+        assert!(choose(&[], 360).is_err());
+    }
 }

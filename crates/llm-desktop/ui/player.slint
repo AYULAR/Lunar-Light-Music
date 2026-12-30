@@ -75,7 +75,7 @@ component Kind inherits Rectangle {
         x: i * 74px; width: 74px;
         accessible-role: button; accessible-label: word; accessible-action-default => { t.clicked(); }
         Text { text: word; font-size: 12.5px; font-weight: 600; color: (i == 1) == root.on ? S.text : S.sub; }
-        t := TouchArea { mouse-cursor: pointer; clicked => { if ((i == 1) != root.on) { S.toggle-video(); } } }
+        t := TouchArea { mouse-cursor: pointer; changed has-hover => { if (self.has-hover && i == 1) { S.video-near(); } } clicked => { if ((i == 1) != root.on) { S.toggle-video(); } } }
     }
 }
 
@@ -84,7 +84,16 @@ component Film inherits Rectangle {
     property <float> t: S.tools;
     animate t { duration: 350ms; easing: ease; }
     background: #000000;
-    Image { width: 100%; height: 100%; source: S.video; image-fit: contain; image-rendering: smooth; init => { S.video-corner = 0; } }
+    // What the panel at the right leaves; the picture and its buttons keep to that.
+    property <float> aside: S.panel-there ? 1 : 0;
+    animate aside { duration: 320ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    property <length> room: root.width - S.panel-w * aside;
+    property <bool> tight: room < 560px;
+    // Until the first frame the cover stands in, so that the place itself never changes.
+    if !S.has-video: Image { width: 100%; height: 100%; source: S.back; image-fit: fill; opacity: 0.45; }
+    if !S.has-video && S.has-art: Image { x: (root.room - self.width) / 2; y: (parent.height - self.height) / 2 - 20px; height: min(parent.height * 0.4, 420px); width: self.height * S.art-aspect; source: S.art; image-fit: fill; image-rendering: smooth; opacity: 0.85; }
+    if !S.has-video: Text { y: parent.height / 2 + min(parent.height * 0.2, 210px) + 4px; width: root.room; horizontal-alignment: center; text: "映像を読み込んでいます"; color: #ffffffb8; font-size: 13px; }
+    Image { x: 0; width: root.room; height: 100%; source: S.video; image-fit: contain; image-rendering: smooth; opacity: S.has-video ? 1 : 0; animate opacity { duration: 260ms; easing: ease; } init => { S.video-corner = 0; } }
     TouchArea {
         mouse-cursor: root.t > 0 ? MouseCursor.default : MouseCursor.none;
         double-clicked => { S.toggle-theater(); }
@@ -93,23 +102,23 @@ component Film inherits Rectangle {
         opacity: root.t;
         Rectangle { y: parent.height - self.height; height: 210px; background: @linear-gradient(0deg, #000000d9 0%, #0000008c 45%, #00000000 100%); }
         GhostButton { x: 22px; y: 18px; width: 38px; height: 38px; icon-size: 19px; icon: @image-url("icons/down.svg"); fill: #00000059; edge: #ffffff2e; label: "閉じる"; clicked => { S.toggle-theater(); } }
-        Text { x: 36px; y: parent.height - 142px; width: parent.width - 72px; text: S.title; color: #ffffff; font-size: 25px; font-weight: 700; overflow: elide; }
-        Text { x: 36px; y: parent.height - 106px; width: parent.width - 72px; text: S.artist; color: #ffffffb8; font-size: 14px; overflow: elide; }
+        Text { x: 36px; y: parent.height - 142px; width: root.room - 72px; text: S.title; color: #ffffff; font-size: 25px; font-weight: 700; overflow: elide; }
+        Text { x: 36px; y: parent.height - 106px; width: root.room - 72px; text: S.artist; color: #ffffffb8; font-size: 14px; overflow: elide; }
     }
     bar := Slider {
-        x: 36px; y: parent.height - 76px; width: parent.width - 72px; visible: root.t > 0; opacity: root.t;
+        x: 36px; y: parent.height - 76px; width: root.room - 72px; visible: root.t > 0; opacity: root.t;
         label: "再生位置"; thumb: 13px; track: #ffffff3d; fill: S.accent; glow: true; grow: true;
         value <=> S.position; from: S.ab-a; to: S.ab-b; started => { S.seek-start(); } released(v) => { S.seek(v); }
     }
     if root.t > 0: Rectangle {
         y: parent.height - 56px; height: 46px; opacity: root.t;
-        Text { x: 36px; text: S.cur-time + " / " + S.dur-time; color: #ffffffb8; font-size: 12px; }
-        GhostButton { x: parent.width / 2 - 82px; y: 1px; icon: @image-url("icons/prev.svg"); label: "前へ"; clicked => { S.prev(); } }
-        PlayButton { x: parent.width / 2 - 23px; y: 0; size: 46px; icon-size: 19px; }
-        GhostButton { x: parent.width / 2 + 38px; y: 1px; icon: @image-url("icons/next.svg"); label: "次へ"; clicked => { S.next(); } }
-        GhostButton { x: parent.width - 184px; y: 1px; icon: @image-url("icons/lyrics.svg"); label: "歌詞"; active: S.panel == "lyrics"; clicked => { S.open-panel("lyrics"); } }
-        GhostButton { x: parent.width - 132px; y: 1px; icon: @image-url("icons/queue.svg"); label: "キュー"; active: S.panel == "queue"; clicked => { S.open-panel("queue"); } }
-        GhostButton { x: parent.width - 80px; y: 1px; icon: @image-url("icons/theater.svg"); active: true; label: "シアターモード"; clicked => { S.toggle-theater(); } }
+        Text { visible: !root.tight; x: 36px; text: S.cur-time + " / " + S.dur-time; color: #ffffffb8; font-size: 12px; }
+        GhostButton { x: root.tight ? 28px : root.room / 2 - 82px; y: 1px; icon: @image-url("icons/prev.svg"); label: "前へ"; clicked => { S.prev(); } }
+        PlayButton { x: root.tight ? 87px : root.room / 2 - 23px; y: 0; size: 46px; icon-size: 19px; }
+        GhostButton { x: root.tight ? 148px : root.room / 2 + 38px; y: 1px; icon: @image-url("icons/next.svg"); label: "次へ"; clicked => { S.next(); } }
+        GhostButton { x: root.room - 184px; y: 1px; icon: @image-url("icons/lyrics.svg"); label: "歌詞"; active: S.panel == "lyrics"; clicked => { S.open-panel("lyrics"); } }
+        GhostButton { x: root.room - 132px; y: 1px; icon: @image-url("icons/queue.svg"); label: "キュー"; active: S.panel == "queue"; clicked => { S.open-panel("queue"); } }
+        GhostButton { x: root.room - 80px; y: 1px; icon: @image-url("icons/theater.svg"); active: true; label: "シアターモード"; clicked => { S.toggle-theater(); } }
     }
 }
 
@@ -117,7 +126,8 @@ export component Player inherits Rectangle {
     // This element covers everything right of the sidebar and below the toolbar.
     Rectangle { width: 100%; height: 100%; }
     property <bool> th: S.theater;
-    property <float> tools: S.tools;
+    // Only the theater puts its buttons away.
+    property <float> tools: S.theater ? S.tools : 1;
     animate tools { duration: 350ms; easing: ease; }
     property <float> aspect: S.has-video ? S.video-aspect : S.art-aspect;
     property <bool> low: S.win-h <= 760px;
@@ -133,11 +143,13 @@ export component Player inherits Rectangle {
     property <length> gap: narrow ? 22px : clamp(S.win-w * 0.04, 24px, 56px);
     property <length> play: mid && low ? 48px : S.win-w <= 980px ? 52px : 58px;
     property <length> th-h: low ? min(S.win-h * 0.27, 420px) : S.win-h <= 900px ? min(S.win-h * 0.34, 480px) : min(S.win-h * 0.44, 600px);
-    property <length> mid-h: th ? min(th-h, room * 0.92 / max(root.aspect, 0.1)) : stack ? max(60px, min(min(440px, root.height - details.tall - th-gap - 48px), (room - 48px) / max(root.aspect, 0.1))) : 0px;
+    property <length> mid-h: th ? min(th-h, room * 0.92 / max(root.aspect, 0.1)) : stack ? max(60px, min(min(440px, root.height - details.tall - th-gap - 48px - switch), (room - 48px) / max(root.aspect, 0.1))) : 0px;
     property <length> art-w: mid ? mid-h * root.aspect : narrow ? min(S.win-w * 0.72, 320px) : min(col-w, 640px);
     property <length> art-h: mid ? mid-h : art-w / max(root.aspect, 0.1);
     property <length> th-gap: clamp(S.win-h * 0.026, 16px, 28px);
-    property <length> th-top: (root.height - art-h - th-gap - details.tall) / 2;
+    // Above the picture there is the switch between song and video.
+    property <length> switch: stack && S.video-there ? 44px : 0px;
+    property <length> th-top: (root.height - art-h - th-gap - details.tall + switch) / 2;
     property <length> middle: 26px + (root.height - 52px) / 2;
     property <length> h1: mid && low ? clamp(S.win-h * 0.03, 24px, 34px) : clamp(S.win-w * 0.044, 30px, 50px);
     property <length> h2: clamp(S.win-w * 0.017, 15px, 19px);

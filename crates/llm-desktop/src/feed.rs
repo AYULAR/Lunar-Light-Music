@@ -9,6 +9,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const PART: u64 = 1 << 20;
+/// So much of the beginning is kept.
+const HEAD: u64 = 256 << 10;
 
 /// Asks for a new address of the same file; one sometimes stops being good while it is read.
 pub type Again = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -17,9 +19,19 @@ struct Source {
     web: reqwest::Client,
     now: tokio::sync::Mutex<String>,
     again: Again,
+    /// The beginning of the file as far as it was read, and the length of all of it.
+    head: std::sync::Mutex<(Vec<u8>, u64)>,
 }
 
 impl Source {
+    fn keep(&self, at: u64, data: &[u8], all: u64) {
+        let mut head = self.head.lock().unwrap();
+        if at == head.0.len() as u64 && at < HEAD {
+            head.0.extend_from_slice(data);
+            head.1 = all;
+        }
+    }
+
     /// Another address than `old`, which was refused.
     async fn renew(&self, old: &str) {
         let mut now = self.now.lock().await;
@@ -62,6 +74,7 @@ impl Feed {
             web,
             now: tokio::sync::Mutex::new(from),
             again,
+            head: Default::default(),
         });
         let task = tokio::spawn(async move {
             // Ends with this task.
@@ -103,7 +116,8 @@ fn wanted(head: &str, name: &str) -> Option<u64> {
     }
 }
 
-async fn part(source: &Source, at: u64) -> Result<(Vec<u8>, u64), String> {
+/// The part from `at` on, as it begins to come, and the length of the whole file.
+async fn part(source: &Source, at: u64) -> Result<(reqwest::Response, u64), String> {
     let mut last = String::new();
     for wait in [0, 300, 1500, 4000] {
         tokio::time::sleep(Duration::from_millis(wait)).await;
@@ -128,13 +142,17 @@ async fn part(source: &Source, at: u64) -> Result<(Vec<u8>, u64), String> {
             .get(CONTENT_RANGE)
             .and_then(|v| v.to_str().ok()?.rsplit('/').next()?.parse().ok())
             .ok_or("no length")?;
-        match r.bytes().await {
-            Ok(b) if !b.is_empty() => return Ok((b.to_vec(), all)),
-            Ok(_) => last = "empty".into(),
-            Err(e) => last = e.without_url().to_string(),
-        }
+        return Ok((r, all));
     }
     Err(last)
+}
+
+fn begins(at: u64, all: u64) -> String {
+    format!(
+        "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {at}-{}/{all}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        all - 1,
+        all - at
+    )
 }
 
 async fn answer(mut s: TcpStream, source: &Source, name: &str) {
@@ -152,8 +170,28 @@ async fn answer(mut s: TcpStream, source: &Source, name: &str) {
         return;
     };
     let mut told = false;
+    // Every start reads the beginning of the file first, which says where everything is.
+    let (known, all) = {
+        let head = source.head.lock().unwrap();
+        let from = (at as usize).min(head.0.len());
+        (head.0[from..].to_vec(), head.1)
+    };
+    if !known.is_empty() {
+        told = true;
+        if s.write_all(begins(at, all).as_bytes()).await.is_err() {
+            return;
+        }
+        if s.write_all(&known).await.is_err() {
+            return;
+        }
+        at += known.len() as u64;
+        if at >= all {
+            return;
+        }
+    }
+    let mut fails = 0;
     loop {
-        let (data, all) = match part(source, at).await {
+        let (mut data, all) = match part(source, at).await {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("video: part at {at}: {e}");
@@ -162,21 +200,32 @@ async fn answer(mut s: TcpStream, source: &Source, name: &str) {
         };
         if !told {
             told = true;
-            let head = format!(
-                "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {at}-{}/{all}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                all - 1,
-                all - at
-            );
-            if s.write_all(head.as_bytes()).await.is_err() {
+            if s.write_all(begins(at, all).as_bytes()).await.is_err() {
                 return;
             }
         }
-        // Waits here while ffmpeg has enough.
-        if s.write_all(&data).await.is_err() {
+        let before = at;
+        // Handed on as it comes, so that a slow line does not keep the first frame.
+        let why = loop {
+            match data.chunk().await {
+                Ok(Some(b)) => {
+                    source.keep(at, &b, all);
+                    // Waits here while ffmpeg has enough.
+                    if s.write_all(&b).await.is_err() {
+                        return;
+                    }
+                    at += b.len() as u64;
+                }
+                Ok(None) => break "empty".into(),
+                Err(e) => break e.without_url().to_string(),
+            }
+        };
+        if at >= all {
             return;
         }
-        at += data.len() as u64;
-        if at >= all {
+        fails = if at > before { 0 } else { fails + 1 };
+        if fails > 3 {
+            eprintln!("video: part at {at}: {why}");
             return;
         }
     }
@@ -237,5 +286,12 @@ mod tests {
             .unwrap();
         let got = reqwest::get(&feed.url).await.unwrap();
         assert_eq!(got.bytes().await.unwrap(), file.as_slice());
+        // Again from within the beginning that was kept, and from behind it.
+        for from in [1000, HEAD as usize + 5] {
+            let web = reqwest::Client::new().get(&feed.url);
+            let got = web.header(RANGE, format!("bytes={from}-")).send();
+            let got = got.await.unwrap().bytes().await.unwrap();
+            assert_eq!(got, file.as_slice()[from..]);
+        }
     }
 }

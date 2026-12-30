@@ -70,11 +70,13 @@ impl App {
 
     /// Sets everything for a song that begins; says what its sound comes from.
     pub fn clip_begins(self: &Rc<Self>, t: &Track) -> Track {
-        self.video.borrow_mut().take();
+        self.stop_video();
         let clip = self.clip_of(t).flatten().filter(|_| !self.songs_only());
         let s = self.s();
         s.set_has_video(false);
-        s.set_video_waits(false);
+        // Where it still has to be looked for, the theater does not show the song meanwhile.
+        let unknown = self.clip_of(t).is_none() && self.back.ytm.is_some();
+        s.set_video_waits(unknown && !self.songs_only() && self.as_video(&t.id));
         s.set_video_there(clip.is_some());
         s.set_video_on(clip.is_some() && self.as_video(&t.id));
         *self.clip.borrow_mut() = clip;
@@ -142,7 +144,12 @@ impl App {
                 a.looking.borrow_mut().remove(&t.id);
                 match got {
                     Ok(c) => a.clip_came(&t.id, c),
-                    Err(e) => eprintln!("video of {}: {e}", t.id),
+                    Err(e) => {
+                        eprintln!("video of {}: {e}", t.id);
+                        if a.s().get_id() == t.id.as_str() && !a.s().get_video_on() {
+                            a.s().set_video_waits(false);
+                        }
+                    }
                 }
             });
         });
@@ -156,6 +163,7 @@ impl App {
             return;
         }
         if clip.is_none() || self.songs_only() {
+            self.s().set_video_waits(false);
             return;
         }
         *self.clip.borrow_mut() = clip;
@@ -167,6 +175,18 @@ impl App {
             .is_some_and(|e| e.snapshot().position_secs < EARLY);
         if self.as_video(id) && early {
             self.show_as(true);
+        } else if !self.s().get_video_on() {
+            self.s().set_video_waits(false);
+        }
+    }
+
+    /// The pointer is on the switch: what it leads to is made ready.
+    pub fn video_near(&self) {
+        let clip = self.clip.borrow().clone();
+        if let (Some(e), Some(c)) = (&self.back.engine, clip) {
+            if !self.s().get_video_on() {
+                e.prefetch_track(c.id);
+            }
         }
     }
 
@@ -224,7 +244,7 @@ impl App {
 
     /// The cover again.
     fn no_picture(self: &Rc<Self>) {
-        self.video.borrow_mut().take();
+        self.stop_video();
         self.s().set_video_waits(false);
         if self.s().get_has_video() {
             self.s().set_has_video(false);
@@ -234,7 +254,18 @@ impl App {
     }
 
     /// The picture could not be had; the sound goes on.
-    pub fn picture_failed(self: &Rc<Self>) {
+    pub fn picture_failed(self: &Rc<Self>, turn: u64) {
+        let of = |v: &std::cell::RefCell<Option<crate::video::Video>>| {
+            v.borrow().as_ref().is_some_and(|v| v.turn == turn)
+        };
+        if of(&self.next_video) {
+            // The one that runs is good enough.
+            self.next_video.borrow_mut().take();
+            return;
+        }
+        if !of(&self.video) {
+            return;
+        }
         self.s().set_video_waits(false);
         if self.s().get_has_video() {
             self.s().set_has_video(false);
@@ -255,7 +286,7 @@ impl App {
             && !self.ui.window().is_minimized();
         let runs = self.video.borrow().is_some();
         if runs && !seen {
-            self.video.borrow_mut().take();
+            self.stop_video();
         } else if seen && !runs {
             self.connect_card();
             s.set_video_waits(!s.get_has_video());

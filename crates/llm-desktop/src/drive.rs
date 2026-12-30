@@ -97,6 +97,10 @@ fn act(app: &Rc<App>, words: &[String]) {
         "fill" => app
             .s()
             .invoke_set_text(words[1].as_str().into(), words[2..].join(" ").into()),
+        "size" => app
+            .ui
+            .window()
+            .set_size(slint::LogicalSize::new(n(1), n(2))),
         "jump" => app.ui.invoke_page_jump(n(1)),
         "seek" => {
             app.s().invoke_seek_start();

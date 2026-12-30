@@ -10,7 +10,7 @@ use llm_core::{AudioSourceResolver, ResolvedAudioStream};
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
-use crate::YtDlpResolver;
+use crate::{VideoStream, YtDlpResolver};
 
 /// Longer than this and only yt-dlp is left.
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -21,6 +21,8 @@ const REFUSALS: usize = 2;
 const RAN_OUT: Duration = Duration::from_secs(10 * 60);
 /// How long an id that worked is used in later launches.
 const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+/// The addresses of pictures stay good for some hours.
+const PICTURES_TTL: Duration = Duration::from_secs(60 * 60);
 const VISITOR_TTL: Duration = Duration::from_secs(30 * 60);
 /// A visitor id can be one that YouTube refuses; the next one mostly is not.
 const VISITORS: usize = 5;
@@ -54,6 +56,8 @@ pub struct DirectResolver {
     kept: Option<PathBuf>,
     /// When a song last got its address here.
     given: Mutex<HashMap<String, Instant>>,
+    /// The pictures of the videos that were asked for; they come with the sound.
+    pictures: Mutex<HashMap<String, (Instant, Vec<VideoStream>)>>,
     slow: YtDlpResolver,
 }
 
@@ -65,6 +69,7 @@ impl DirectResolver {
             visitor: Mutex::new(None),
             kept: None,
             given: Mutex::default(),
+            pictures: Mutex::default(),
             slow,
         }
     }
@@ -82,6 +87,44 @@ impl DirectResolver {
         }
         self.kept = Some(path);
         self
+    }
+
+    /// Every picture there is of a video, at once where its sound was asked for before.
+    pub fn videos(&self, video_id: &str) -> Result<Vec<VideoStream>, String> {
+        if let Some(known) = self.known_videos(video_id) {
+            return Ok(known);
+        }
+        let asked = self.rt.block_on(async {
+            let trouble = Notify::new();
+            tokio::time::timeout(PATIENCE, self.direct(video_id, false, &trouble)).await
+        });
+        if matches!(asked, Ok(Ok(_))) {
+            if let Some(known) = self.known_videos(video_id) {
+                return Ok(known);
+            }
+        }
+        self.videos_anew(video_id)
+    }
+
+    /// The same by the other way, for when an address was refused.
+    pub fn videos_anew(&self, video_id: &str) -> Result<Vec<VideoStream>, String> {
+        let all = self.slow.resolve_videos(video_id)?;
+        self.keep_videos(video_id, all.clone());
+        Ok(all)
+    }
+
+    fn known_videos(&self, video_id: &str) -> Option<Vec<VideoStream>> {
+        let known = self.pictures.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, all) = known.get(video_id)?;
+        (at.elapsed() < PICTURES_TTL).then(|| all.clone())
+    }
+
+    fn keep_videos(&self, video_id: &str, all: Vec<VideoStream>) {
+        let mut known = self.pictures.lock().unwrap_or_else(|e| e.into_inner());
+        known.retain(|_, (at, _)| at.elapsed() < PICTURES_TTL);
+        if !all.is_empty() {
+            known.insert(video_id.into(), (Instant::now(), all));
+        }
     }
 
     /// `id` got a song, so it is good for the next ones.
@@ -210,6 +253,7 @@ impl DirectResolver {
                 visitor: true,
             })?;
         let _ = checked.bytes().await;
+        self.keep_videos(video_id, pictures(&answer));
         Ok(found)
     }
 
@@ -333,6 +377,32 @@ fn probe(size: Option<u64>) -> String {
 
 fn number(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok())
+}
+
+/// The pictures in an answer that have an address of their own.
+fn pictures(answer: &Value) -> Vec<VideoStream> {
+    let one = |f: &Value| {
+        let mime = f["mimeType"].as_str()?;
+        let vcodec = mime.split("codecs=\"").nth(1)?.split('"').next()?;
+        Some(VideoStream {
+            format_id: number(&f["itag"])?.to_string(),
+            url: f["url"].as_str().filter(|u| !u.is_empty())?.into(),
+            width: number(&f["width"])? as u32,
+            height: number(&f["height"])? as u32,
+            fps: f["fps"].as_f64()?,
+            vcodec: vcodec.into(),
+        })
+    };
+    let all = answer["streamingData"]["adaptiveFormats"].as_array();
+    all.into_iter()
+        .flatten()
+        .filter(|f| {
+            f["mimeType"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("video/"))
+        })
+        .filter_map(one)
+        .collect()
 }
 
 /// The best sound with an address of its own: in the song's own language, not levelled out,
@@ -485,6 +555,24 @@ mod tests {
         r.worked("good", "song");
         assert_eq!(new().visitor.lock().unwrap().as_ref().unwrap().0, "good");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_the_pictures() {
+        let size = json!({ "itag": 247, "width": 1280, "height": 720, "fps": 24 });
+        let a = answer(vec![
+            format(OPUS, 1, json!({})),
+            format("video/webm; codecs=\"vp9\"", 2, size.clone()),
+            format("video/mp4; codecs=\"avc1.4d401f\"", 3, json!({ "url": "" })),
+        ]);
+        let got = pictures(&a);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].format_id.as_str(), got[0].vcodec.as_str()),
+            ("247", "vp9")
+        );
+        assert_eq!((got[0].width, got[0].height), (1280, 720));
+        assert!(pictures(&json!({})).is_empty());
     }
 
     #[test]
