@@ -449,6 +449,25 @@ fn play_lines(st: &AppSettings) -> Vec<Line> {
                 chip("first:video", "映像", st.video_first),
             ],
         ),
+        line("映像の画質", {
+            let lines = [0, 1080, 720, 480, 360];
+            let one = |n: u32| {
+                let name = match n {
+                    0 => "自動".into(),
+                    n => format!("{n}p"),
+                };
+                chip(&format!("video-lines:{n}"), &name, st.video_lines == n)
+            };
+            lines.map(one).into()
+        }),
+        line(
+            "映像のなめらかさ",
+            vec![
+                chip("video-fps:60", "60fpsまで", st.video_fps > 30),
+                chip("video-fps:30", "30fpsまで", st.video_fps <= 30),
+            ],
+        ),
+        note("自動は、映像を出す大きさに合う画質を選びます。画質を決めると、小さく出すときも同じ画質になり、通信量と負荷が増えることがあります。その画質がない映像では、近いものを使います。"),
         head("通知"),
         toggle("toast", "曲切り替え通知", st.toast_enabled),
         toggle("next-up", "次の曲を通知", st.notify_next_up),
@@ -1447,6 +1466,14 @@ impl App {
             "first" => {
                 self.change(|s| s.video_first = arg == "video");
                 self.clip_settings();
+            }
+            "video-lines" => {
+                self.change(|s| s.video_lines = arg.parse().unwrap_or(0));
+                self.fit_video();
+            }
+            "video-fps" => {
+                self.change(|s| s.video_fps = arg.parse().unwrap_or(60));
+                self.fit_video();
             }
             "theme" => {
                 self.change(|s| s.theme = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System][n])
