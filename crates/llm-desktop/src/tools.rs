@@ -96,9 +96,13 @@ impl App {
                     None => self.notice("曲を選んでください", false),
                 }
             }
-            _ => {
+            "card" => {
                 self.s().set_more_open(false);
                 self.ask_share();
+            }
+            _ => {
+                self.s().set_more_open(false);
+                self.share_by("link");
             }
         }
     }

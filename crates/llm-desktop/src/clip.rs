@@ -11,15 +11,9 @@ use crate::{on_ui, App};
 /// Up to here a song that was to start as its video still becomes it.
 const EARLY: f64 = 8.;
 
-/// Which of the two a song starts as: as it was last chosen for it, else as the settings say.
-fn starts_as_video(
-    id: &str,
-    chosen: Option<&(String, bool)>,
-    songs_only: bool,
-    first: bool,
-) -> bool {
-    let own = chosen.filter(|c| c.0 == id).map(|c| c.1);
-    !songs_only && own.unwrap_or(first)
+/// Which of the two a song starts as: stays as chosen across tracks, starting as song on launch.
+fn starts_as_video(songs_only: bool, prefer_video: bool) -> bool {
+    !songs_only && prefer_video
 }
 
 impl App {
@@ -36,14 +30,8 @@ impl App {
         self.set.borrow().songs_only || self.in_lounge()
     }
 
-    fn as_video(&self, id: &str) -> bool {
-        let st = self.set.borrow();
-        starts_as_video(
-            id,
-            self.chosen.borrow().as_ref(),
-            st.songs_only,
-            st.video_first,
-        )
+    fn as_video(&self, _id: &str) -> bool {
+        starts_as_video(self.songs_only(), self.prefer_video.get())
     }
 
     /// What `t` would be played from.
@@ -196,7 +184,7 @@ impl App {
             return;
         }
         let on = !self.s().get_video_on();
-        *self.chosen.borrow_mut() = Some((id, on));
+        self.prefer_video.set(on);
         self.show_as(on);
     }
 
@@ -235,7 +223,9 @@ impl App {
                 self.lyrics_for_new_song();
             }
         }
-        if !on {
+        if on {
+            self.s().set_video_waits(!self.s().get_has_video());
+        } else {
             self.no_picture();
         }
         self.picture_due();
@@ -317,12 +307,8 @@ mod tests {
 
     #[test]
     fn what_a_song_starts_as() {
-        let chosen = ("a".to_string(), true);
-        assert!(!starts_as_video("a", None, false, false));
-        assert!(starts_as_video("a", None, false, true));
-        assert!(starts_as_video("a", Some(&chosen), false, false));
-        // The choice was for that song only.
-        assert!(!starts_as_video("b", Some(&chosen), false, false));
-        assert!(!starts_as_video("a", Some(&chosen), true, true));
+        assert!(!starts_as_video(false, false));
+        assert!(starts_as_video(false, true));
+        assert!(!starts_as_video(true, true));
     }
 }

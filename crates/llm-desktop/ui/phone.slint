@@ -16,7 +16,7 @@ export component PlaceChip inherits Rectangle {
     in property <bool> beats;
     /// The most room there is.
     in property <length> most: 1000px;
-    out property <length> want: words == "" ? 32px : 12px + 17px + 8px + said.preferred-width + (beats ? 22px : 0px) + 14px;
+    out property <length> want: words == "" ? 32px : 12px + 17px + 8px + said.preferred-width + 14px;
     callback clicked <=> t.clicked;
     width: min(want, most); height: 32px; border-radius: 16px; border-width: 1px;
     border-color: S.where-open ? S.accent.with-alpha(0.7) : S.line;
@@ -24,8 +24,7 @@ export component PlaceChip inherits Rectangle {
     animate background, border-color { duration: 220ms; easing: ease; }
     accessible-role: button; accessible-label: words != "" ? words : S.phone-name + "とつながっています"; accessible-action-default => { t.clicked(); }
     Image { x: root.words == "" ? 7px : 12px; width: 17px; height: 17px; source: root.icon; colorize: S.text; }
-    said := Text { visible: root.words != ""; x: 37px; height: 100%; width: parent.width - 51px - (root.beats ? 22px : 0px); vertical-alignment: center; text: root.words; color: S.text; font-size: 12px; overflow: elide; }
-    if root.beats && root.words != "": Beat { x: parent.width - 27px; y: 9.5px; }
+    said := Text { visible: root.words != ""; x: 37px; height: 100%; width: parent.width - 51px; vertical-alignment: center; text: root.words; color: S.text; font-size: 12px; overflow: elide; }
     t := TouchArea { mouse-cursor: pointer; }
 }
 

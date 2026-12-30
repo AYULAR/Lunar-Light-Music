@@ -150,7 +150,7 @@ struct App {
     /// The songs whose video is being looked for.
     looking: RefCell<HashSet<String>>,
     /// The last song that was switched by hand, and whether to its video.
-    chosen: RefCell<Option<(String, bool)>>,
+    prefer_video: Cell<bool>,
     /// Nothing of the window can be seen.
     covered: Cell<bool>,
     rest: Timer,
@@ -1034,9 +1034,15 @@ impl App {
     /// The lines and frames that were chosen, or as many lines as the place for the picture has.
     fn video_want(&self) -> (u32, u32) {
         let st = self.set.borrow();
-        let fps = st.video_fps.clamp(1, 60);
+        let light = st.lightweight_mode;
+        let fps = st.video_fps.clamp(1, if light { 30 } else { 60 });
         if st.video_lines > 0 {
-            return (st.video_lines, fps);
+            let lines = if light {
+                st.video_lines.min(480)
+            } else {
+                st.video_lines
+            };
+            return (lines, fps);
         }
         drop(st);
         let (w, h) = self.win();
@@ -1052,6 +1058,7 @@ impl App {
             .into_iter()
             .find(|n| *n as f32 * 1.15 >= lines)
             .unwrap_or(1080);
+        let fits = if light { fits.min(480) } else { fits };
         // A small picture does not show more frames.
         (fits, if fits > 480 { fps } else { fps.min(30) })
     }
@@ -1064,9 +1071,13 @@ impl App {
         let (w, _) = self.win();
         let inner = w - if w <= 900. { 66. } else { 228. } - 72.;
         let side = (inner * 0.42).clamp(280., 640.);
-        let (light, flat, ..) = self.back_look.get();
+        let (_light, flat, ..) = self.back_look.get();
+        if flat {
+            self.s().set_art_shadow(Image::default());
+            return;
+        }
         let tall = side / self.s().get_video_aspect().max(0.1);
-        let shadow = backdrop::frame_shadow(side, tall, flat.then_some(light));
+        let shadow = backdrop::frame_shadow(side, tall, None);
         self.s().set_art_shadow(Image::from_rgba8(shadow));
     }
 
@@ -1813,10 +1824,19 @@ impl App {
     }
 
     fn rebuild_backdrop(self: &Rc<Self>, fade: bool) {
+        let (light, flat, blur, opacity) = self.back_look.get();
+        if flat {
+            let s = self.s();
+            s.set_old_back(Image::default());
+            s.set_old_glass(Image::default());
+            s.set_back(Image::default());
+            s.set_back_glass(Image::default());
+            s.set_back_fade(1.);
+            return;
+        }
         let jacket = self.jacket.borrow().clone();
         let accent = self.anim.borrow().accent_to;
         let win = self.win();
-        let (light, flat, blur, opacity) = self.back_look.get();
         let style = backdrop::Style {
             light,
             flat,
@@ -2162,6 +2182,8 @@ impl App {
         on!(on_add_current, |me| me.add_current());
         on!(on_toggle_pin, |me| me
             .change(|s| s.mini_always_on_top ^= true));
+        on!(on_toggle_panel_pin, |me| me
+            .change(|s| s.panel_pinned ^= true));
         on!(on_modal_gone, |me| {
             me.s().set_modal_back(Image::default());
             me.close_choice();
@@ -2702,7 +2724,7 @@ fn main() {
         clip: RefCell::default(),
         clips: RefCell::default(),
         looking: RefCell::default(),
-        chosen: RefCell::default(),
+        prefer_video: Cell::new(false),
         covered: Cell::new(false),
         rest: Timer::default(),
         pressing: Cell::new(false),
@@ -2873,6 +2895,9 @@ fn main() {
     app.back.restore_login();
     app.sync_login();
     app.apply_settings();
+    if app.set.borrow().panel_pinned {
+        app.open_panel("queue");
+    }
     app.connect();
     if let Some(e) = &app.back.engine {
         let volume = app.set.borrow().volume.clamp(0., 1.);

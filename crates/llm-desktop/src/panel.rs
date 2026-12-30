@@ -75,7 +75,6 @@ impl App {
 
     pub fn close_panel(self: &Rc<Self>) {
         self.s().set_panel_closing(true);
-        self.s().set_panel_pinned(false);
         let me = self.clone();
         self.panel_timer.start(
             TimerMode::SingleShot,

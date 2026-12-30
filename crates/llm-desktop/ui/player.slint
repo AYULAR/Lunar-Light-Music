@@ -48,22 +48,37 @@ export component RepeatButton inherits GhostButton {
 }
 
 component Extras inherits Rectangle {
-    // The width of a button in this column, which holds the longer of two words.
+    // Inline row of extra player action buttons.
     pure function w(a: length, b: length) -> length { return max(54px, max(a, b)); }
     in property <bool> flat;
-    property <length> c0: w(e0.want, e3.want);
-    property <length> c1: w(e1.want, e4.want);
-    property <length> c2: w(e2.want, e5.want);
-    property <length> step: flat ? 0px : 46px;
-    out property <length> wide: flat ? e6.x + e6.width : c0 + c1 + c2 + 16px;
-    e0 := Extra { width: root.flat ? w(self.want, 0px) : root.c0; icon: @image-url("icons/pitch.svg"); label: "音程（キー変更）"; words: S.pitch-words; clicked => { S.more("pitch"); } }
-    e1 := Extra { x: e0.width + 8px; width: root.flat ? w(self.want, 0px) : root.c1; icon: @image-url("icons/ab.svg"); label: "A-Bリピート"; words: S.ab-words; clicked => { S.more("ab"); } }
-    e2 := Extra { x: e1.x + e1.width + 8px; width: root.flat ? 54px : root.c2; plain: S.speed-words; label: "再生速度"; clicked => { S.more("speed"); } }
-    e3 := Extra { x: root.flat ? e2.x + e2.width + 8px : 0px; y: root.step; width: root.flat ? w(self.want, 0px) : root.c0; icon: @image-url("icons/sleep.svg"); label: "スリープタイマー"; words: S.sleep-words; clicked => { S.more("sleep"); } }
-    e4 := Extra { x: root.flat ? e3.x + e3.width + 8px : e1.x; y: root.step; width: root.flat ? 54px : root.c1; icon: @image-url("icons/download.svg"); label: "ダウンロード"; enabled: !S.downloading; clicked => { S.more("download"); } }
-    e5 := Extra { x: root.flat ? e4.x + e4.width + 8px : e2.x; y: root.step; width: root.flat ? 54px : root.c2; icon: @image-url("icons/share.svg"); label: "共有（カード・リンク）"; clicked => { S.more("share"); } }
-    e6 := Extra { x: root.flat ? e5.x + e5.width + 8px : 0px; y: root.step * 2; width: root.flat ? 84px : root.c0 + root.c1 + root.c2 + 16px; plain: root.flat ? "聴き比べ" : "歌ってみたを聴き比べる"; label: "この曲の原曲と、ほかの歌ってみたを探す"; clicked => { S.more("compare"); } }
+    out property <length> wide: e7.x + e7.width;
+    e0 := Extra { width: w(self.want, 0px); icon: @image-url("icons/pitch.svg"); label: "音程（キー変更）"; words: S.pitch-words; clicked => { S.more("pitch"); } }
+    e1 := Extra { x: e0.width + 8px; width: w(self.want, 0px); icon: @image-url("icons/ab.svg"); label: "A-Bリピート"; words: S.ab-words; clicked => { S.more("ab"); } }
+    e2 := Extra { x: e1.x + e1.width + 8px; width: 54px; plain: S.speed-words; label: "再生速度"; clicked => { S.more("speed"); } }
+    e3 := Extra { x: e2.x + e2.width + 8px; width: w(self.want, 0px); icon: @image-url("icons/sleep.svg"); label: "スリープタイマー"; words: S.sleep-words; clicked => { S.more("sleep"); } }
+    e4 := Extra { x: e3.x + e3.width + 8px; width: 54px; icon: @image-url("icons/download.svg"); label: "ダウンロード"; enabled: !S.downloading; clicked => { S.more("download"); } }
+    e5 := Extra { x: e4.x + e4.width + 8px; width: 54px; icon: @image-url("icons/share.svg"); label: "リンクをコピー"; clicked => { S.more("share"); } }
+    e6 := Extra { x: e5.x + e5.width + 8px; width: 54px; icon: @image-url("icons/card.svg"); label: "カードを共有"; clicked => { S.more("card"); } }
+    e7 := Extra { x: e6.x + e6.width + 8px; width: 54px; icon: @image-url("icons/compare.svg"); label: "歌ってみたを聴き比べる"; clicked => { S.more("compare"); } }
     Timer { interval: 500ms; running: S.sleep-counts; triggered => { S.sleep-tick(); } }
+}
+
+component MoreRow inherits Rectangle {
+    in property <image> icon;
+    in property <bool> has-icon: true;
+    in property <string> label;
+    in property <string> value;
+    in property <bool> enabled: true;
+    callback clicked <=> t.clicked;
+    height: 38px;
+    border-radius: 10px;
+    background: enabled && t.has-hover ? (S.light ? S.mark : #ffffff1f) : transparent;
+    opacity: enabled ? 1 : 0.45;
+    accessible-role: button; accessible-label: label; accessible-action-default => { if (enabled) { t.clicked(); } }
+    if has-icon: Image { x: 12px; width: 17px; height: 17px; source: root.icon; colorize: S.text; }
+    Text { x: 40px; width: parent.width - 52px - (value != "" ? val.preferred-width + 10px : 0px); height: 100%; vertical-alignment: center; text: root.label; color: S.text; font-size: 13.5px; overflow: elide; }
+    val := Text { visible: value != ""; x: parent.width - 12px - self.preferred-width; height: 100%; vertical-alignment: center; text: root.value; color: S.accent; font-size: 12px; font-weight: 600; }
+    t := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; }
 }
 
 // Song or video, where there is a video.
@@ -107,18 +122,18 @@ component Film inherits Rectangle {
     }
     bar := Slider {
         x: 36px; y: parent.height - 76px; width: root.room - 72px; visible: root.t > 0; opacity: root.t;
-        label: "再生位置"; thumb: 13px; track: #ffffff3d; fill: S.accent; glow: true; grow: true;
+        label: "再生位置"; thumb: 13px; track: #ffffff59; fill: S.accent; glow: true; grow: true;
         value <=> S.position; from: S.ab-a; to: S.ab-b; started => { S.seek-start(); } released(v) => { S.seek(v); }
     }
     if root.t > 0: Rectangle {
         y: parent.height - 56px; height: 46px; opacity: root.t;
-        Text { visible: !root.tight; x: 36px; text: S.cur-time + " / " + S.dur-time; color: #ffffffb8; font-size: 12px; }
-        GhostButton { x: root.tight ? 28px : root.room / 2 - 82px; y: 1px; icon: @image-url("icons/prev.svg"); label: "前へ"; clicked => { S.prev(); } }
+        Text { visible: !root.tight; x: 36px; text: S.cur-time + " / " + S.dur-time; color: #ffffffeb; font-size: 12px; font-weight: 600; }
+        GhostButton { x: root.tight ? 28px : root.room / 2 - 82px; y: 1px; icon: @image-url("icons/prev.svg"); ink: #ffffff; fill: #00000059; hover-fill: #00000080; edge: #ffffff2e; label: "前へ"; clicked => { S.prev(); } }
         PlayButton { x: root.tight ? 87px : root.room / 2 - 23px; y: 0; size: 46px; icon-size: 19px; }
-        GhostButton { x: root.tight ? 148px : root.room / 2 + 38px; y: 1px; icon: @image-url("icons/next.svg"); label: "次へ"; clicked => { S.next(); } }
-        GhostButton { x: root.room - 184px; y: 1px; icon: @image-url("icons/lyrics.svg"); label: "歌詞"; active: S.panel == "lyrics"; clicked => { S.open-panel("lyrics"); } }
-        GhostButton { x: root.room - 132px; y: 1px; icon: @image-url("icons/queue.svg"); label: "キュー"; active: S.panel == "queue"; clicked => { S.open-panel("queue"); } }
-        GhostButton { x: root.room - 80px; y: 1px; icon: @image-url("icons/theater.svg"); active: true; label: "シアターモード"; clicked => { S.toggle-theater(); } }
+        GhostButton { x: root.tight ? 148px : root.room / 2 + 38px; y: 1px; icon: @image-url("icons/next.svg"); ink: #ffffff; fill: #00000059; hover-fill: #00000080; edge: #ffffff2e; label: "次へ"; clicked => { S.next(); } }
+        GhostButton { x: root.room - 184px; y: 1px; icon: @image-url("icons/lyrics.svg"); ink: #ffffff; fill: #00000059; hover-fill: #00000080; edge: #ffffff2e; label: "歌詞"; active: S.panel == "lyrics"; clicked => { S.open-panel("lyrics"); } }
+        GhostButton { x: root.room - 132px; y: 1px; icon: @image-url("icons/queue.svg"); ink: #ffffff; fill: #00000059; hover-fill: #00000080; edge: #ffffff2e; label: "キュー"; active: S.panel == "queue"; clicked => { S.open-panel("queue"); } }
+        GhostButton { x: root.room - 80px; y: 1px; icon: @image-url("icons/theater.svg"); ink: #ffffff; fill: #00000059; hover-fill: #00000080; edge: #ffffff2e; active: true; label: "シアターモード"; clicked => { S.toggle-theater(); } }
     }
 }
 
@@ -170,7 +185,7 @@ export component Player inherits Rectangle {
         opacity: self.t * (1 - root.out) * S.art-in;
         // The shadow leaves out the frame it was drawn for, at half the size, with 105px around it and 77px above.
         property <float> grown: S.art-shadow.width > 105 ? self.width / 1px / (S.art-shadow.width * 2 - 210) : 1;
-        Image { x: -105px * stage.grown; y: -77px * stage.grown; width: parent.width + 210px * stage.grown; height: parent.height + 210px * stage.grown; source: S.art-shadow; image-fit: fill; image-rendering: smooth; }
+        if !S.flat: Image { x: -105px * stage.grown; y: -77px * stage.grown; width: parent.width + 210px * stage.grown; height: parent.height + 210px * stage.grown; source: S.art-shadow; image-fit: fill; image-rendering: smooth; }
         Rectangle {
             border-radius: 24px;
             border-width: 1px;
@@ -191,6 +206,15 @@ export component Player inherits Rectangle {
             background: @linear-gradient(155deg, #ffffff0f, #ffffff04);
             Rectangle { width: 52px; height: 52px; border-radius: 26px; border-width: 1.7px; border-color: S.sub.with-alpha(0.34); }
             Rectangle { width: 6px; height: 6px; border-radius: 3px; background: S.sub.with-alpha(0.43); }
+        }
+        if S.video-waits && !S.has-video: Rectangle {
+            x: 11px; y: 11px; width: round((parent.width - 22px) / 1px) * 1px; height: round((parent.height - 22px) / 1px) * 1px;
+            border-radius: 16px; background: #0000007a;
+            Rectangle {
+                width: vwait.preferred-width + 28px; height: 34px; border-radius: 17px;
+                background: #14121ce0; border-width: 1px; border-color: #ffffff2e;
+                vwait := Text { text: "映像を読み込んでいます…"; color: #ffffffeb; font-size: 12.5px; font-weight: 600; }
+            }
         }
     }
 
@@ -320,18 +344,28 @@ export component Player inherits Rectangle {
     if S.film: Film { }
 }
 
-// What is behind the three dots.
+// What is behind the three dots: labeled list like the mobile version.
 export component MoreMenu inherits Rectangle {
-    property <length> tall: 152px;
-    width: list.wide + 22px; height: tall;
+    property <length> tall: 8 * 38px + 16px;
+    width: 248px; height: tall;
     // Its right edge is that of the button; in the theater it stands above the middle of it.
-    x: max(8px, S.theater ? S.more-x + 27px - self.width / 2 : S.more-x + 54px - self.width);
-    y: S.more-y - 10px - tall;
+    x: clamp(S.theater ? S.more-x + 27px - self.width / 2 : S.more-x + 54px - self.width, 8px, S.win-w - self.width - 8px);
+    y: max(8px, S.more-y - 10px - tall);
     changed width => { S.more-w = self.width; }
     init => { S.more-w = self.width; }
-    border-radius: 18px; background: S.light ? #fffffff2 : #12101bf5;
+    border-radius: 18px; background: S.flat ? (S.light ? #ffffff : #1a1929) : S.light ? #fffffff2 : #12101bf5;
     drop-shadow-color: S.light ? #221e2e2e : #0000008c; drop-shadow-offset-y: 20px; drop-shadow-blur: 50px;
     TouchArea { }
     Rectangle { border-radius: 18px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1f; inner-shadow-offset-y: 1px; }
-    list := Extras { x: 11px; y: 11px; width: self.wide; height: 130px; }
+    VerticalLayout {
+        x: 8px; y: 8px; width: parent.width - 16px;
+        MoreRow { icon: @image-url("icons/pitch.svg"); label: "音程（キー変更）"; value: S.pitch-words; clicked => { S.more("pitch"); } }
+        MoreRow { icon: @image-url("icons/ab.svg"); label: "A-Bリピート"; value: S.ab-words; clicked => { S.more("ab"); } }
+        MoreRow { has-icon: false; label: "再生速度"; value: S.speed-words; clicked => { S.more("speed"); } }
+        MoreRow { icon: @image-url("icons/sleep.svg"); label: "スリープタイマー"; value: S.sleep-words; clicked => { S.more("sleep"); } }
+        MoreRow { icon: @image-url("icons/download.svg"); label: "ダウンロード"; enabled: !S.downloading; clicked => { S.more("download"); } }
+        MoreRow { icon: @image-url("icons/share.svg"); label: "リンクをコピー"; clicked => { S.more("share"); } }
+        MoreRow { icon: @image-url("icons/card.svg"); label: "カードを共有"; clicked => { S.more("card"); } }
+        MoreRow { icon: @image-url("icons/compare.svg"); label: "歌ってみたを聴き比べる"; clicked => { S.more("compare"); } }
+    }
 }

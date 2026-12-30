@@ -330,7 +330,7 @@ export component SidePanel inherits Rectangle {
             x: root.width - 94px; y: 18px; width: 32px; height: 32px; border-radius: 10px;
             background: S.panel-pinned ? S.accent.with-alpha(0.22) : pin.has-hover ? (S.light ? S.mark : #ffffff1f) : transparent;
             Image { width: 17px; height: 17px; source: S.panel-pinned ? @image-url("icons/pinned.svg") : @image-url("icons/pin.svg"); colorize: S.panel-pinned ? S.accent : S.text; }
-            pin := TouchArea { mouse-cursor: pointer; clicked => { S.panel-pinned = !S.panel-pinned; } }
+            pin := TouchArea { mouse-cursor: pointer; clicked => { S.toggle-panel-pin(); } }
         }
         GhostButton { x: root.width - 58px; y: 12px; icon: @image-url("icons/close.svg"); label: "閉じる"; clicked => { S.close-panel(); } }
         Text { x: 17px; y: 64px; width: root.width - 33px; height: 17px; vertical-alignment: center; text: S.panel-status; color: S.sub; font-size: 12.5px; overflow: elide; }

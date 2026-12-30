@@ -413,6 +413,7 @@ export global S {
     in property <string> panel;
     in property <bool> panel-closing;
     in-out property <bool> panel-pinned;
+    callback toggle-panel-pin();
     in property <string> panel-status;
     callback open-panel(string);
     callback close-panel();

@@ -442,13 +442,6 @@ fn play_lines(st: &AppSettings) -> Vec<Line> {
             "曲のみにする（ミュージックビデオを使わない）",
             st.songs_only,
         ),
-        line(
-            "最初に再生するもの",
-            vec![
-                chip("first:song", "曲", !st.video_first),
-                chip("first:video", "映像", st.video_first),
-            ],
-        ),
         line("映像の画質", {
             let lines = [0, 1080, 720, 480, 360];
             let one = |n: u32| {
@@ -1331,6 +1324,7 @@ impl App {
         let s = self.s();
         s.set_flat(st.lightweight_mode);
         s.set_still(st.reduce_motion || st.lightweight_mode);
+        s.set_panel_pinned(st.panel_pinned);
         self.show_tools();
         self.sync_outside();
         s.set_win_opacity(if st.window_opacity.is_finite() {
@@ -1463,10 +1457,6 @@ impl App {
                 self.change(|s| s.songs_only ^= true);
                 self.clip_settings();
             }
-            "first" => {
-                self.change(|s| s.video_first = arg == "video");
-                self.clip_settings();
-            }
             "video-lines" => {
                 self.change(|s| s.video_lines = arg.parse().unwrap_or(0));
                 self.fit_video();
@@ -1479,7 +1469,10 @@ impl App {
                 self.change(|s| s.theme = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System][n])
             }
             "still" => self.change(|s| s.reduce_motion ^= true),
-            "flat" => self.change(|s| s.lightweight_mode ^= true),
+            "flat" => {
+                self.change(|s| s.lightweight_mode ^= true);
+                self.fit_video();
+            }
             "speed" => self.change(|s| s.playback_speed = SPEEDS[n]),
             "devices" => self.find_devices(),
             "unofficial" => self.change(|s| s.show_unofficial_note ^= true),

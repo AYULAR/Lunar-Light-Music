@@ -97,5 +97,4 @@ export component ShareModal inherits Sheet {
     }
     copy := Button { x: root.box-w - 23px - self.width; y: 73px + root.pic-h + 16px; text: "画像をコピー"; look: 1; enabled: S.card-ready; clicked => { S.share-by("copy"); } }
     save := Button { x: copy.x - 8px - self.width; y: copy.y; text: "画像を保存"; enabled: S.card-ready; clicked => { S.share-by("save"); } }
-    link := Button { x: save.x - 8px - self.width; y: copy.y; text: "リンクをコピー"; clicked => { S.share-by("link"); } }
 }
