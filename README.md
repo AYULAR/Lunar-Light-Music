@@ -17,6 +17,10 @@
 </p>
 
 <p align="center">
+  <a href="https://ayular.github.io/Lunar-Light-Music/"><strong>See what it looks like / 紹介ページ</strong></a>
+</p>
+
+<p align="center">
   <a href="#english">English</a> | <a href="#ja">日本語</a>
 </p>
 
