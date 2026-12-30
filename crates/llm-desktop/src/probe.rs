@@ -31,7 +31,11 @@ pub fn start(app: &Rc<App>) {
             let _ = writeln!(
                 log,
                 "{:.1}\t{id}\t{:.1}\t{:?}\t{}\t{}\t{}\t{}\t{:?}",
-                lunar_link::now(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs_f64()
+                    * 1e3,
                 s.position_secs * 1e3,
                 s.status,
                 me.lounge_speed().unwrap_or(0.),

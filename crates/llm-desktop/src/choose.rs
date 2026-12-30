@@ -195,6 +195,21 @@ impl App {
             return self.choose_none();
         };
         let pic = text(first, "thumbnail");
+        // In a lounge the queue is everyone's.
+        if matches!(what, "next" | "queue") && self.in_lounge() {
+            let next = what == "next";
+            let may = self.may_add();
+            self.lounge_adds(songs.iter().map(js_item_to_track).collect(), next);
+            if may {
+                let title = if next {
+                    "次に再生に追加しました"
+                } else {
+                    "キューに追加しました"
+                };
+                self.toast(title, &named(&songs), pic);
+            }
+            return self.choose_none();
+        }
         match what {
             "next" => {
                 let mut at = None;

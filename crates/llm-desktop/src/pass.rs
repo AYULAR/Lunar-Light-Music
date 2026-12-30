@@ -98,6 +98,10 @@ impl App {
     /// Takes out what is to be passed over and asks about the songs ahead. True when the
     /// queue is another one now.
     pub fn settle_queue(self: &Rc<Self>) -> bool {
+        // The queue of a lounge is kept by the one who invited.
+        if self.is_guest() {
+            return false;
+        }
         let mut changed = false;
         // First what may come back, as after a change of the settings.
         let back: Vec<_> = {

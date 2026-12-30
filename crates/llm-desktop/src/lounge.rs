@@ -669,6 +669,7 @@ impl App {
         // An answer still on its way is for the queue before.
         self.radio.set(self.radio.get() + 1);
         *self.queue_list.borrow_mut() = None;
+        self.pass_anew();
         self.apply_settings();
         self.s().set_modal("".into());
         self.toast(
@@ -820,6 +821,15 @@ impl App {
         })
     }
 
+    /// Whether songs that are added now would arrive.
+    pub fn may_add(&self) -> bool {
+        let c = Command::Add {
+            tracks: vec![],
+            next: false,
+        };
+        self.may(&c) && (!self.is_guest() || self.lounge.borrow().host.is_some())
+    }
+
     /// For one who came: hands what was pressed on to the one who invited. `false` for everyone
     /// else, who does it himself.
     pub fn asks_host(self: &Rc<Self>, c: Command) -> bool {
@@ -867,6 +877,7 @@ impl App {
             Role::Guest => self.asks_host(Command::Add { tracks, next }),
             Role::Host => {
                 self.publish();
+                tracks.iter().for_each(|t| self.was_chosen(&t.id));
                 {
                     let mut q = self.queue.borrow_mut();
                     if next {
@@ -896,9 +907,8 @@ impl App {
             format!("{}曲", tracks.len())
         };
         if self.is_guest() {
-            let c = Command::Add { tracks, next: true };
-            let may = self.may(&c) && self.lounge.borrow().host.is_some();
-            self.asks_host(c);
+            let may = self.may_add();
+            self.asks_host(Command::Add { tracks, next: true });
             if may {
                 self.toast(
                     "次に再生します",
