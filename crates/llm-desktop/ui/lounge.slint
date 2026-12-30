@@ -109,7 +109,7 @@ component Wide inherits Rectangle {
 export component LoungePanel inherits Enter {
     rise: 6px; time: 200ms;
     property <length> people: S.lounge-people.length * 42px;
-    property <length> want: 56px + people + 10px + (S.lounge-host ? 50px + 11px + 28px + 44px + 34px + 34px + 11px + 44px + 8px : S.lounge-turns ? 28px : 0px) + 40px + 16px;
+    property <length> want: 56px + people + 10px + (S.lounge-host ? 34px + 50px + 11px + 28px + 44px + 34px + 34px + 11px + 44px + 8px : S.lounge-turns ? 28px : 0px) + 40px + 16px;
     width: 340px; height: min(want, S.win-h - 16px);
     x: clamp(S.lounge-x, 8px, S.win-w - self.width - 8px);
     y: clamp(S.lounge-y - (S.lounge-up ? self.height : 0px), 8px, max(8px, S.win-h - self.height - 8px)) + self.dy;
@@ -122,15 +122,17 @@ export component LoungePanel inherits Enter {
         Text { x: parent.width - 18px - self.width; y: 18px; height: 22px; vertical-alignment: center; text: S.lounge-people.length + "人 / 8人まで"; color: S.sub; font-size: 12px; }
         for p[i] in S.lounge-people: PersonRow { x: 18px; y: 50px + i * 42px; width: root.width - 36px; who: p; }
         if S.lounge-host: Rectangle {
-            x: 18px; y: 60px + root.people; width: root.width - 36px; height: 264px;
-            Wide { y: 0; main: true; icon: @image-url("icons/share.svg"); text: "招待をコピー"; clicked => { S.lounge-copy(false); } }
-            Rectangle { y: 50px; height: 1px; background: S.line; }
-            Text { x: 0; y: 60px; height: 18px; vertical-alignment: center; text: "参加者ができること"; color: S.sub; font-size: 12px; font-weight: 600; }
-            SwitchRow { y: 82px; title: "再生の操作"; note: "再生、停止、曲送り、位置"; on: S.lounge-play; clicked => { S.lounge-switch(0); } }
-            SwitchRow { y: 126px; title: "曲を足す"; on: S.lounge-add; clicked => { S.lounge-switch(1); } }
-            SwitchRow { y: 160px; title: "並べ替えと削除"; on: S.lounge-arrange; clicked => { S.lounge-switch(2); } }
-            Rectangle { y: 199px; height: 1px; background: S.line; }
-            SwitchRow { y: 206px; title: "足した人の順番に回す"; note: "1人の曲が続かないように並べます"; on: S.lounge-turns; clicked => { S.lounge-switch(3); } }
+            x: 18px; y: 60px + root.people; width: root.width - 36px; height: 298px;
+            Text { x: 0; y: 0; height: 24px; vertical-alignment: center; text: "招待コード"; color: S.sub; font-size: 12px; font-weight: 600; }
+            Text { x: parent.width - self.width; y: 0; height: 24px; vertical-alignment: center; text: S.lounge-code != "" ? S.lounge-code : S.lounge-signing ? "準備しています…" : "期限切れ"; color: S.lounge-code != "" ? S.text : S.sub; font-size: S.lounge-code != "" ? 19px : 12px; font-weight: 700; letter-spacing: S.lounge-code != "" ? 1px : 0px; }
+            Wide { y: 34px; main: true; icon: @image-url("icons/share.svg"); text: S.lounge-code != "" ? "コードをコピー" : "新しいコードを作る"; clicked => { S.lounge-copy(false); } }
+            Rectangle { y: 84px; height: 1px; background: S.line; }
+            Text { x: 0; y: 94px; height: 18px; vertical-alignment: center; text: "参加者ができること"; color: S.sub; font-size: 12px; font-weight: 600; }
+            SwitchRow { y: 116px; title: "再生の操作"; note: "再生、停止、曲送り、位置"; on: S.lounge-play; clicked => { S.lounge-switch(0); } }
+            SwitchRow { y: 160px; title: "曲を足す"; on: S.lounge-add; clicked => { S.lounge-switch(1); } }
+            SwitchRow { y: 194px; title: "並べ替えと削除"; on: S.lounge-arrange; clicked => { S.lounge-switch(2); } }
+            Rectangle { y: 233px; height: 1px; background: S.line; }
+            SwitchRow { y: 240px; title: "足した人の順番に回す"; note: "1人の曲が続かないように並べます"; on: S.lounge-turns; clicked => { S.lounge-switch(3); } }
         }
         if !S.lounge-host && S.lounge-turns: Text { x: 18px; y: 56px + root.people; width: root.width - 36px; height: 20px; vertical-alignment: center; text: "曲は、足した人の順番に回ります"; color: S.sub; font-size: 12px; }
         Wide { x: 18px; y: root.want - 56px; width: root.width - 36px; warn: true; text: S.lounge-host ? "Lunar Loungeを終わる" : "退出する"; clicked => { S.lounge-open = false; S.lounge-leave(); } }
@@ -148,7 +150,7 @@ export component LoungeAsk inherits Enter {
     TouchArea { }
     Rectangle { border-radius: 20px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1a; inner-shadow-offset-y: 1px; }
     Text { x: 18px; y: 17px; width: parent.width - 36px; height: 22px; horizontal-alignment: center; vertical-alignment: center; text: S.lounge-asks + "が参加を待っています"; color: S.text; font-size: 15px; font-weight: 700; overflow: elide; }
-    Text { x: 18px; y: 43px; width: parent.width - 36px; height: 36px; horizontal-alignment: center; text: "心当たりがなければ断ってください。\n断ると、この招待ではもう入れません。"; color: S.sub; font-size: 12px; }
+    Text { x: 18px; y: 43px; width: parent.width - 36px; height: 36px; horizontal-alignment: center; text: "心当たりがなければ断ってください。\n断ると、今の招待コードは使えなくなります。"; color: S.sub; font-size: 12px; }
     Wide { x: 18px; y: 90px; width: 142px; text: "断る"; clicked => { S.lounge-answer(false); } }
     Wide { x: 168px; y: 90px; width: 150px; text: "参加を許す"; main: true; clicked => { S.lounge-answer(true); } }
 }
@@ -163,15 +165,15 @@ export component LoungeModal inherits Sheet {
         Label { x: 23px; y: 120px; text: "ほかの人に見せる名前"; }
         Entry { x: 23px; y: 141px; width: root.inner; label: "ほかの人に見せる名前"; hint: "ニックネーム"; first: S.lounge-name == ""; text <=> S.lounge-name; }
         SwitchRow { x: 23px; y: 194px; width: root.inner; title: "IPアドレスを相手に見せない"; note: "中継だけを通ります。つながらない日もあります"; on: S.lounge-hidden; clicked => { S.lounge-hidden = !S.lounge-hidden; } }
-        Wide { x: 23px; y: 252px; width: root.inner; main: S.lounge-paste == ""; icon: @image-url("icons/share.svg"); text: "始めて、招待をコピー"; clicked => { S.lounge-invite(); } }
+        Wide { x: 23px; y: 252px; width: root.inner; main: S.lounge-paste == ""; icon: @image-url("icons/share.svg"); text: "始めて、招待コードをコピー"; clicked => { S.lounge-invite(); } }
         Rectangle { x: 23px; y: 310px; width: root.inner; height: 1px; background: S.line; }
-        Label { x: 23px; y: 326px; text: "招待を受け取ったとき"; }
-        Entry { x: 23px; y: 347px; width: root.inner - 104px; label: "受け取った招待"; hint: "届いた招待を貼り付ける"; text <=> S.lounge-paste; done => { S.lounge-join(); } }
+        Label { x: 23px; y: 326px; text: "招待コードを受け取ったとき"; }
+        Entry { x: 23px; y: 347px; width: root.inner - 104px; label: "招待コード"; hint: "8けたの数字"; text <=> S.lounge-paste; done => { S.lounge-join(); } }
         Button { x: root.box-w - 23px - self.width; y: 348px; look: S.lounge-paste != "" ? 1 : 0; text: "参加する"; enabled: S.lounge-paste != ""; clicked => { S.lounge-join(); } }
         Text { x: 23px; y: 402px; width: root.inner; height: 40px; text: S.lounge-note; color: S.light ? #b91c1c : #ff9a9a; font-size: 12.5px; wrap: word-wrap; }
     }
     if root.busy: Rectangle {
-        Text { x: 23px; y: 84px; width: root.inner; height: 24px; horizontal-alignment: center; vertical-alignment: center; text: S.lounge-step == "opening" ? "準備しています…" : "相手が参加を許すのを待っています…"; color: S.text; font-size: 15px; font-weight: 600; }
+        Text { x: 23px; y: 84px; width: root.inner; height: 24px; horizontal-alignment: center; vertical-alignment: center; text: S.lounge-step == "opening" ? "準備しています…" : S.lounge-step == "looking" ? "相手を探しています…" : "相手が参加を許すのを待っています…"; color: S.text; font-size: 15px; font-weight: 600; }
         Text { x: 23px; y: 112px; width: root.inner; height: 20px; horizontal-alignment: center; vertical-alignment: center; text: S.lounge-step == "opening" ? "" : "参加すると、今の曲は止まり、相手と同じ曲に切り替わります"; color: S.sub; font-size: 12.5px; overflow: elide; }
         Button { x: (root.box-w - self.width) / 2; y: 156px; text: "やめる"; clicked => { S.modal = ""; } }
     }

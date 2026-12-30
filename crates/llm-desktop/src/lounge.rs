@@ -16,7 +16,8 @@ use lunar_link::{
     Word,
 };
 use lunar_together::{
-    safe_track, Asked, Door, Follow, Invite, Mine, Party, Rights, Step, LONGEST, MOST, PURPOSE,
+    safe_track, Asked, Door, Follow, Invite, Mine, Party, Rights, Sign, Step, Ticket, GOOD_FOR,
+    LONGEST, MOST, PURPOSE,
 };
 use serde::{Deserialize, Serialize};
 use slint::{Color, Model, ModelRc, Timer, TimerMode, VecModel};
@@ -66,7 +67,10 @@ pub struct Lounge {
 
     // The one who invites.
     door: Option<Arc<Door>>,
-    invite: Option<Invite>,
+    /// Gives out the invitation under a code.
+    sign: Option<Sign>,
+    /// A new code is on its way.
+    signing: bool,
     party: Party,
     peers: HashMap<PeerId, Peer>,
     asks: VecDeque<Asked>,
@@ -101,6 +105,14 @@ fn guest(n: u8, name: &str, here: bool, you: bool) -> Guest {
         paint: Color::from_argb_encoded(0xff00_0000 | paint),
         here,
         you,
+    }
+}
+
+fn ways_of(k: &Kept) -> Ways {
+    if k.hidden {
+        Ways::Hidden
+    } else {
+        Ways::Any
     }
 }
 
@@ -141,7 +153,7 @@ impl App {
 
     /// An invitation typed or pasted anywhere opens the window with it. Says whether it was one.
     pub fn found_invite(self: &Rc<Self>, words: &str) -> bool {
-        if Invite::read(words).is_none() {
+        if Ticket::found(words).is_none() {
             return false;
         }
         if self.in_lounge() {
@@ -239,7 +251,8 @@ impl App {
         }
         let rt = self.back.rt.clone();
         rt.spawn(async move {
-            let how = Options { key: None, name: kept.name, ways: if kept.hidden { Ways::Hidden } else { Ways::Any }, listen: true };
+            let ways = ways_of(&kept);
+            let how = Options { key: None, name: kept.name, ways, listen: true };
             let (link, mut heard) = match Link::open(how, door).await {
                 Ok(l) => l,
                 Err(e) => {
@@ -247,11 +260,16 @@ impl App {
                     return on_ui(move |app| app.lounge_failed(turn, "準備ができませんでした"));
                 }
             };
-            if !link.reachable(Duration::from_secs(12)).await {
-                on_ui(move |app| app.lounge_failed(turn, "インターネットにつながっていません"));
-                return link.close().await;
-            }
-            on_ui(move |app| app.lounge_ready(turn, link));
+            let sign = Sign::put_up(Invite::new(link.id()), ways);
+            let (there, sign) = tokio::join!(link.reachable(Duration::from_secs(12)), sign);
+            let sign = match sign {
+                Ok(s) if there => s,
+                _ => {
+                    on_ui(move |app| app.lounge_failed(turn, "インターネットにつながっていません"));
+                    return link.close().await;
+                }
+            };
+            on_ui(move |app| app.lounge_ready(turn, link, sign));
             loop {
                 tokio::select! {
                     e = heard.recv() => match e {
@@ -264,7 +282,7 @@ impl App {
         });
     }
 
-    fn lounge_ready(self: &Rc<Self>, turn: u64, link: Link) {
+    fn lounge_ready(self: &Rc<Self>, turn: u64, link: Link, sign: Sign) {
         if self.lounge.borrow().turn != turn {
             self.back.rt.spawn(async move { link.close().await });
             return;
@@ -274,43 +292,80 @@ impl App {
         self.leave_video();
         self.apply_settings();
         self.s().set_modal("".into());
-        self.copy_invite(true);
-        self.show_lounge();
+        self.invites_with(sign);
     }
 
-    /// Puts an invitation on the clipboard; a new one when the last is no longer good, or when
-    /// that is wanted.
+    /// Puts the code on the clipboard; a new one when the last is no longer good, or when that is
+    /// wanted.
     pub fn copy_invite(self: &Rc<Self>, anew: bool) {
-        let words = {
+        let (turn, link, ways) = {
             let mut l = self.lounge.borrow_mut();
-            let (Some(link), Some(door)) = (&l.link, &l.door) else {
+            let (Some(link), Some(door)) = (l.link.clone(), &l.door) else {
                 return;
             };
-            let old = l.invite.as_ref().filter(|_| !anew && door.left().is_some());
-            let i = old.cloned().unwrap_or_else(|| Invite::new(link.id()));
-            if old.is_none() {
-                door.invite(&i);
+            if l.signing {
+                return;
             }
-            let words =
-                format!("Lunar Loungeへの招待です。Lunarの検索欄に貼り付けると参加できます。\n{i}");
-            l.invite = Some(i);
-            words
+            if !anew && l.sign.is_some() && door.left().is_some() {
+                drop(l);
+                return self.hand_out();
+            }
+            (l.sign, l.signing) = (None, true);
+            (l.turn, link, ways_of(&l.kept))
+        };
+        self.show_lounge();
+        self.back.rt.spawn(async move {
+            let sign = Sign::put_up(Invite::new(link.id()), ways).await;
+            on_ui(move |app| {
+                if app.lounge.borrow().turn != turn {
+                    return;
+                }
+                app.lounge.borrow_mut().signing = false;
+                match sign {
+                    Ok(s) => app.invites_with(s),
+                    Err(e) => {
+                        eprintln!("lounge: {e}");
+                        app.show_lounge();
+                        app.toast("コードを作れませんでした", "もう一度お試しください", "");
+                    }
+                }
+            });
+        });
+    }
+
+    /// From now on this code counts.
+    fn invites_with(self: &Rc<Self>, sign: Sign) {
+        {
+            let mut l = self.lounge.borrow_mut();
+            if let Some(d) = &l.door {
+                d.invite(&sign.invite);
+            }
+            l.sign = Some(sign);
+        }
+        self.show_lounge();
+        self.hand_out();
+        // It is not shown any longer than it is good.
+        let me = self.clone();
+        Timer::single_shot(GOOD_FOR + Duration::from_secs(1), move || me.show_lounge());
+    }
+
+    fn hand_out(self: &Rc<Self>) {
+        let (code, words) = match &self.lounge.borrow().sign {
+            Some(s) => (s.code.shown(), s.message()),
+            None => return,
         };
         self.ui.invoke_copy_text(words.into());
         self.toast(
-            "招待をコピーしました",
-            "友人に送ってください。1時間使えます",
+            &format!("招待コード {code}"),
+            "コピーしました。友人に送ってください。1時間使えます",
             "",
         );
     }
 
     #[cfg(feature = "probe")]
     pub fn probe_invite(&self) -> String {
-        self.lounge
-            .borrow()
-            .invite
-            .map(|i| i.to_string())
-            .unwrap_or_default()
+        let l = self.lounge.borrow();
+        l.sign.as_ref().map(Sign::message).unwrap_or_default()
     }
 
     fn someone_asks(self: &Rc<Self>, a: Asked) {
@@ -333,6 +388,11 @@ impl App {
                 self.toast("相手が待つのをやめました", "", "");
             }
             a.answer(yes);
+            if !yes {
+                // It got into the wrong hands: that invitation is over, and so is its code.
+                self.lounge.borrow_mut().sign = None;
+                self.show_lounge();
+            }
         }
         self.show_asks();
     }
@@ -564,22 +624,37 @@ impl App {
             return;
         }
         let s = self.s();
-        let Some(invite) = Invite::read(&s.get_lounge_paste()) else {
-            return s.set_lounge_note(
-                "招待の文字が正しくありません。届いたメッセージをそのまま貼り付けてください".into(),
-            );
+        let Some(ticket) = Ticket::read(&s.get_lounge_paste()) else {
+            return s
+                .set_lounge_note("コードが正しくありません。8けたの数字を入れてください".into());
         };
         let Some(kept) = self.take_choices() else {
             return;
         };
         s.set_lounge_note("".into());
-        s.set_lounge_step("joining".into());
+        s.set_lounge_step("looking".into());
         let turn = self.new_turn(Role::None);
         self.back.rt.spawn(async move {
+            let invite = match ticket.invite(ways_of(&kept)).await {
+                Ok(i) => i,
+                Err(why) => return on_ui(move |app| app.lounge_failed(turn, why)),
+            };
+            // Who gave up in the meantime does not knock.
+            let (say, still) = tokio::sync::oneshot::channel();
+            on_ui(move |app| {
+                let still = app.lounge.borrow().turn == turn;
+                if still {
+                    app.s().set_lounge_step("joining".into());
+                }
+                let _ = say.send(still);
+            });
+            if !still.await.unwrap_or(false) {
+                return;
+            }
             let how = Options {
                 key: None,
                 name: kept.name.clone(),
-                ways: if kept.hidden { Ways::Hidden } else { Ways::Any },
+                ways: ways_of(&kept),
                 listen: false,
             };
             let (link, mut heard) = match Link::open(how, Arc::new(Shut)).await {
@@ -652,9 +727,9 @@ impl App {
                 turn,
                 match why.as_str() {
                     "full" => "人数がいっぱいです",
-                    "old" => "招待の期限が切れています。新しい招待をもらってください",
+                    "old" => "招待の期限が切れています。新しいコードをもらってください",
                     "busy" => "ほかの人の参加を確認しているところです。少し待ってからもう一度お試しください",
-                    "invitation" => "この招待はもう使えません。新しい招待をもらってください",
+                    "invitation" => "このコードはもう使えません。新しいコードをもらってください",
                     _ => "参加できませんでした",
                 },
             ),
@@ -1032,6 +1107,13 @@ impl App {
         s.set_lounge(room.is_some());
         s.set_lounge_host(role == Role::Host);
         s.set_lounge_here(here);
+        {
+            let l = self.lounge.borrow();
+            let good = l.door.as_ref().is_some_and(|d| d.left().is_some());
+            let code = l.sign.as_ref().filter(|_| good).map(|s| s.code.shown());
+            s.set_lounge_code(code.unwrap_or_default().into());
+            s.set_lounge_signing(l.signing);
+        }
         let people: Vec<Guest> = room
             .iter()
             .flat_map(|r| {
@@ -1195,6 +1277,7 @@ impl App {
         self.show_adders();
         s.set_lounge_here(true);
         s.set_lounge_host(true);
+        s.set_lounge_code("4827 1935".into());
         let people = s.get_lounge_people();
         for (i, r) in p.room(0, 1).people.iter().enumerate() {
             people.set_row_data(i, guest(r.n, &r.name, r.here, r.n == 0));
@@ -1206,7 +1289,7 @@ impl App {
                 self.show_lounge_window();
                 s.set_lounge_name("あお".into());
                 match page {
-                    "lounge-join" => s.set_lounge_paste("lunar-lounge-k7f2m4xq…".into()),
+                    "lounge-join" => s.set_lounge_paste("4827 1935".into()),
                     "lounge-wait" => s.set_lounge_step("joining".into()),
                     _ => {}
                 }

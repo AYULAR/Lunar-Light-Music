@@ -382,11 +382,14 @@ export global S {
     in-out property <length> lounge-y;
     in-out property <bool> lounge-up;
     public function show-lounge(x: length, y: length, up: bool) { lounge-x = x; lounge-y = y; lounge-up = up; lounge-open = !lounge-open; }
-    // The windows: "" or "opening", "joining", "loading"
+    // The windows: "" or "opening", "looking", "joining", "loading"
     in property <string> lounge-step;
     in property <string> lounge-note;
     in-out property <string> lounge-name;
     in-out property <string> lounge-paste;
+    // What friends type to come in: empty when the last code is no longer good
+    in property <string> lounge-code;
+    in property <bool> lounge-signing;
     in-out property <bool> lounge-hidden;
     // The name of the one who waits to be let in
     in property <string> lounge-asks;

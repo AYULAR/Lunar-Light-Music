@@ -4558,6 +4558,8 @@ dependencies = [
 name = "lunar-together"
 version = "0.5.0"
 dependencies = [
+ "argon2",
+ "getrandom 0.3.4",
  "llm-core",
  "lunar-link",
  "tokio",
