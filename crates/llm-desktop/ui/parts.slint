@@ -531,6 +531,7 @@ export global S {
     callback seek-start();
     callback seek(float);
     callback set-volume(float);
+    callback toggle-mute();
     callback scrolled(length, length);
     callback expanded-changed();
     callback reload();
@@ -638,6 +639,17 @@ export component GhostButton inherits Rectangle {
         @children
     }
     touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; }
+}
+
+// The speaker beside the volume: a press silences, another one brings the sound back.
+export component MuteButton inherits Rectangle {
+    width: 30px;
+    height: 34px;
+    accessible-role: button;
+    accessible-label: S.volume > 0.001 ? "ミュート" : "ミュートを解除";
+    accessible-action-default => { S.toggle-mute(); }
+    Image { x: 6px; y: 8px; width: 18px; height: 18px; colorize: S.sub; source: S.volume > 0.001 ? @image-url("icons/volume.svg") : @image-url("icons/muted.svg"); }
+    TouchArea { mouse-cursor: pointer; clicked => { S.toggle-mute(); } }
 }
 
 export component PlayButton inherits Rectangle {

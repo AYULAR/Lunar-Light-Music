@@ -1,4 +1,4 @@
-import { S, Enter, GhostButton, PlayButton, PillButton, Slider, Extra } from "parts.slint";
+import { S, Enter, GhostButton, MuteButton, PlayButton, PillButton, Slider, Extra } from "parts.slint";
 import { PlaceChip } from "phone.slint";
 import { LoungeChip } from "lounge.slint";
 
@@ -269,7 +269,7 @@ export component Player inherits Rectangle {
             PlayButton { x: 108px; y: 0; size: root.play; icon-size: root.play * 24 / 58; }
             GhostButton { x: 118px + root.play; y: (root.play - 44px) / 2; icon: @image-url("icons/next.svg"); label: "次へ"; clicked => { S.next(); } }
             RepeatButton { x: 172px + root.play; y: (root.play - 44px) / 2; }
-            Image { visible: controls.loud; x: 234px + root.play; y: (root.play - 18px) / 2; width: 18px; height: 18px; colorize: S.sub; source: S.volume > 0.001 ? @image-url("icons/volume.svg") : @image-url("icons/muted.svg"); }
+            MuteButton { visible: controls.loud; x: 228px + root.play; y: (root.play - 34px) / 2; }
             Slider { x: 262px + root.play; y: (root.play - 18px) / 2; width: S.win-w <= 1150px ? 64px : 104px; visible: S.win-w > 980px; label: "音量"; value <=> S.volume; moved(v) => { S.set-volume(v); } }
         }
         actions := Rectangle {

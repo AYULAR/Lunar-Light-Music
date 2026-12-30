@@ -1481,6 +1481,10 @@ impl App {
             self.loud.set(was);
         }
         self.set_volume(to);
+        if to == 0. {
+            // The next start is as loud as before, not silent.
+            self.set.borrow_mut().volume = was;
+        }
     }
 
     /// Keeps the song, its place and the queue for the next start.
@@ -2073,6 +2077,7 @@ impl App {
             me.watch(60);
         });
         on!(on_set_volume, |me, v| me.set_volume(v));
+        on!(on_toggle_mute, |me| me.toggle_mute());
         on!(on_toggle_like, |me| me.toggle_like());
         on!(on_key_change, |me, id, what| me.change_key(&id, &what));
         on!(on_key_take, |me, text, more| me.take_key(&text, more));
@@ -2801,6 +2806,9 @@ fn main() {
         let volume = app.set.borrow().volume.clamp(0., 1.);
         e.set_volume(volume);
         s.set_volume(volume);
+        if volume > 0.001 {
+            app.loud.set(volume);
+        }
     }
     app.rebuild_backdrop(false);
 

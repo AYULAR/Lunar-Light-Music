@@ -1,5 +1,5 @@
 import { Palette } from "std-widgets.slint";
-import { S, Guest, Item, Part, Section, Suggest, Hit, LyricLine, Star, Mote, SetCell, SetLine, SetGroup, StatTile, StatBar, StatRank, KeyLine, Glass, Enter, GhostButton, PlayButton, PillButton, Slider } from "parts.slint";
+import { S, Guest, Item, Part, Section, Suggest, Hit, LyricLine, Star, Mote, SetCell, SetLine, SetGroup, StatTile, StatBar, StatRank, KeyLine, Glass, Enter, GhostButton, MuteButton, PlayButton, PillButton, Slider } from "parts.slint";
 import { Home } from "home.slint";
 import { Page } from "page.slint";
 import { SidePanel } from "panel.slint";
@@ -152,7 +152,7 @@ component MiniBar inherits Glass {
         GhostButton { x: 50px; icon: @image-url("icons/like.svg"); icon-size: 19px; active: S.liked; active-ink: #ff6b9d; active-fill: #ff6b9d29; label: "いいね"; clicked => { S.toggle-like(); } }
         GhostButton { x: 100px; icon: @image-url("icons/lyrics.svg"); active: S.panel == "lyrics"; label: "歌詞"; clicked => { S.open-panel("lyrics"); } }
         GhostButton { x: 150px; icon: @image-url("icons/queue.svg"); active: S.panel == "queue"; label: "キュー"; clicked => { S.open-panel("queue"); } }
-        Image { x: 208px; y: 13px; width: 18px; height: 18px; colorize: S.sub; source: S.volume > 0.001 ? @image-url("icons/volume.svg") : @image-url("icons/muted.svg"); }
+        MuteButton { x: 202px; y: 5px; }
         Slider { x: 236px; y: 13px; width: 92px; label: "音量"; value <=> S.volume; moved(v) => { S.set-volume(v); } }
     }
 }
