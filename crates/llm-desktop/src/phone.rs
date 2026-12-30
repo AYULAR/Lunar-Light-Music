@@ -648,24 +648,33 @@ impl App {
 
     /// Sends the whole queue. It goes on here until the phone says that it is heard there.
     fn give(self: &Rc<Self>) {
-        {
-            let mut p = self.phone.borrow_mut();
-            (p.told, p.quiet) = (None, None);
-        }
-        self.publish();
-        let word = {
-            let p = self.phone.borrow();
-            let auto = self.auto_in(&p.queue);
-            p.told.clone().map(|state| Word::Give {
-                queue: Queue {
-                    edition: p.edition,
-                    tracks: p.queue.clone(),
-                    auto,
-                },
-                state,
-            })
+        let Some(engine) = &self.back.engine else {
+            return;
         };
-        if word.is_some_and(|w| self.say(w)) {
+        let snap = engine.snapshot();
+        let tracks = self.queue.borrow().items.clone();
+        let auto = self.auto_in(&tracks);
+        let edition = {
+            let mut p = self.phone.borrow_mut();
+            p.edition += 1;
+            p.queue = tracks.clone();
+            p.told = None;
+            p.quiet = None;
+            p.edition
+        };
+        let state = self.play_state(&snap, edition, self.s().get_playing());
+        if state.track.is_none() && tracks.is_empty() {
+            return;
+        }
+        let word = Word::Give {
+            queue: Queue {
+                edition,
+                tracks,
+                auto,
+            },
+            state,
+        };
+        if self.say(word) {
             // The phone may have asked for it itself.
             self.phone.borrow_mut().asked = Some(Instant::now());
         }
@@ -746,6 +755,7 @@ impl App {
             if !st.playing {
                 e.set_paused(true);
                 self.say(Word::Taken { ok: true });
+                self.show_phone();
             }
         }
         self.settle();

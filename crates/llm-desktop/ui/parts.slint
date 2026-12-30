@@ -661,6 +661,7 @@ export component MuteButton inherits Rectangle {
 export component PlayButton inherits Rectangle {
     in property <length> icon-size: 24px;
     in property <length> size: 58px;
+    in property <bool> on-film: false;
     width: size;
     height: size;
     accessible-role: button;
@@ -673,13 +674,13 @@ export component PlayButton inherits Rectangle {
         height: root.size * root.k;
         border-radius: self.width / 2;
         border-width: 1px;
-        border-color: S.accent.with-alpha(0.38);
-        background: S.accent.with-alpha(touch.has-hover ? 0.26 : 0.16);
+        border-color: root.on-film ? #ffffff4d : S.accent.with-alpha(0.38);
+        background: root.on-film ? (touch.has-hover ? #00000099 : #00000073) : S.accent.with-alpha(touch.has-hover ? 0.26 : 0.16);
         Image {
             width: root.icon-size * root.k;
             height: root.icon-size * root.k;
             source: S.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-            colorize: S.text;
+            colorize: root.on-film ? #ffffff : S.text;
         }
     }
     touch := TouchArea { mouse-cursor: pointer; clicked => { S.toggle(); } }

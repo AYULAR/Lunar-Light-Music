@@ -63,21 +63,24 @@ component Extras inherits Rectangle {
     Timer { interval: 500ms; running: S.sleep-counts; triggered => { S.sleep-tick(); } }
 }
 
-component MoreRow inherits Rectangle {
+component MoreTile inherits Rectangle {
     in property <image> icon;
     in property <bool> has-icon: true;
+    in property <string> name;
     in property <string> label;
     in property <string> value;
+    in property <bool> tinted: true;
     in property <bool> enabled: true;
     callback clicked <=> t.clicked;
-    height: 38px;
-    border-radius: 10px;
-    background: enabled && t.has-hover ? (S.light ? S.mark : #ffffff1f) : transparent;
+    property <bool> on: tinted && value != "";
+    width: 76px; height: 58px; border-radius: 12px; border-width: 1px;
+    border-color: on ? S.accent.with-alpha(0.6) : S.line;
+    background: !enabled ? S.glass : t.has-hover ? (S.light ? S.mark : #ffffff24) : S.glass;
     opacity: enabled ? 1 : 0.45;
     accessible-role: button; accessible-label: label; accessible-action-default => { if (enabled) { t.clicked(); } }
-    if has-icon: Image { x: 12px; width: 17px; height: 17px; source: root.icon; colorize: S.text; }
-    Text { x: 40px; width: parent.width - 52px - (value != "" ? val.preferred-width + 10px : 0px); height: 100%; vertical-alignment: center; text: root.label; color: S.text; font-size: 13.5px; overflow: elide; }
-    val := Text { visible: value != ""; x: parent.width - 12px - self.preferred-width; height: 100%; vertical-alignment: center; text: root.value; color: S.accent; font-size: 12px; font-weight: 600; }
+    if value != "": Text { y: 11px; width: parent.width - 8px; height: 22px; horizontal-alignment: center; vertical-alignment: center; text: root.value; color: root.on ? S.accent : S.text; font-size: 13px; font-weight: 600; overflow: elide; }
+    if value == "" && has-icon: Image { y: 11px; width: 20px; height: 20px; source: root.icon; colorize: S.text; }
+    Text { y: 37px; width: parent.width - 6px; height: 15px; horizontal-alignment: center; vertical-alignment: center; text: root.name; color: S.sub; font-size: 10.5px; overflow: elide; }
     t := TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default; }
 }
 
@@ -129,7 +132,7 @@ component Film inherits Rectangle {
         y: parent.height - 56px; height: 46px; opacity: root.t;
         Text { visible: !root.tight; x: 36px; text: S.cur-time + " / " + S.dur-time; color: #ffffffeb; font-size: 12px; font-weight: 600; }
         GhostButton { x: root.tight ? 28px : root.room / 2 - 82px; y: 1px; icon: @image-url("icons/prev.svg"); ink: #ffffff; fill: #00000059; hover-fill: #00000080; edge: #ffffff2e; label: "前へ"; clicked => { S.prev(); } }
-        PlayButton { x: root.tight ? 87px : root.room / 2 - 23px; y: 0; size: 46px; icon-size: 19px; }
+        PlayButton { x: root.tight ? 87px : root.room / 2 - 23px; y: 0; size: 46px; icon-size: 19px; on-film: true; }
         GhostButton { x: root.tight ? 148px : root.room / 2 + 38px; y: 1px; icon: @image-url("icons/next.svg"); ink: #ffffff; fill: #00000059; hover-fill: #00000080; edge: #ffffff2e; label: "次へ"; clicked => { S.next(); } }
         GhostButton { x: root.room - 184px; y: 1px; icon: @image-url("icons/lyrics.svg"); ink: #ffffff; fill: #00000059; hover-fill: #00000080; edge: #ffffff2e; label: "歌詞"; active: S.panel == "lyrics"; clicked => { S.open-panel("lyrics"); } }
         GhostButton { x: root.room - 132px; y: 1px; icon: @image-url("icons/queue.svg"); ink: #ffffff; fill: #00000059; hover-fill: #00000080; edge: #ffffff2e; label: "キュー"; active: S.panel == "queue"; clicked => { S.open-panel("queue"); } }
@@ -246,16 +249,27 @@ export component Player inherits Rectangle {
         opacity: self.t * (1 - root.out);
 
         // Its words move up to where the button was.
+        property <bool> show-place-chip: S.phone-there && S.at-phone && !S.lounge;
+        property <bool> show-here-icon: S.phone-there && !S.at-phone && !S.lounge;
         property <length> led: -49px * (1 - root.tools);
-        property <length> lx: root.mid ? max(0px, (self.width - (S.lounge ? 49px + lounge.want : S.phone-there ? 49px + place.want : 65px + state.preferred-width)) / 2) : 0px;
+        property <length> lx: root.mid ? max(0px, (self.width - (S.lounge ? 49px + lounge.want : show-place-chip ? 49px + place.want : 65px + state.preferred-width + (show-here-icon ? 36px : 0px))) / 2) : 0px;
         GhostButton { opacity: root.tools; x: details.lx; y: 0; width: 38px; height: 38px; icon-size: 19px; icon: @image-url("icons/down.svg"); fill: S.glass; edge: S.line; label: "閉じる"; clicked => { S.hide-player(); } }
-        Rectangle { visible: !S.phone-there && !S.lounge; x: details.lx + 49px + details.led * (root.mid ? 0.5 : 1); y: 15.5px; width: 7px; height: 7px; border-radius: 3.5px; background: S.playing ? S.accent : #6f6a80; drop-shadow-blur: S.playing ? 12px : 0px; drop-shadow-color: S.playing ? S.accent.with-alpha(0.9) : transparent; animate background { duration: 400ms; easing: ease; } }
-        state := Text { visible: !S.phone-there && !S.lounge; x: details.lx + 65px + details.led * (root.mid ? 0.5 : 1); y: 11.5px; height: 15px; vertical-alignment: center; text: S.status; color: S.sub; font-size: 11px; letter-spacing: 1.98px; width: parent.width - 65px - details.lx; overflow: elide; }
-        // With a phone the same line says where, and opens the choice.
+        Rectangle { visible: !details.show-place-chip && !S.lounge; x: details.lx + 49px + details.led * (root.mid ? 0.5 : 1); y: 15.5px; width: 7px; height: 7px; border-radius: 3.5px; background: S.playing ? S.accent : #6f6a80; drop-shadow-blur: S.playing ? 12px : 0px; drop-shadow-color: S.playing ? S.accent.with-alpha(0.9) : transparent; animate background { duration: 400ms; easing: ease; } }
+        state := Text { visible: !details.show-place-chip && !S.lounge; x: details.lx + 65px + details.led * (root.mid ? 0.5 : 1); y: 11.5px; height: 15px; vertical-alignment: center; text: S.status; color: S.sub; font-size: 11px; letter-spacing: 1.98px; width: min(self.preferred-width, parent.width - 65px - details.lx - (details.show-here-icon ? 36px : 0px)); overflow: elide; }
+        // Subtle device icon beside status when connected and playing on this PC.
+        if details.show-here-icon: Rectangle {
+            x: state.x + state.width + 10px; y: 6px; width: 26px; height: 26px; border-radius: 13px; border-width: 1px;
+            border-color: S.where-open ? S.accent.with-alpha(0.7) : S.line;
+            background: S.where-open ? S.accent.with-alpha(0.24) : pc-t.has-hover ? (S.light ? S.mark : #ffffff24) : S.glass;
+            accessible-role: button; accessible-label: "どこで聴くかを選ぶ"; accessible-action-default => { S.show-where(self.absolute-position.x, self.absolute-position.y + 34px, false); }
+            Image { width: 14px; height: 14px; source: @image-url("icons/pc.svg"); colorize: S.sub; }
+            pc-t := TouchArea { mouse-cursor: pointer; clicked => { S.show-where(parent.absolute-position.x, parent.absolute-position.y + 34px, false); } }
+        }
+        // Full chip only when playing on the phone.
         place := PlaceChip {
-            x: details.lx + 49px + details.led * (root.mid ? 0.5 : 1); y: 3px; visible: S.phone-there && !S.lounge; most: details.width - self.x;
-            words: S.at-phone ? "スマホで再生中" : S.status == "再生中" ? "このPCで再生中" : S.status;
-            icon: S.at-phone ? @image-url("icons/phone.svg") : @image-url("icons/pc.svg"); beats: S.at-phone || S.playing;
+            x: details.lx + 49px + details.led * (root.mid ? 0.5 : 1); y: 3px; visible: details.show-place-chip; most: details.width - self.x;
+            words: "スマホで再生中";
+            icon: @image-url("icons/phone.svg"); beats: false;
             clicked => { S.show-where(self.absolute-position.x, self.absolute-position.y + 42px, false); }
         }
 
@@ -344,11 +358,10 @@ export component Player inherits Rectangle {
     if S.film: Film { }
 }
 
-// What is behind the three dots: labeled list like the mobile version.
+// What is behind the three dots: 3-column labeled tile grid matching the mobile app.
 export component MoreMenu inherits Rectangle {
-    property <length> tall: 8 * 38px + 16px;
-    width: 248px; height: tall;
-    // Its right edge is that of the button; in the theater it stands above the middle of it.
+    property <length> tall: 210px;
+    width: 264px; height: tall;
     x: clamp(S.theater ? S.more-x + 27px - self.width / 2 : S.more-x + 54px - self.width, 8px, S.win-w - self.width - 8px);
     y: max(8px, S.more-y - 10px - tall);
     changed width => { S.more-w = self.width; }
@@ -357,15 +370,12 @@ export component MoreMenu inherits Rectangle {
     drop-shadow-color: S.light ? #221e2e2e : #0000008c; drop-shadow-offset-y: 20px; drop-shadow-blur: 50px;
     TouchArea { }
     Rectangle { border-radius: 18px; border-width: 1px; border-color: S.line; inner-shadow-color: #ffffff1f; inner-shadow-offset-y: 1px; }
-    VerticalLayout {
-        x: 8px; y: 8px; width: parent.width - 16px;
-        MoreRow { icon: @image-url("icons/pitch.svg"); label: "音程（キー変更）"; value: S.pitch-words; clicked => { S.more("pitch"); } }
-        MoreRow { icon: @image-url("icons/ab.svg"); label: "A-Bリピート"; value: S.ab-words; clicked => { S.more("ab"); } }
-        MoreRow { has-icon: false; label: "再生速度"; value: S.speed-words; clicked => { S.more("speed"); } }
-        MoreRow { icon: @image-url("icons/sleep.svg"); label: "スリープタイマー"; value: S.sleep-words; clicked => { S.more("sleep"); } }
-        MoreRow { icon: @image-url("icons/download.svg"); label: "ダウンロード"; enabled: !S.downloading; clicked => { S.more("download"); } }
-        MoreRow { icon: @image-url("icons/share.svg"); label: "リンクをコピー"; clicked => { S.more("share"); } }
-        MoreRow { icon: @image-url("icons/card.svg"); label: "カードを共有"; clicked => { S.more("card"); } }
-        MoreRow { icon: @image-url("icons/compare.svg"); label: "歌ってみたを聴き比べる"; clicked => { S.more("compare"); } }
-    }
+    MoreTile { x: 10px; y: 10px; icon: @image-url("icons/pitch.svg"); name: "音程"; label: "音程（キー変更）"; value: S.pitch-words; clicked => { S.more("pitch"); } }
+    MoreTile { x: 94px; y: 10px; icon: @image-url("icons/ab.svg"); name: "A-Bリピート"; label: "A-Bリピート"; value: S.ab-words; clicked => { S.more("ab"); } }
+    MoreTile { x: 178px; y: 10px; has-icon: false; name: "再生速度"; label: "再生速度"; value: S.speed-words; tinted: false; clicked => { S.more("speed"); } }
+    MoreTile { x: 10px; y: 76px; icon: @image-url("icons/sleep.svg"); name: "タイマー"; label: "スリープタイマー"; value: S.sleep-words; clicked => { S.more("sleep"); } }
+    MoreTile { x: 94px; y: 76px; icon: @image-url("icons/download.svg"); name: "ダウンロード"; label: "ダウンロード"; enabled: !S.downloading; clicked => { S.more("download"); } }
+    MoreTile { x: 178px; y: 76px; icon: @image-url("icons/share.svg"); name: "共有"; label: "リンクをコピー"; clicked => { S.more("share"); } }
+    MoreTile { x: 10px; y: 142px; icon: @image-url("icons/card.svg"); name: "カード"; label: "カードを共有"; clicked => { S.more("card"); } }
+    MoreTile { x: 94px; y: 142px; width: 160px; icon: @image-url("icons/compare.svg"); name: "歌ってみたを聴き比べる"; label: "歌ってみたを聴き比べる"; clicked => { S.more("compare"); } }
 }
