@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use slint::{Image, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::art::{self, Shape};
+use crate::duo;
 use crate::{
     fmt_secs, is_song, js_item_to_track, on_ui, text, track_to_js_item, App, Back, Item, ModelKey,
     Part, Section, Suggest,
@@ -59,7 +60,7 @@ impl Nav {
     /// The original of a song and others who sing it.
     pub fn compare(song: &Value) -> Self {
         let t = js_item_to_track(song);
-        let of = json!({ "id": t.id, "title": t.title, "artistName": t.artists_display(), "durationSecs": t.duration_secs });
+        let of = json!({ "id": t.id, "title": t.title, "artistName": t.artists_display(), "durationSecs": t.duration_secs, "thumbnail": text(song, "thumbnail") });
         Nav::Page {
             kind: COMPARE.into(),
             id: of.to_string(),
@@ -255,6 +256,7 @@ async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
             let of: Value = serde_json::from_str(id).map_err(|e| e.to_string())?;
             let of_track = with_length(js_item_to_track(&of)).await?;
             let found = ytm.same_song(&of_track).await?;
+            let duo = duo::of_page(&of_track, &found);
             let list = |t: &[Track]| t.iter().map(track_to_js_item).collect::<Vec<_>>();
             let name = if found.name.is_empty() {
                 text(&of, "title")
@@ -262,8 +264,8 @@ async fn fetch(back: &Back, kind: &str, id: &str) -> Result<Value, String> {
                 &found.name
             };
             Ok(
-                json!({ "kind": kind, "title": name, "subtitle": "歌ってみたの聴き比べ", "sections": [
-                { "title": "原曲", "items": list(found.original.as_slice()) },
+                json!({ "kind": kind, "title": name, "subtitle": "歌ってみたの聴き比べ", "duo": duo, "sections": [
+                { "title": "原曲", "items": if duo.is_null() { list(found.original.as_slice()) } else { vec![] } },
                 { "title": "ほかの歌ってみた", "items": list(&found.covers) },
             ] }),
             )
@@ -424,7 +426,7 @@ impl App {
         }
     }
 
-    fn page_item(&self, v: &Value) -> Item {
+    pub fn page_item(&self, v: &Value) -> Item {
         let key = place_key(text(v, "id"), text(v, "setVideoId"));
         let chosen = is_song(v) && self.choice.borrow().has(&key);
         self.page_items.borrow_mut().insert(key, v.clone());
@@ -566,6 +568,7 @@ impl App {
                 me.back.rt.spawn_blocking(crate::memory::give_back);
             }
         });
+        self.show_duo(&Value::Null);
         s.set_empty_title("".into());
         s.set_empty_action("".into());
         s.set_page_status("".into());
@@ -929,7 +932,8 @@ impl App {
                 s.set_empty_title("再生履歴がありません".into());
                 s.set_empty_text("このアプリで再生した曲がここに並びます。".into());
             }
-            if list.is_empty() && kind == COMPARE {
+            self.show_duo(&v);
+            if list.is_empty() && kind == COMPARE && self.duo.row_count() == 0 {
                 s.set_empty_title("ほかの歌ってみたが見つかりませんでした".into());
                 s.set_empty_text("同じ曲だと確かめられたものだけを、ここに並べます。".into());
             }
@@ -1490,6 +1494,9 @@ impl App {
             }
             let compares =
                 matches!(&self.pages.borrow().now, Nav::Page { kind, .. } if kind == COMPARE);
+            if compares {
+                self.choose_backing(v);
+            }
             if compares && !self.queue.borrow().items.is_empty() {
                 // From one singer to the next, and then on with the queue as it was.
                 let i = self.queue.borrow_mut().play_next(js_item_to_track(v));
@@ -1533,7 +1540,8 @@ impl App {
         let id = text(&v, "id").to_string();
         let kind = text(&v, "kind");
         let mut list: Vec<(&str, Act)> = vec![];
-        if index < 0 && self.s().get_view() != "home" && is_song(&v) {
+        // The two cards of a comparison (-2) are not in the list to choose from.
+        if index == -1 && self.s().get_view() != "home" && is_song(&v) {
             if self.is_chosen(&v) {
                 list.extend([
                     ("次に再生", Act::Chosen("next")),

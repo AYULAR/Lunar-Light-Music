@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use serde_json::Value;
-use slint::Model;
+use slint::{Model, ModelRc};
 
 use crate::pages::place_key;
 use crate::{is_song, js_item_to_track, text, App, Item, ModelKey};
@@ -61,11 +61,19 @@ fn shifted<T>(list: &mut Vec<T>, from: usize, to: usize) {
 }
 
 impl App {
+    /// The lists with songs on the page, from the top.
+    fn row_lists(&self) -> Vec<ModelRc<Item>> {
+        let backs = ModelRc::from(self.backs.clone() as Rc<dyn Model<Data = Item>>);
+        std::iter::once(backs)
+            .chain(self.page.iter().map(|sec| sec.rows))
+            .collect()
+    }
+
     /// The songs in sight, by their keys.
     fn song_keys(&self) -> Vec<String> {
         let mut keys = vec![];
-        for sec in self.page.iter() {
-            let songs = sec.rows.iter().filter(is_song_row);
+        for rows in self.row_lists() {
+            let songs = rows.iter().filter(is_song_row);
             keys.extend(songs.map(|r| place_key(&r.id, &r.place)));
         }
         keys
@@ -93,7 +101,11 @@ impl App {
     }
 
     pub fn choose_all(&self) {
-        let keys = self.song_keys();
+        let mut keys = self.song_keys();
+        if !self.s().get_duo_open() {
+            // The karaoke comes first and is folded away.
+            keys.drain(..self.backs.row_count().min(keys.len()));
+        }
         {
             let mut c = self.choice.borrow_mut();
             c.keys.extend(keys);
@@ -116,15 +128,15 @@ impl App {
             if c.keys.is_empty() {
                 *c = Choice::default();
             }
-            for sec in self.page.iter() {
-                for i in 0..sec.rows.row_count() {
-                    let Some(mut row) = sec.rows.row_data(i) else {
+            for rows in self.row_lists() {
+                for i in 0..rows.row_count() {
+                    let Some(mut row) = rows.row_data(i) else {
                         continue;
                     };
                     let on = is_song_row(&row) && c.has(&place_key(&row.id, &row.place));
                     if row.chosen != on {
                         row.chosen = on;
-                        sec.rows.set_row_data(i, row);
+                        rows.set_row_data(i, row);
                     }
                 }
             }

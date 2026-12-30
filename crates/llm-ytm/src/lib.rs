@@ -1,6 +1,7 @@
 mod ai_song;
 mod album;
 mod artist;
+mod backings;
 pub mod clip;
 pub mod cookies;
 mod covers;
@@ -412,6 +413,8 @@ pub struct YtmClient {
     visitor: visitor::SavedVisitor,
 }
 
+pub use backings::Backing;
+pub use covers::SameSong;
 pub use lyrics_search::LyricsWanted;
 
 /// One result of a lyrics search.

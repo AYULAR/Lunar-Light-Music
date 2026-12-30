@@ -1,5 +1,6 @@
 import { S, Item, Enter, Chip, TextButton } from "parts.slint";
 import { Scroll, SectionBlock, Skeleton } from "list.slint";
+import { DuoBlock } from "duo.slint";
 import { Settings, Stats, Select } from "settings.slint";
 
 component ActionButton inherits Rectangle {
@@ -230,6 +231,7 @@ export component Page inherits Rectangle {
                 x: 0; y: 0; width: root.width - 4px; alignment: start;
                 if S.page-kind == "settings" && !root.search: Settings { }
                 if S.page-kind == "stats" && !root.search: Stats { wide: root.width - 4px; }
+                if S.duo.length > 0 && !root.search: DuoBlock { wide: root.width - 4px; }
                 for sec[i] in S.page-sections: SectionBlock {
                     data: sec;
                     where: 1;

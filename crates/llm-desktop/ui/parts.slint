@@ -33,6 +33,8 @@ export struct Section {
     thumbs: bool,
 }
 
+// A card of the pair on the page that compares recordings.
+export struct Duo { item: Item, label: string, title: string, by: string, voiceless: bool, art: image, back: image, ready: bool }
 export struct Suggest { label: string, term: string, sub: string, icon: string, item: Item, clear: bool }
 export struct LyricLine { text: string }
 export struct Hit { title: string, artist: string, facts: string, near: bool, first: string }
@@ -132,6 +134,11 @@ export global S {
     in property <string> empty-action;
     in property <string> chip: "all";
     in property <[Section]> page-sections;
+    // The original and its karaoke, and every karaoke there is.
+    in property <[Duo]> duo;
+    in property <[Item]> backs;
+    in-out property <bool> duo-open;
+    callback want-backs();
     in-out property <length> page-scroll;
     callback play-page(bool);
     // Looking for songs in a playlist

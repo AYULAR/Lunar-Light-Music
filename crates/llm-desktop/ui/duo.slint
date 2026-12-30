@@ -1,0 +1,82 @@
+import { S, Duo, Enter } from "parts.slint";
+import { SongRow, DotsButton } from "list.slint";
+
+// A song with its singing or without, large enough to go back and forth between the two.
+component DuoCard inherits Rectangle {
+    in property <Duo> data;
+    // How many more there are to choose from.
+    in property <int> more;
+    property <bool> current: data.item.id != "" && data.item.id == S.id;
+    property <bool> small: root.width < 330px;
+    property <length> art: small ? 72px : 96px;
+    property <length> text-x: 16px + art + (small ? 12px : 16px);
+    height: 128px;
+    accessible-role: button;
+    accessible-label: data.label + " " + data.title;
+    accessible-action-default => { S.open(data.item); }
+    Rectangle { border-radius: 18px; background: S.light ? #f4eff8 : #14121c; drop-shadow-color: root.current ? S.accent.with-alpha(0.34) : transparent; drop-shadow-blur: 20px; }
+    Rectangle {
+        border-radius: 18px; clip: true;
+        if root.data.ready: Image { width: 100%; height: 100%; source: root.data.back; image-fit: cover; }
+        Rectangle { background: S.light ? (touch.has-hover ? #ffffffa8 : #ffffffbd) : (touch.has-hover ? #0a09108a : #0a0910a6); animate background { duration: 220ms; easing: ease; } }
+    }
+    Rectangle { border-radius: 18px; border-width: 1px; border-color: root.current ? S.accent.with-alpha(0.75) : S.line; animate border-color { duration: 220ms; easing: ease; } }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { S.open(root.data.item); }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { S.open-menu(root.data.item, -2, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+    }
+    Rectangle {
+        x: 16px; width: root.art; height: root.art; border-radius: 12px;
+        background: S.light ? #221e2e0f : #ffffff0f;
+        drop-shadow-color: #00000059; drop-shadow-offset-y: 6px; drop-shadow-blur: 18px;
+        if root.data.ready: Image { width: 100%; height: 100%; source: root.data.art; image-fit: fill; }
+        if touch.has-hover: Rectangle {
+            border-radius: 12px; background: #08080c85;
+            Image { width: 26px; height: 26px; source: root.current && S.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg"); colorize: white; }
+        }
+    }
+    if root.data.voiceless: Image { x: root.text-x; y: 32px; width: 14px; height: 14px; source: @image-url("icons/novoice.svg"); colorize: S.sub; }
+    Text { x: root.text-x + (root.data.voiceless ? 19px : 0px); y: 31px; width: max(0px, (root.more > 0 ? chip.x : root.width - 16px) - self.x - 6px); height: 16px; vertical-alignment: center; text: root.data.label; color: S.sub; font-size: 12.5px; overflow: elide; }
+    Text { x: root.text-x; y: 52px; width: max(0px, root.width - self.x - 48px); height: 24px; vertical-alignment: center; text: root.data.title; color: S.text; font-size: 17px; font-weight: 700; overflow: elide; }
+    Text { x: root.text-x; y: 79px; width: max(0px, root.width - self.x - 48px); height: 17px; vertical-alignment: center; text: root.data.item.dur == "" ? root.data.by : root.data.by + " • " + root.data.item.dur; color: S.sub; font-size: 12.5px; overflow: elide; }
+    if root.current && !touch.has-hover: Rectangle {
+        x: root.width - 32px; y: root.height - 32px; width: 14px; height: 14px; clip: true;
+        for h[i] in S.eq: Rectangle { x: i * 5.5px; y: 14px * (1 - h); width: 3px; height: 14px; border-radius: 1.5px; background: S.accent; }
+    }
+    if touch.has-hover: DotsButton { x: root.width - 42px; y: root.height - 42px; item: root.data.item; index: -2; }
+    chip := Rectangle {
+        visible: root.more > 0;
+        x: root.width - self.width - 14px; y: 12px; width: count.preferred-width + 38px; height: 28px; border-radius: 14px;
+        border-width: 1px; border-color: S.duo-open ? S.accent.with-alpha(0.55) : S.line;
+        background: S.duo-open ? S.accent.with-alpha(0.26) : ct.has-hover ? (S.light ? #ffffffd9 : #ffffff2e) : (S.light ? #ffffff99 : #0a091066);
+        accessible-role: button; accessible-label: "ほかのカラオケ"; accessible-action-default => { ct.clicked(); }
+        count := Text { x: 12px; height: 100%; vertical-alignment: center; text: "ほか" + root.more + "件"; color: S.text; font-size: 12px; }
+        Image { x: parent.width - 23px; width: 15px; height: 15px; source: @image-url("icons/chevron.svg"); colorize: S.text; transform-rotation: S.duo-open ? 180deg : 0deg; animate transform-rotation { duration: 220ms; easing: ease; } }
+        ct := TouchArea { enabled: root.more > 0; mouse-cursor: pointer; clicked => { S.duo-open = !S.duo-open; S.want-backs(); } }
+    }
+}
+
+// The original and its karaoke side by side; what else there is without singing opens below.
+export component DuoBlock inherits VerticalLayout {
+    in property <length> wide;
+    property <length> card-w: (wide - 16px) / 2;
+    padding-top: 2px;
+    padding-bottom: 22px;
+    Rectangle {
+        height: 128px;
+        for d[i] in S.duo: Enter {
+            x: i * (root.card-w + 16px); y: self.dy; width: root.card-w; height: 128px; wait: 1ms + i * 60ms; skip: !S.intro;
+            DuoCard { width: 100%; data: d; more: d.voiceless ? S.backs.length - 1 : 0; }
+        }
+    }
+    Rectangle {
+        height: S.duo-open ? S.backs.length * 70px + 8px : 0px;
+        animate height { duration: S.still ? 0ms : 260ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        // A row under the pointer moves a little to the right, and is not cut off there.
+        if self.height > 0px: Rectangle {
+            x: 0; width: parent.width + 4px; clip: true;
+            for b[i] in S.backs: SongRow { x: 0; y: 12px + i * 70px; width: parent.width - 4px; item: b; }
+        }
+    }
+}

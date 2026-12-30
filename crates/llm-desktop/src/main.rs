@@ -8,6 +8,7 @@ mod card;
 mod choose;
 mod clip;
 mod drive;
+mod duo;
 mod eq;
 mod feed;
 mod home_feed;
@@ -156,6 +157,9 @@ struct App {
     sections: Rc<VecModel<Section>>,
     /// Search results or the open page, below what `pages` says about it.
     page: Rc<VecModel<Section>>,
+    /// A song and its karaoke, and all of these, on the page that compares recordings.
+    duo: Rc<VecModel<Duo>>,
+    backs: Rc<VecModel<Item>>,
     page_items: RefCell<HashMap<String, Value>>,
     sift: RefCell<sift::Sift>,
     choice: RefCell<choose::Choice>,
@@ -2078,6 +2082,7 @@ impl App {
                 );
             });
         });
+        on!(on_want_backs, |me| me.want_backs());
         on!(on_want_queue, |me, first, count| {
             me.queue_seen
                 .set((first.max(0) as usize, count.max(0) as usize));
@@ -2257,6 +2262,8 @@ enum ModelKey {
     /// Playlists in the sidebar and in the window to choose one.
     Side,
     Picks,
+    /// The versions of a song without its singing.
+    Backs,
 }
 
 impl ModelKey {
@@ -2284,6 +2291,9 @@ impl ModelKey {
             )),
             Self::Picks => Some(ModelRc::from(
                 app.picks.clone() as Rc<dyn Model<Data = Item>>
+            )),
+            Self::Backs => Some(ModelRc::from(
+                app.backs.clone() as Rc<dyn Model<Data = Item>>
             )),
             Self::Cards(..) => self.section(app).map(|s| s.cards),
             Self::Rows(..) => self.section(app).map(|s| s.rows),
@@ -2535,6 +2545,8 @@ fn main() {
         quick: Rc::new(VecModel::default()),
         sections: Rc::new(VecModel::default()),
         page: Rc::new(VecModel::default()),
+        duo: Rc::new(VecModel::default()),
+        backs: Rc::new(VecModel::default()),
         page_items: RefCell::default(),
         sift: RefCell::default(),
         choice: RefCell::default(),
@@ -2644,6 +2656,10 @@ fn main() {
     ));
     s.set_page_sections(ModelRc::from(
         app.page.clone() as Rc<dyn Model<Data = Section>>
+    ));
+    s.set_duo(ModelRc::from(app.duo.clone() as Rc<dyn Model<Data = Duo>>));
+    s.set_backs(ModelRc::from(
+        app.backs.clone() as Rc<dyn Model<Data = Item>>
     ));
     s.set_suggests(ModelRc::from(
         app.suggests.clone() as Rc<dyn Model<Data = Suggest>>
