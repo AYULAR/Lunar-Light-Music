@@ -124,7 +124,7 @@ export component LoungePanel inherits Enter {
         if S.lounge-host: Rectangle {
             x: 18px; y: 60px + root.people; width: root.width - 36px; height: 298px;
             Text { x: 0; y: 0; height: 24px; vertical-alignment: center; text: "招待コード"; color: S.sub; font-size: 12px; font-weight: 600; }
-            Text { x: parent.width - self.width; y: 0; height: 24px; vertical-alignment: center; text: S.lounge-code != "" ? S.lounge-code : S.lounge-signing ? "準備しています…" : "期限切れ"; color: S.lounge-code != "" ? S.text : S.sub; font-size: S.lounge-code != "" ? 19px : 12px; font-weight: 700; letter-spacing: S.lounge-code != "" ? 1px : 0px; }
+            Text { x: parent.width - self.width; y: 0; height: 24px; vertical-alignment: center; text: S.lounge-code != "" ? S.lounge-code : S.lounge-signing ? "準備しています…" : "なし"; color: S.lounge-code != "" ? S.text : S.sub; font-size: S.lounge-code != "" ? 19px : 12px; font-weight: 700; letter-spacing: S.lounge-code != "" ? 1px : 0px; }
             Wide { y: 34px; main: true; icon: @image-url("icons/share.svg"); text: S.lounge-code != "" ? "コードをコピー" : "新しいコードを作る"; clicked => { S.lounge-copy(false); } }
             Rectangle { y: 84px; height: 1px; background: S.line; }
             Text { x: 0; y: 94px; height: 18px; vertical-alignment: center; text: "参加者ができること"; color: S.sub; font-size: 12px; font-weight: 600; }
