@@ -383,17 +383,29 @@ impl App {
     }
 
     pub fn share_by(self: &Rc<Self>, way: &str) {
+        if way == "link" {
+            let track = self
+                .card
+                .borrow_mut()
+                .take()
+                .map(|c| c.track)
+                .or_else(|| self.current());
+            let Some(track) = track else {
+                return self.notice("曲を選んでください", false);
+            };
+            self.s().set_modal("".into());
+            self.s().set_card(slint::Image::default());
+            let pic = track.thumbnail_url.clone().unwrap_or_default();
+            self.ui
+                .invoke_copy_text(format!("https://music.youtube.com/watch?v={}", track.id).into());
+            return self.toast("リンクをコピーしました", &track.title, &pic);
+        }
         let Some(Card { track, picture }) = self.card.borrow_mut().take() else {
             return;
         };
         self.s().set_modal("".into());
         self.s().set_card(slint::Image::default());
         let pic = track.thumbnail_url.clone().unwrap_or_default();
-        if way == "link" {
-            self.ui
-                .invoke_copy_text(format!("https://music.youtube.com/watch?v={}", track.id).into());
-            return self.toast("リンクをコピーしました", &track.title, &pic);
-        }
         let Some(img) = picture else { return };
         if way == "copy" {
             self.back.rt.spawn_blocking(move || {
